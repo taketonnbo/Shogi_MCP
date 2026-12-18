@@ -5,13 +5,116 @@
     "tests/**",
     ".agents/**",
     ".cldd/**",
+    ".github/**",
     "設計/原典/**",
     "設計/原典_draft/**",
     "設計/**",
     "*.md",
     "*.yml",
     "*.yaml",
-    "*.json"
+    "*.json",
+    "*.toml",
+    "*.lock",
+    ".gitignore"
   ],
-  "mappings": []
+  "mappings": [
+    {
+      "name": "architecture-entrypoint",
+      "code_patterns": [
+        "src/shogi_mcp/__init__.py",
+        "src/shogi_mcp/main.py",
+        "scripts/check_licenses.py"
+      ],
+      "primary_specs": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related_specs": []
+    },
+    {
+      "name": "domain-core-models",
+      "code_patterns": [
+        "src/shogi_mcp/domain/types.py",
+        "src/shogi_mcp/domain/errors.py",
+        "src/shogi_mcp/domain/board.py",
+        "src/shogi_mcp/domain/move.py",
+        "src/shogi_mcp/domain/sfen.py"
+      ],
+      "primary_specs": [
+        "設計/基本設計/主要オブジェクト/局面と盤面モデル.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/機能仕様/将棋ルール・対局進行.md"
+      ]
+    },
+    {
+      "name": "domain-shogi-rules",
+      "code_patterns": [
+        "src/shogi_mcp/domain/__init__.py",
+        "src/shogi_mcp/domain/rules.py",
+        "src/shogi_mcp/domain/game.py"
+      ],
+      "primary_specs": [
+        "設計/基本設計/機能仕様/将棋ルール・対局進行.md",
+        "設計/詳細設計/機能別/将棋ルール・対局進行.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/主要オブジェクト/局面と盤面モデル.md"
+      ]
+    },
+    {
+      "name": "application-game-service",
+      "code_patterns": [
+        "src/shogi_mcp/application/**"
+      ],
+      "primary_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md"
+      ],
+      "related_specs": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ]
+    },
+    {
+      "name": "mcp-server-and-bridge",
+      "code_patterns": [
+        "src/shogi_mcp/mcp_server/**"
+      ],
+      "primary_specs": [
+        "設計/基本設計/機能仕様/MCP連携・自動応答対局.md",
+        "設計/詳細設計/機能別/MCP連携・自動応答対局.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md"
+      ]
+    },
+    {
+      "name": "gui-desktop-ui",
+      "code_patterns": [
+        "src/shogi_mcp/gui/**"
+      ],
+      "primary_specs": [
+        "設計/基本設計/機能仕様/対局体験・対話UI.md",
+        "設計/基本設計/画面設計/対局メイン画面/対局メイン画面UI仕様書.md",
+        "設計/詳細設計/機能別/対局体験・対話UI.md",
+        "設計/基本設計/デザインシステム/テーマ・トークン設計書.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md",
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ]
+    },
+    {
+      "name": "packaging-installer-and-licenses",
+      "code_patterns": [
+        "scripts/collect_licenses.py",
+        "scripts/build_installer.py",
+        "packaging/**"
+      ],
+      "primary_specs": [
+        "設計/詳細設計/非機能設計/配布・インストーラー・ライセンス設計書.md"
+      ],
+      "related_specs": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ]
+    }
+  ]
 }

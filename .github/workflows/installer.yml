@@ -1,0 +1,233 @@
+name: Windows Installer Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "release/**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - develop
+      - main
+      - "epic/**"
+      - "release/**"
+    paths:
+      - "packaging/**"
+      - "scripts/build_installer.py"
+      - "scripts/collect_licenses.py"
+      - "scripts/check_licenses.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/shogi_mcp/main.py"
+      - "src/shogi_mcp/mcp_server/stdio_bridge.py"
+      - ".github/workflows/installer.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Verify version tag matches pyproject.toml
+        id: pkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (uv run python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])").Trim()
+          if (-not $version) { throw "Failed to read version from pyproject.toml" }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $expectedTag = "v$version"
+            if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+              throw "Version tag mismatch: tag='$($env:GITHUB_REF_NAME)' does not match pyproject.toml version ('$expectedTag')."
+            }
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command ISCC -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build bundle, collect licenses, smoke-test executables, and build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv run python scripts/build_installer.py --require-inno
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify silent install, installed executables, license bundle, and silent uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setupExe = Get-ChildItem -Path "dist\installer" -Filter "Shogi_MCP-Setup-*.exe" | Select-Object -First 1
+          if (-not $setupExe) { throw "Installer executable not found." }
+
+          $installDir = Join-Path $env:RUNNER_TEMP "Shogi_MCP_InstallTest"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+
+          $proc = Start-Process -FilePath $setupExe.FullName -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CURRENTUSER",
+            "/DIR=$installDir"
+          ) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+
+          # 導入先ディレクトリのライセンス同梱・除外モジュール未混入・exe 存在を検証
+          uv run python scripts/collect_licenses.py --verify-dir "$installDir" --require-executables
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 導入済み実行ファイルのクリーン環境スモーク検証
+          $bridgeOut = & (Join-Path $installDir "shogi-mcp-bridge.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed shogi-mcp-bridge.exe --version failed" }
+          Write-Host "Installed bridge version: $bridgeOut"
+
+          $guiProc = Start-Process -FilePath (Join-Path $installDir "Shogi_MCP.exe") -ArgumentList @("--version") -Wait -PassThru
+          if ($guiProc.ExitCode -ne 0) { throw "Installed Shogi_MCP.exe --version failed with $($guiProc.ExitCode)" }
+
+          # サイレントアンインストール検証
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $uninstaller)) { throw "Uninstaller not found: $uninstaller" }
+          $uproc = Start-Process -FilePath $uninstaller -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ) -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($uproc.ExitCode)" }
+
+          # アンインストーラーの自己削除完了を短時間待機して主要ファイル消滅を確認
+          for ($i = 0; $i -lt 20; $i++) {
+            if (-not (Test-Path (Join-Path $installDir "Shogi_MCP.exe"))) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path (Join-Path $installDir "Shogi_MCP.exe")) {
+            throw "Shogi_MCP.exe remained after uninstall."
+          }
+
+      - name: Package portable ZIP and generate SHA256SUMS.txt
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:APP_VERSION
+          if (-not $version) { throw "APP_VERSION is empty" }
+
+          $releaseDir = "dist\release"
+          if (Test-Path $releaseDir) { Remove-Item -Recurse -Force $releaseDir }
+          New-Item -ItemType Directory -Path $releaseDir | Out-Null
+
+          $setupSrc = "dist\installer\Shogi_MCP-Setup-$version.exe"
+          if (-not (Test-Path $setupSrc)) { throw "Missing installer: $setupSrc" }
+          Copy-Item -Path $setupSrc -Destination $releaseDir
+
+          $zipDest = Join-Path $releaseDir "Shogi_MCP-$version-win-x64.zip"
+          Compress-Archive -Path "dist\Shogi_MCP\*" -DestinationPath $zipDest -CompressionLevel Optimal
+
+          $hashLines = @()
+          foreach ($file in (Get-ChildItem -Path $releaseDir -File | Sort-Object Name)) {
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashLines += "$hash  $($file.Name)"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path $releaseDir).Path "SHA256SUMS.txt"),
+            ($hashLines -join "`n") + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+          Get-ChildItem -Path $releaseDir
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shogi_MCP-Windows-Release
+          path: dist/release/*
+          retention-days: 14
+
+  publish-release:
+    needs: build-installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Shogi_MCP-Windows-Release
+          path: dist/release
+
+      - name: Publish GitHub Release on version tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ needs.build-installer.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $version = $env:APP_VERSION
+          $repo = $env:GITHUB_REPOSITORY
+          $assets = (Get-ChildItem -Path "dist\release" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if (-not $assets) { throw "No release assets found in dist\release" }
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag --repo $repo *> $null
+          $viewExit = $LASTEXITCODE
+          $ErrorActionPreference = $prevPref
+
+          if ($viewExit -eq 0) {
+            & gh release upload $tag @assets --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
+            $bt = '`'
+            $noteLines = @(
+              "## Shogi_MCP $tag",
+              "",
+              "AI エージェントと MCP（Model Context Protocol）経由で対話しながら本将棋を遊べる Windows 向けスタンドアロンデスクトップアプリケーションのリリースです。",
+              "",
+              "### 配布ファイル（Windows 64bit）",
+              "- **${bt}Shogi_MCP-Setup-$version.exe${bt}**（推奨）: Windows 専用インストーラー。Python や開発ツールの手動導入なしでインストール・スタートメニュー登録・アンインストールが可能です。",
+              "- **${bt}Shogi_MCP-$version-win-x64.zip${bt}**: 展開するだけで起動できるポータブル版バンドル（${bt}Shogi_MCP.exe${bt}・${bt}shogi-mcp-bridge.exe${bt}・ライセンス一式を同梱）。",
+              "- **${bt}SHA256SUMS.txt${bt}**: 各配布ファイルの SHA-256 チェックサム一覧。",
+              "",
+              "### 主な機能",
+              "- 9×9 本将棋ルール完全準拠（合法手ガイド・成り選択・二歩／打ち歩詰め／王手放置禁止・詰み／投了／千日手／連続王手の千日手判定）",
+              "- 内蔵 Streamable HTTP MCP サーバ（既定 ${bt}http://127.0.0.1:8765/mcp${bt}）および ${bt}stdio${bt} ブリッジ CLI（${bt}shogi-mcp-bridge.exe${bt}）両対応",
+              "- 人間の着手後に話しかけ不要で自動応答する手番引き継ぎ（${bt}wait_for_turn${bt}）とリアルタイム盤面・対話チャット同期",
+              "- MIT ライセンス本体および PySide6 / Qt 6（LGPL-3.0 動的リンク構成）のライセンス表記・原文（${bt}THIRD_PARTY_LICENSES.txt${bt} / ${bt}licenses/qt-lgpl-3.0/${bt}）同梱",
+              "",
+              "インストールおよび MCP クライアント接続手順は [README.md](https://github.com/$repo/blob/$tag/README.md) を参照してください。"
+            )
+            [System.IO.File]::WriteAllText($notesPath, ($noteLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            & gh release create $tag @assets --repo $repo --title "Shogi_MCP $tag" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
