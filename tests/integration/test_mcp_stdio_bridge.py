@@ -99,12 +99,19 @@ def test_stdio_bridge_module_execution_emits_no_runtime_warning_and_fails_fast_w
         encoding="utf-8",
     )
     try:
-        stdout_data, stderr_data = proc.communicate(timeout=5)
-        assert proc.returncode == 1
+        # stdin を閉じずに待機してもハングせず終了コード 1 で即終了することを検証
+        rc = proc.wait(timeout=5)
+        assert rc == 1
+        assert proc.stdout is not None and proc.stderr is not None
+        stdout_data = proc.stdout.read()
+        stderr_data = proc.stderr.read()
         assert stdout_data == ""
         assert "[ERROR]" in stderr_data
         assert "TaskGroup" not in stderr_data
     finally:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
@@ -205,18 +212,23 @@ def test_stdio_bridge_exits_without_hang_when_upstream_server_stops() -> None:
         init_line = proc.stdout.readline()
         assert "Shogi_MCP" in init_line
 
-        # サーバ停止（stdin は閉じない）→ ブリッジがハングせず非ゼロ終了すること
+        # サーバ停止（stdin は閉じない）→ 追加リクエストで切断を即検知し、
+        # stdin が開いたままでもプロセス自体がハングせず終了コード 1 で終了すること
         server.stop(timeout=3.0)
-        # サーバ停止後に追加リクエストを送ることで切断を即検知・終了することを確認
         proc.stdin.write(
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
         )
         proc.stdin.flush()
-        _, stderr_data = proc.communicate(timeout=5)
-        assert proc.returncode == 1
+        rc = proc.wait(timeout=5)
+        assert rc == 1
+        assert proc.stderr is not None
+        stderr_data = proc.stderr.read()
         assert "[ERROR]" in stderr_data
     finally:
         server.stop(timeout=2.0)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
