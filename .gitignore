@@ -1,0 +1,3 @@
+# CLDD agent worktrees and logs
+.agent_worktrees/
+.agent_logs/

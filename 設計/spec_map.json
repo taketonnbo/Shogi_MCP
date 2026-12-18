@@ -1,0 +1,17 @@
+{
+  "$schema_version": "1.0",
+  "description": "Shogi_MCP source code to specification mapping for CLDD spec sync checks.",
+  "ignore_patterns": [
+    "tests/**",
+    ".agents/**",
+    ".cldd/**",
+    "設計/原典/**",
+    "設計/原典_draft/**",
+    "設計/**",
+    "*.md",
+    "*.yml",
+    "*.yaml",
+    "*.json"
+  ],
+  "mappings": []
+}

@@ -1,0 +1,74 @@
+# CLDD Configuration (schema_version: 1)
+# Reference: docs/cldd_yml_spec.md
+schema_version: 1
+
+project:
+  name: "Shogi_MCP"
+  description: ""
+  default_branch: "develop"
+  tech_stack: ""
+
+spec:
+  language: "ja"
+  root: "設計"
+  canon_dir: "設計/原典"
+  canon_draft_dir: "設計/原典_draft"
+  canon_subdirs: ["共通", "機能要件"]
+  basic_design_dir: "設計/基本設計"
+  detailed_design_dir: "設計/詳細設計"
+  spec_map: "設計/spec_map.json"
+  requirement_id_pattern: "^CN-[A-Z0-9]{2,6}-(?:INV-)?[0-9]{3}$"
+  link_check_targets:
+    - "設計"
+    - ".agents"
+    - "README.md"
+    - "AGENTS.md"
+
+git:
+  commit_types: ["feat", "fix", "docs", "style", "refactor", "test", "chore"]
+  branch_types: ["feat", "fix", "docs", "style", "refactor", "test", "chore", "feature"]
+  require_issue_number: true
+  max_subject_length: 100
+  worktree_dir: ".agent_worktrees"
+  log_dir: ".agent_logs"
+
+loop:
+  max_parallel: 3
+  max_impl_iterations: 10
+  max_review_rounds: 5
+  max_consecutive_same_failure: 3
+  autonomous_mode: "full_auto"
+
+gates:
+  core:
+    canon_guard:
+      enabled: true
+      options: []
+    spec_sync:
+      enabled: true
+      options: []
+    commit_messages:
+      enabled: true
+      options: []
+  # Add project-specific build / test / lint gates below:
+  custom: []
+  # Example:
+  # custom:
+  #   - id: "unit-test"
+  #     name: "Unit Tests"
+  #     command: "pytest"
+  #     working_dir: "."
+  #     timeout_sec: 300
+  #     filter_arg: "-k {filter}"
+  #     when_changed: ["src/**", "tests/**"]
+  #     skip_in_fast: false
+  #     required: true
+
+github:
+  merge_strategy: "merge"
+  labels:
+    epic: "epic"
+    enhancement: "enhancement"
+    bug: "bug"
+    documentation: "documentation"
+    areas: []
