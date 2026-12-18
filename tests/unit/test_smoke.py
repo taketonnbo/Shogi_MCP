@@ -18,7 +18,7 @@ def test_package_version_and_subpackages_importable() -> None:
     assert mcp_server is not None
     assert gui is not None
     assert main.main([]) == 0
-    assert stdio_bridge.main([]) == 0
+    assert stdio_bridge.main(["--version"]) == 0
 
 
 def test_pyside6_and_mcp_runtime_available() -> None:
