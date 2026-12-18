@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import functools
 import io
 import logging
 import os
 import socket
 import sys
+import threading
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -57,7 +60,7 @@ class BridgeConnectionError(RuntimeError):
 
 
 class _CancelableAsyncTextReader:
-    """Windows のブロッキング stdin.readline() をキャンセル即離脱可能にする非同期リーダー."""
+    """daemon スレッド経由で stdin を読み取り、キャンセル・終了時に一切ハングしないリーダー."""
 
     def __init__(self, stream: io.TextIOBase) -> None:
         self._stream = stream
@@ -66,11 +69,39 @@ class _CancelableAsyncTextReader:
         return self._iter_lines()
 
     async def _iter_lines(self) -> AsyncIterator[str]:
-        while True:
-            line = await anyio.to_thread.run_sync(self._stream.readline, abandon_on_cancel=True)
-            if not line:
-                return
-            yield line
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        stop_flag = threading.Event()
+
+        def _pump() -> None:
+            try:
+                while not stop_flag.is_set():
+                    line = self._stream.readline()
+                    if not line:
+                        break
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(queue.put_nowait, line)
+            except BaseException:
+                pass
+            finally:
+                if not loop.is_closed():
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        reader_thread = threading.Thread(
+            target=_pump,
+            name="shogi-mcp-stdio-stdin-reader",
+            daemon=True,
+        )
+        reader_thread.start()
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                yield item
+        finally:
+            stop_flag.set()
 
 
 def validate_bridge_url(url: str, *, allow_external: bool = False) -> str:
@@ -262,6 +293,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except KeyboardInterrupt:
         return 0
+    except SystemExit:
+        raise
     except BaseException as exc:
         detail = format_exception_message(exc)
         print(
