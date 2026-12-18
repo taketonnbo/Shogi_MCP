@@ -32,6 +32,7 @@ class TurnWaitStatus(StrEnum):
     GAME_FINISHED = "game_finished"
     GAME_RESTARTED = "game_restarted"
     SERVER_SHUTDOWN = "server_shutdown"
+    CANCELLED = "cancelled"
     TIMEOUT = "timeout"
 
 
@@ -40,6 +41,7 @@ class GameSnapshot:
     """スレッド間で安全に共有できる不変の対局スナップショット."""
 
     game_id: int
+    revision: int
     position: Position
     sfen: str
     board_text: str

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -18,8 +20,10 @@ from shogi_mcp.application.events import (
 from shogi_mcp.domain import (
     ChatMessage,
     Game,
+    GameAlreadyFinishedError,
     GameInProgressError,
     Move,
+    NotYourTurnError,
     Participant,
     Turn,
     format_board_human,
@@ -35,16 +39,20 @@ class GameApplicationService:
     """GUI と MCP サーバの双方から安全に共有される対局管理サービス.
 
     - `RLock` + `Condition` により二重着手や並行競合を排除する。
-    - イベント購読リスナーは必ずロック解放後に呼び出し、デッドロックを防止する。
+    - イベントはロック内で FIFO キューへ登録し、単一ドレインループでロック外直列配信することで
+      デッドロックと配信順序逆転の双方を防止する。
     """
 
     def __init__(self, *, initial_human_turn: Turn = Turn.SENTE) -> None:
         self._lock = threading.RLock()
         self._turn_cond = threading.Condition(self._lock)
         self._game_id = 1
+        self._revision = 0
         self._game = Game.new_game(human_turn=initial_human_turn)
         self._chat_messages: list[ChatMessage] = []
         self._listeners: list[GameEventListener] = []
+        self._event_queue: deque[GameEvent] = deque()
+        self._dispatching = False
         self._shutdown = False
 
     def subscribe(self, listener: GameEventListener) -> Callable[[], None]:
@@ -63,6 +71,7 @@ class GameApplicationService:
         pos = self._game.position
         return GameSnapshot(
             game_id=self._game_id,
+            revision=self._revision,
             position=pos,
             sfen=position_to_sfen(pos),
             board_text=format_board_human(pos),
@@ -76,16 +85,35 @@ class GameApplicationService:
             chat_messages=tuple(self._chat_messages),
         )
 
-    def _dispatch(self, events: list[GameEvent]) -> None:
-        """ロック外で購読リスナーへイベントを順次配信する."""
+    def _enqueue_locked(self, events: list[GameEvent]) -> None:
+        """ロック保持中にイベントを FIFO キューへ積む."""
+        self._event_queue.extend(events)
+
+    def _drain_events(self) -> None:
+        """FIFO キュー内のイベントを単一ドレインループでロック外直列配信する."""
         with self._lock:
-            listeners = tuple(self._listeners)
-        for event in events:
-            for listener in listeners:
-                try:
-                    listener(event)
-                except Exception:
-                    logger.exception("GameEventListener で例外が発生しました: %s", event.kind)
+            if self._dispatching:
+                return
+            self._dispatching = True
+
+        try:
+            while True:
+                with self._lock:
+                    if not self._event_queue:
+                        self._dispatching = False
+                        return
+                    event = self._event_queue.popleft()
+                    listeners = tuple(self._listeners)
+
+                for listener in listeners:
+                    try:
+                        listener(event)
+                    except Exception:
+                        logger.exception("GameEventListener で例外が発生しました: %s", event.kind)
+        except BaseException:
+            with self._lock:
+                self._dispatching = False
+            raise
 
     def get_snapshot(self) -> GameSnapshot:
         """現在の対局スナップショットをスレッド安全に取得する."""
@@ -119,14 +147,15 @@ class GameApplicationService:
                 raise GameInProgressError()
 
             self._game_id += 1
+            self._revision += 1
             self._game = Game.new_game(human_turn=human_turn)
             if clear_chat:
                 self._chat_messages.clear()
             snapshot = self._build_snapshot_locked()
+            self._enqueue_locked([GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)])
             self._turn_cond.notify_all()
-            events = [GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)]
 
-        self._dispatch(events)
+        self._drain_events()
         return snapshot
 
     def apply_move(
@@ -139,12 +168,21 @@ class GameApplicationService:
         """指定参加者の指し手を検証・適用し、任意コメントを同時記録する.
 
         - 排他ロックにより同時着手競合での二重着手・不整合を防止する (CN-MCP-INV-003)。
+        - 終局・手番検証を先に評価したうえで USI 解析・合法手適用を行う。
         - 非合法手・手番違反・終局後の着手は例外を送出し、局面・対話履歴を一切変更しない。
         """
-        move = Move.from_usi(move_or_usi) if isinstance(move_or_usi, str) else move_or_usi
         trimmed_comment = comment.strip() if comment is not None else ""
 
         with self._lock:
+            if self._game.is_finished:
+                raise GameAlreadyFinishedError()
+            if participant is not self._game.current_participant:
+                raise NotYourTurnError(
+                    f"現在は {self._game.current_participant.display_ja}"
+                    f"（{self._game.position.turn.display_ja}）の手番です。"
+                )
+
+            move = Move.from_usi(move_or_usi) if isinstance(move_or_usi, str) else move_or_usi
             self._game.make_move(move, participant=participant)
 
             added_chat: ChatMessage | None = None
@@ -156,8 +194,8 @@ class GameApplicationService:
                 )
                 self._chat_messages.append(added_chat)
 
+            self._revision += 1
             snapshot = self._build_snapshot_locked()
-            self._turn_cond.notify_all()
 
             events: list[GameEvent] = [
                 GameEvent(
@@ -178,7 +216,10 @@ class GameApplicationService:
             if snapshot.is_finished:
                 events.append(GameEvent(kind=GameEventKind.GAME_FINISHED, snapshot=snapshot))
 
-        self._dispatch(events)
+            self._enqueue_locked(events)
+            self._turn_cond.notify_all()
+
+        self._drain_events()
         return snapshot
 
     def resign(self, participant: Participant, *, comment: str | None = None) -> GameSnapshot:
@@ -197,8 +238,8 @@ class GameApplicationService:
                 )
                 self._chat_messages.append(added_chat)
 
+            self._revision += 1
             snapshot = self._build_snapshot_locked()
-            self._turn_cond.notify_all()
 
             events: list[GameEvent] = []
             if added_chat is not None:
@@ -211,7 +252,10 @@ class GameApplicationService:
                 )
             events.append(GameEvent(kind=GameEventKind.GAME_FINISHED, snapshot=snapshot))
 
-        self._dispatch(events)
+            self._enqueue_locked(events)
+            self._turn_cond.notify_all()
+
+        self._drain_events()
         return snapshot
 
     def send_chat(self, participant: Participant, text: str) -> ChatMessage:
@@ -230,16 +274,19 @@ class GameApplicationService:
                 timestamp=datetime.now(UTC),
             )
             self._chat_messages.append(msg)
+            self._revision += 1
             snapshot = self._build_snapshot_locked()
-            events = [
-                GameEvent(
-                    kind=GameEventKind.CHAT_ADDED,
-                    snapshot=snapshot,
-                    chat_message=msg,
-                )
-            ]
+            self._enqueue_locked(
+                [
+                    GameEvent(
+                        kind=GameEventKind.CHAT_ADDED,
+                        snapshot=snapshot,
+                        chat_message=msg,
+                    )
+                ]
+            )
 
-        self._dispatch(events)
+        self._drain_events()
         return msg
 
     def get_chat_messages(self, *, limit: int | None = None) -> tuple[ChatMessage, ...]:
@@ -261,10 +308,10 @@ class GameApplicationService:
         """エージェントの手番到来・終局・新規対局・終了まで待機する.
 
         - 人間の着手後またはエージェント先手開始時に自動で手番到来を返す (CN-MCP-005, CN-MCP-006)。
-        - 終局・新規対局開始・シャットダウン時にハングせず理由付きで安全解除する (CN-MCP-008)。
+        - 終局・新規対局開始・シャットダウン・キャンセル時にハングせず理由付きで安全解除する。
         """
-        if timeout is not None and timeout < 0:
-            raise ValueError(f"timeout は 0 以上である必要があります: {timeout}")
+        if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+            raise ValueError(f"timeout は 0 以上の有限数値である必要があります: {timeout}")
 
         deadline = None if timeout is None else (time.monotonic() + timeout)
 
@@ -282,7 +329,7 @@ class GameApplicationService:
 
                 if cancel_event is not None and cancel_event.is_set():
                     return TurnWaitOutcome(
-                        status=TurnWaitStatus.SERVER_SHUTDOWN,
+                        status=TurnWaitStatus.CANCELLED,
                         snapshot=self._build_snapshot_locked(),
                         reason="待機リクエストがキャンセルされたため安全に解除しました。",
                     )
@@ -317,7 +364,6 @@ class GameApplicationService:
 
                 if self._game.current_participant is Participant.AGENT:
                     snap = self._build_snapshot_locked()
-                    # 待機中に届いた人間メッセージ、なければ直前の人間発言を添える
                     new_human = tuple(
                         m
                         for m in self._chat_messages[start_chat_index:]
@@ -356,8 +402,9 @@ class GameApplicationService:
             if self._shutdown:
                 return
             self._shutdown = True
+            self._revision += 1
             snapshot = self._build_snapshot_locked()
+            self._enqueue_locked([GameEvent(kind=GameEventKind.SHUTDOWN, snapshot=snapshot)])
             self._turn_cond.notify_all()
-            events = [GameEvent(kind=GameEventKind.SHUTDOWN, snapshot=snapshot)]
 
-        self._dispatch(events)
+        self._drain_events()
