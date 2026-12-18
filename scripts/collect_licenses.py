@@ -1,8 +1,8 @@
 """ランタイム依存ライセンス自動収集および配布ディレクトリ検証スクリプト (CN-APP-004, CN-APP-005).
 
-配布対象に含まれるランタイム依存パッケージのライセンス表記・本文を収集し、
-MIT 本体ライセンスおよび PySide6 / Qt 6 の LGPL-3.0 動的リンク案内とともに
-`LICENSE`・`THIRD_PARTY_LICENSES.txt`・`licenses/` を生成・検証する。
+配布対象に含まれるランタイム依存パッケージ（`Requirement.extras` 経由の推移依存を含む）の
+ライセンス表記・本文を収集し、MIT 本体ライセンス・PySide6 / Qt 6 の LGPL-3.0 動的リンク案内・
+LGPL-3.0 / GPL-3.0 原文とあわせて `LICENSE`・`THIRD_PARTY_LICENSES.txt`・`licenses/` を生成する。
 """
 
 from __future__ import annotations
@@ -33,6 +33,12 @@ FORBIDDEN_BUNDLE_PATTERNS: tuple[str, ...] = (
     "qtpdf",
     "qt6pdf",
     "qpdf.dll",
+)
+
+# LGPL-3.0 Section 4(b) 準拠のため PySide6 / Qt 6 動的リンク配布物へ必須同梱する原文ファイル
+REQUIRED_QT_LGPL_FILES: tuple[tuple[str, str, str], ...] = (
+    ("LGPL-3.0-only.txt", "GNU LESSER GENERAL PUBLIC LICENSE", "Version 3"),
+    ("GPL-3.0-only.txt", "GNU GENERAL PUBLIC LICENSE", "Version 3"),
 )
 
 _LICENSE_FILE_PREFIXES: tuple[str, ...] = (
@@ -113,7 +119,9 @@ def collect_runtime_distributions(
 ) -> list[importlib.metadata.Distribution]:
     """`root_package` の推移的ランタイム依存パッケージを BFS で収集する.
 
-    - `extra` 依存（開発用・任意機能）および `EXCLUDED_DISTRIBUTION_NAMES` は除外する。
+    - `(dist_norm, active_extra)` 単位で辿ることで、`mcp -> pyjwt[crypto] -> cryptography` のような
+      ランタイム必須 extra 経由の推移依存も漏れなく収集する。
+    - 要求されていない extra（開発専用や任意機能）および `EXCLUDED_DISTRIBUTION_NAMES` は除外する。
     - `root_package` 自体は本体 MIT ライセンスとして別枠出力するため含めない。
     """
     installed: dict[str, importlib.metadata.Distribution] = {}
@@ -127,34 +135,46 @@ def collect_runtime_distributions(
     if root_norm not in installed:
         raise LookupError(f"ルートパッケージ {root_package!r} が現在の環境に存在しません。")
 
-    visited: set[str] = {root_norm}
-    queue: deque[importlib.metadata.Distribution] = deque([installed[root_norm]])
-    runtime_dists: list[importlib.metadata.Distribution] = []
+    visited_states: set[tuple[str, str]] = {(root_norm, "")}
+    queue: deque[tuple[str, str]] = deque([(root_norm, "")])
+    collected: dict[str, importlib.metadata.Distribution] = {}
 
     while queue:
-        current = queue.popleft()
-        for raw_req in current.requires or ():
+        current_norm, active_extra = queue.popleft()
+        current_dist = installed.get(current_norm)
+        if current_dist is None:
+            continue
+
+        for raw_req in current_dist.requires or ():
             try:
                 req = Requirement(raw_req)
             except InvalidRequirement:
                 continue
+
             if req.marker is not None:
-                # extra 専用依存はランタイム必須ではないためスキップ
-                if "extra" in str(req.marker):
+                marker_env = {"extra": active_extra}
+                if not req.marker.evaluate(marker_env):
                     continue
-                if not req.marker.evaluate():
-                    continue
+
             dep_norm = normalize_dist_name(req.name)
-            if dep_norm in EXCLUDED_DISTRIBUTION_NAMES or dep_norm in visited:
+            if dep_norm in EXCLUDED_DISTRIBUTION_NAMES or dep_norm == root_norm:
                 continue
-            visited.add(dep_norm)
             dep_dist = installed.get(dep_norm)
-            if dep_dist is not None:
-                runtime_dists.append(dep_dist)
-                queue.append(dep_dist)
+            if dep_dist is None:
+                continue
+
+            collected.setdefault(dep_norm, dep_dist)
+
+            # 基本依存（extra=""）と、要求された各 extra（例: crypto）をともに探索対象へ積む
+            next_extras = [""] + sorted(normalize_dist_name(e) for e in req.extras)
+            for ext in next_extras:
+                state = (dep_norm, ext)
+                if state not in visited_states:
+                    visited_states.add(state)
+                    queue.append(state)
 
     return sorted(
-        runtime_dists,
+        collected.values(),
         key=lambda d: normalize_dist_name(d.metadata.get("Name") or ""),
     )
 
@@ -171,12 +191,24 @@ def generate_license_bundle(
     if not root_license.is_file():
         raise FileNotFoundError(f"本体ライセンスファイルが見つかりません: {root_license}")
 
+    qt_lgpl_src_dir = project_root / "packaging" / "licenses"
+    for fname, _, _ in REQUIRED_QT_LGPL_FILES:
+        src_file = qt_lgpl_src_dir / fname
+        if not src_file.is_file():
+            raise FileNotFoundError(f"LGPL-3.0 準拠用ライセンス原文が見つかりません: {src_file}")
+
     shutil.copy2(root_license, output_dir / "LICENSE")
 
     licenses_dir = output_dir / "licenses"
     if licenses_dir.exists():
         shutil.rmtree(licenses_dir)
     licenses_dir.mkdir(parents=True, exist_ok=True)
+
+    # PySide6 / Qt 6 用 LGPL-3.0 および GPL-3.0 公式全文を確実同梱 (LGPL-3.0 Section 4(b))
+    qt_lgpl_dest_dir = licenses_dir / "qt-lgpl-3.0"
+    qt_lgpl_dest_dir.mkdir(parents=True, exist_ok=True)
+    for fname, _, _ in REQUIRED_QT_LGPL_FILES:
+        shutil.copy2(qt_lgpl_src_dir / fname, qt_lgpl_dest_dir / fname)
 
     records: list[PackageLicenseRecord] = []
     for dist in collect_runtime_distributions(root_package=root_package):
@@ -191,14 +223,12 @@ def generate_license_bundle(
             pkg_dir = licenses_dir / norm
             pkg_dir.mkdir(parents=True, exist_ok=True)
             for idx, src in enumerate(src_files):
-                dest_name = src.name
-                dest = pkg_dir / dest_name
+                dest = pkg_dir / src.name
                 if dest.exists():
                     dest = pkg_dir / f"{src.stem}_{idx}{src.suffix}"
                 shutil.copy2(src, dest)
                 copied_rel.append(dest.relative_to(output_dir).as_posix())
         else:
-            # メタデータ内 License フィールドをフォールバック保存
             lic_body = (dist.metadata.get("License") or "").strip()
             if lic_body:
                 pkg_dir = licenses_dir / norm
@@ -218,7 +248,7 @@ def generate_license_bundle(
         )
 
     lines: list[str] = [
-        "Shogi_MCP — Third-Party Licenses & LGPL-3.0 Dynamic Linking Notice",
+        "Shogi_MCP - Third-Party Licenses & LGPL-3.0 Dynamic Linking Notice",
         "==================================================================",
         "",
         "1. Application License (Shogi_MCP)",
@@ -230,6 +260,9 @@ def generate_license_bundle(
         "--------------------------------------------",
         "This distribution uses PySide6 (Qt for Python) and Qt 6 libraries under the",
         "GNU Lesser General Public License version 3 (LGPL-3.0).",
+        "- Full license texts included with this distribution (LGPL-3.0 Section 4(b)):",
+        "  * licenses/qt-lgpl-3.0/LGPL-3.0-only.txt",
+        "  * licenses/qt-lgpl-3.0/GPL-3.0-only.txt",
         "- Shogi_MCP is distributed in PyInstaller --onedir layout so that the Qt 6 /",
         "  PySide6 shared libraries (DLLs) remain dynamically linked and replaceable",
         "  by compatible builds under LGPL-3.0 Section 4(d).",
@@ -247,9 +280,10 @@ def generate_license_bundle(
         lines.append(f"- {rec.name} {rec.version} | {rec.license_summary} | Files: {files_note}")
 
     lines.append("")
+    # Inno Setup 6 の InfoAfterFile が確実に UTF-8 として解釈できるよう UTF-8 (BOM 付き) で出力
     (output_dir / "THIRD_PARTY_LICENSES.txt").write_text(
         "\n".join(lines),
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     return records
 
@@ -276,15 +310,26 @@ def verify_distribution_dir(
     if not notice_file.is_file():
         errors.append("THIRD_PARTY_LICENSES.txt が同梱されていません。")
     else:
-        notice_text = notice_file.read_text(encoding="utf-8", errors="replace")
+        notice_text = notice_file.read_text(encoding="utf-8-sig", errors="replace")
         if "PySide6" not in notice_text:
             errors.append("THIRD_PARTY_LICENSES.txt に PySide6 の表記がありません。")
-        if "LGPL" not in notice_text:
+        if "LGPL-3.0" not in notice_text:
             errors.append("THIRD_PARTY_LICENSES.txt に LGPL-3.0 準拠表記がありません。")
 
     licenses_subdir = dist_dir / "licenses"
-    if not licenses_subdir.is_dir() or not any(licenses_subdir.rglob("*")):
+    if not licenses_subdir.is_dir() or not any(p.is_file() for p in licenses_subdir.rglob("*")):
         errors.append("licenses/ ディレクトリに依存ライセンス本文ファイルが存在しません。")
+
+    # PySide6 / Qt 6 の LGPL-3.0 / GPL-3.0 原文同梱を検証 (LGPL-3.0 Section 4(b))
+    qt_lgpl_dir = licenses_subdir / "qt-lgpl-3.0"
+    for fname, expected_title, expected_ver in REQUIRED_QT_LGPL_FILES:
+        fpath = qt_lgpl_dir / fname
+        if not fpath.is_file():
+            errors.append(f"LGPL-3.0 準拠用ライセンス原文が不足しています: {fname}")
+        else:
+            body = fpath.read_text(encoding="utf-8", errors="replace")
+            if expected_title not in body or expected_ver not in body:
+                errors.append(f"ライセンス原文 {fname} の内容検証に失敗しました。")
 
     if require_executables:
         for exe_name in ("Shogi_MCP.exe", "shogi-mcp-bridge.exe"):
@@ -294,9 +339,9 @@ def verify_distribution_dir(
     for path in dist_dir.rglob("*"):
         if not path.is_file():
             continue
-        lower_name = path.name.lower()
-        if any(pat in lower_name for pat in FORBIDDEN_BUNDLE_PATTERNS):
-            rel_path = path.relative_to(dist_dir)
+        rel_path = path.relative_to(dist_dir)
+        lower_rel = rel_path.as_posix().lower()
+        if any(pat in lower_rel for pat in FORBIDDEN_BUNDLE_PATTERNS):
             errors.append(f"除外対象モジュールが配布ディレクトリへ混入しています: {rel_path}")
 
     return errors

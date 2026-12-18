@@ -53,7 +53,22 @@ def find_iscc_executable() -> Path | None:
     return None
 
 
-def _run_checked(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> str:
+_SMOKE_TEST_TIMEOUT_SEC = 30.0
+_CLEAN_ENV_DROP_KEYS: tuple[str, ...] = (
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+)
+
+
+def _run_checked(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> str:
     result = subprocess.run(
         cmd,
         cwd=cwd,
@@ -62,6 +77,7 @@ def _run_checked(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
     )
     if result.returncode != 0:
         raise RuntimeError(
@@ -73,13 +89,18 @@ def _run_checked(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None
 
 def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
     """ビルド済み単体実行ファイルが Python 環境非依存で起動・応答することを検証する."""
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _CLEAN_ENV_DROP_KEYS}
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["PYTHONUTF8"] = "1"
 
     # CLI ブリッジ (console=True): --version の終了コード 0 および標準出力を厳密検証
     bridge_exe = dist_dir / "shogi-mcp-bridge.exe"
-    bridge_out = _run_checked([str(bridge_exe), "--version"], cwd=dist_dir, env=env)
+    bridge_out = _run_checked(
+        [str(bridge_exe), "--version"],
+        cwd=dist_dir,
+        env=env,
+        timeout=_SMOKE_TEST_TIMEOUT_SEC,
+    )
     expected_bridge = f"shogi-mcp-bridge {expected_version}"
     if expected_bridge not in bridge_out:
         raise RuntimeError(
@@ -89,7 +110,12 @@ def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
 
     # GUI 本体 (console=False): --version 正常終了(0) と外部ホスト無断指定拒否(2) を検証
     gui_exe = dist_dir / "Shogi_MCP.exe"
-    _run_checked([str(gui_exe), "--version"], cwd=dist_dir, env=env)
+    _run_checked(
+        [str(gui_exe), "--version"],
+        cwd=dist_dir,
+        env=env,
+        timeout=_SMOKE_TEST_TIMEOUT_SEC,
+    )
     reject_proc = subprocess.run(
         [str(gui_exe), "--host", "0.0.0.0"],
         cwd=dist_dir,
@@ -98,6 +124,7 @@ def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=_SMOKE_TEST_TIMEOUT_SEC,
     )
     if reject_proc.returncode != 2:
         raise RuntimeError(
@@ -114,6 +141,11 @@ def build_distribution(
     require_inno: bool = False,
 ) -> Path:
     """配布バンドル（および Inno Setup インストーラー）をビルドして出力パスを返す."""
+    if skip_pyinstaller and require_inno:
+        raise ValueError(
+            "--skip-pyinstaller と --require-inno は同時指定できません"
+            "（実行ファイル未検証のままインストーラーを生成しないため）。"
+        )
     version = read_project_version(project_root)
     dist_dir = project_root / "dist" / "Shogi_MCP"
 
@@ -150,8 +182,8 @@ def build_distribution(
     if not skip_pyinstaller:
         smoke_test_executables(dist_dir, version)
 
-    # 5. Inno Setup コンパイル
-    if skip_inno:
+    # 5. Inno Setup コンパイル（--skip-pyinstaller 時は実行ファイル未構築のためスキップ）
+    if skip_inno or skip_pyinstaller:
         return dist_dir
 
     iscc = find_iscc_executable()

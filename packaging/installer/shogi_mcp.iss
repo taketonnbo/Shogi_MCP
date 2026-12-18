@@ -9,7 +9,7 @@
 #define MyAppPublisher "taketonnbo"
 #define MyAppURL "https://github.com/taketonnbo/Shogi_MCP"
 #define MyAppExeName "Shogi_MCP.exe"
-#define MyBridgeExeName "shogi-mcp-bridge.exe"
+; shogi-mcp-bridge.exe も [Files] の dist\Shogi_MCP\* 経由で {app} 直下へ同梱される
 
 [Setup]
 AppId={{9F2B7C6A-8D1E-4A5F-9B0C-3E4D5F6A7B8C}
