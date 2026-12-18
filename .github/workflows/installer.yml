@@ -21,6 +21,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "src/shogi_mcp/main.py"
+      - "src/shogi_mcp/mcp_server/runner.py"
       - "src/shogi_mcp/mcp_server/stdio_bridge.py"
       - ".github/workflows/installer.yml"
 
@@ -105,13 +106,9 @@ jobs:
           uv run python scripts/collect_licenses.py --verify-dir "$installDir" --require-executables
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # 導入済み実行ファイルのクリーン環境スモーク検証
-          $bridgeOut = & (Join-Path $installDir "shogi-mcp-bridge.exe") --version
-          if ($LASTEXITCODE -ne 0) { throw "Installed shogi-mcp-bridge.exe --version failed" }
-          Write-Host "Installed bridge version: $bridgeOut"
-
-          $guiProc = Start-Process -FilePath (Join-Path $installDir "Shogi_MCP.exe") -ArgumentList @("--version") -Wait -PassThru
-          if ($guiProc.ExitCode -ne 0) { throw "Installed Shogi_MCP.exe --version failed with $($guiProc.ExitCode)" }
+          # 導入済み実行ファイルのクリーン環境スモーク検証（--version / 外部ホスト拒否 / 内蔵 MCP サーバ起動）
+          uv run python scripts/build_installer.py --smoke-test-dir "$installDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # サイレントアンインストール検証
           $uninstaller = Join-Path $installDir "unins000.exe"

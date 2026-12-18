@@ -12,11 +12,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from check_licenses import check_installed_distributions
@@ -54,6 +60,7 @@ def find_iscc_executable() -> Path | None:
 
 
 _SMOKE_TEST_TIMEOUT_SEC = 30.0
+_GUI_MCP_STARTUP_TIMEOUT_SEC = 15.0
 _CLEAN_ENV_DROP_KEYS: tuple[str, ...] = (
     "VIRTUAL_ENV",
     "PYTHONPATH",
@@ -85,6 +92,89 @@ def _run_checked(
             f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
         )
     return result.stdout.strip()
+
+
+def _find_free_loopback_port() -> int:
+    """ローカルループバック上で一時的に利用可能なポート番号を取得する."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _probe_mcp_initialize(url: str, *, timeout: float = 1.0) -> bool:
+    """Streamable HTTP MCP エンドポイントへ initialize を送信し正常応答を確認する."""
+    payload = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "shogi-mcp-smoke", "version": "0.1.0"},
+            },
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            body = resp.read().decode("utf-8", errors="replace")
+            return '"protocolVersion"' in body
+    except (OSError, urllib.error.URLError):
+        return False
+
+
+def _smoke_test_gui_embedded_mcp(
+    gui_exe: Path,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> None:
+    """console=False の Shogi_MCP.exe が内蔵 MCP サーバを起動・応答することを検証する."""
+    port = _find_free_loopback_port()
+    endpoint_url = f"http://127.0.0.1:{port}/mcp"
+    creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # 実環境と同じコンソール非接続起動を再現するため標準ストリームをリダイレクトしない
+    proc = subprocess.Popen(
+        [str(gui_exe), "--host", "127.0.0.1", "--port", str(port)],
+        cwd=cwd,
+        env=env,
+        creationflags=creationflags,
+    )
+    try:
+        deadline = time.monotonic() + _GUI_MCP_STARTUP_TIMEOUT_SEC
+        while time.monotonic() < deadline:
+            exit_code = proc.poll()
+            if exit_code is not None:
+                raise RuntimeError(
+                    f"Shogi_MCP.exe が内蔵 MCP サーバ起動前に終了しました: exit={exit_code}"
+                )
+            if _probe_mcp_initialize(endpoint_url):
+                return
+            time.sleep(0.2)
+        raise RuntimeError(
+            f"Shogi_MCP.exe の内蔵 MCP サーバ ({endpoint_url}) が "
+            f"{_GUI_MCP_STARTUP_TIMEOUT_SEC:.0f} 秒以内に応答しませんでした。"
+        )
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5.0)
 
 
 def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
@@ -131,6 +221,9 @@ def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
             "Shogi_MCP.exe --host 0.0.0.0 が設定エラー (exit=2) で拒否されませんでした: "
             f"exit={reject_proc.returncode}"
         )
+
+    # GUI 本体 (console=False): コンソール非接続起動で内蔵 MCP サーバが応答することを検証
+    _smoke_test_gui_embedded_mcp(gui_exe, cwd=dist_dir, env=env)
 
 
 def build_distribution(
@@ -231,12 +324,28 @@ def main(argv: list[str] | None = None) -> int:
         help="ISCC.exe が見つからない場合に失敗させる（CI リリース検証用）",
     )
     parser.add_argument(
+        "--smoke-test-dir",
+        type=Path,
+        default=None,
+        help="指定ディレクトリ内のビルド済み／導入済み実行ファイルに対してスモーク検証のみを実行する",
+    )
+    parser.add_argument(
         "--project-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
         help="プロジェクトルートディレクトリ",
     )
     args = parser.parse_args(argv)
+
+    if args.smoke_test_dir is not None:
+        try:
+            version = read_project_version(args.project_root)
+            smoke_test_executables(args.smoke_test_dir, version)
+        except Exception as exc:
+            print(f"[FAIL] 実行ファイルスモーク検証エラー: {exc}", file=sys.stderr)
+            return 1
+        print(f"[PASS] 実行ファイルスモーク検証完了: {args.smoke_test_dir}")
+        return 0
 
     try:
         output_path = build_distribution(
