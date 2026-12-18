@@ -208,6 +208,10 @@ def check_installed_distributions() -> list[LicenseViolation]:
 
 def main() -> int:
     """CLI エントリポイント."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="replace")
+
     violations = check_installed_distributions()
     if violations:
         print("[FAIL] 禁止ライセンス (GPL/AGPL/SSPL 等) の依存パッケージを検出しました:")
