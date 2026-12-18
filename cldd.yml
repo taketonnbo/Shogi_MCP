@@ -4,9 +4,9 @@ schema_version: 1
 
 project:
   name: "Shogi_MCP"
-  description: ""
+  description: "MCPサーバでエージェントと対話しながら遊べる Windows スタンドアロン将棋アプリ"
   default_branch: "develop"
-  tech_stack: ""
+  tech_stack: "Python 3.13 / uv / PySide6 (Qt 6) / MCP Python SDK (FastMCP: Streamable HTTP + stdio bridge) / Pure Python Shogi Engine / ruff / mypy / pytest"
 
 spec:
   language: "ja"
