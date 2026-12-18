@@ -12,7 +12,7 @@ from shogi_mcp.mcp_server import stdio_bridge
 
 def test_package_version_and_subpackages_importable() -> None:
     """パッケージおよび各レイヤーがエラーなくインポートできること."""
-    assert shogi_mcp.__version__ == "0.1.0"
+    assert shogi_mcp.__version__ == "0.1.1"
     assert domain is not None
     assert application is not None
     assert mcp_server is not None
