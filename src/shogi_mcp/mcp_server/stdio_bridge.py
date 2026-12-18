@@ -60,10 +60,14 @@ class BridgeConnectionError(RuntimeError):
 
 
 class _CancelableAsyncTextReader:
-    """daemon スレッド経由で stdin を読み取り、キャンセル・終了時に一切ハングしないリーダー."""
+    """os.read(dup_fd) を使う daemon スレッドリーダー.
 
-    def __init__(self, stream: io.TextIOBase) -> None:
-        self._stream = stream
+    Python の `sys.stdin` (`BufferedReader`) ロックを一切保持しないため、
+    キャンセル離脱およびインタープリタ終了時の `_enter_buffered_busy` やハングを完全に防止する。
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd = os.dup(fd)
 
     def __aiter__(self) -> AsyncIterator[str]:
         return self._iter_lines()
@@ -72,21 +76,37 @@ class _CancelableAsyncTextReader:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         stop_flag = threading.Event()
+        raw_fd = self._fd
 
         def _pump() -> None:
+            buf = bytearray()
             try:
                 while not stop_flag.is_set():
-                    line = self._stream.readline()
-                    if not line:
+                    chunk = os.read(raw_fd, 4096)
+                    if not chunk:
                         break
-                    if not loop.is_closed():
-                        loop.call_soon_threadsafe(queue.put_nowait, line)
+                    buf.extend(chunk)
+                    while True:
+                        nl = buf.find(b"\n")
+                        if nl < 0:
+                            break
+                        line = bytes(buf[: nl + 1]).decode("utf-8", errors="replace")
+                        del buf[: nl + 1]
+                        if not loop.is_closed():
+                            loop.call_soon_threadsafe(queue.put_nowait, line)
+                if buf and not loop.is_closed():
+                    tail = bytes(buf).decode("utf-8", errors="replace")
+                    loop.call_soon_threadsafe(queue.put_nowait, tail)
             except BaseException:
                 pass
             finally:
                 if not loop.is_closed():
                     with contextlib.suppress(RuntimeError):
                         loop.call_soon_threadsafe(queue.put_nowait, None)
+                # 正常 EOF 時のみ複製 fd をクローズ（ブロック中終了時は OS プロセス終了に委譲）
+                if not stop_flag.is_set():
+                    with contextlib.suppress(OSError):
+                        os.close(raw_fd)
 
         reader_thread = threading.Thread(
             target=_pump,
@@ -232,14 +252,13 @@ async def run_stdio_bridge(
     await anyio.to_thread.run_sync(
         functools.partial(probe_endpoint_reachable, validated_url, timeout=probe_timeout)
     )
-    stdin_text = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
     stdout_text = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    cancelable_stdin: Any = _CancelableAsyncTextReader(stdin_text)
+    cancelable_stdin: Any = _CancelableAsyncTextReader(sys.stdin.fileno())
     async_stdout = anyio.wrap_file(stdout_text)
 
     async with (
         stdio_server(stdin=cancelable_stdin, stdout=async_stdout) as (stdio_read, stdio_write),
-        streamable_http_client(validated_url) as (http_read, http_write),
+        streamable_http_client(validated_url, terminate_on_close=False) as (http_read, http_write),
     ):
         await bridge_streams(stdio_read, stdio_write, http_read, http_write)
 
