@@ -5,13 +5,39 @@
     "tests/**",
     ".agents/**",
     ".cldd/**",
+    ".github/**",
     "設計/原典/**",
     "設計/原典_draft/**",
     "設計/**",
     "*.md",
     "*.yml",
     "*.yaml",
-    "*.json"
+    "*.json",
+    "*.toml",
+    "*.lock",
+    ".gitignore"
   ],
-  "mappings": []
+  "mappings": [
+    {
+      "pattern": "src/shogi_mcp/main.py",
+      "primary": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related": []
+    },
+    {
+      "pattern": "src/shogi_mcp/**/__init__.py",
+      "primary": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related": []
+    },
+    {
+      "pattern": "scripts/check_licenses.py",
+      "primary": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related": []
+    }
+  ]
 }
