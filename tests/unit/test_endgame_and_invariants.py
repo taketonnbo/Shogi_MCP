@@ -114,6 +114,37 @@ def test_perpetual_check_sennichite_causes_checker_loss() -> None:
     assert game2.result.reason is GameEndReason.PERPETUAL_CHECK
 
 
+def test_interrupted_check_repetition_is_draw_not_perpetual_check() -> None:
+    """途中で王手が途切れる千日手は連続王手ではなく引き分けとなること."""
+    # 先手飛車 6d が 5d(王手) -> 4d(王手でない) -> 6d を含むサイクルで 4 回目出現
+    pos = sfen_to_position("2p1k1p2/9/9/3R5/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    game = Game(human_turn=Turn.SENTE, position=pos)
+    # 6d5d(王手), 5a4a, 5d6d(王手でない), 4a5a の 4 手サイクルを 3 回繰り返す
+    cycle = ["6d5d", "5a4a", "5d6d", "4a5a"]
+    for _ in range(3):
+        for usi in cycle:
+            game.make_move(Move.from_usi(usi))
+
+    assert game.is_finished
+    assert game.result is not None
+    assert game.result.winner is None
+    assert game.result.reason is GameEndReason.REPETITION
+
+
+def test_mutual_perpetual_check_resolution_is_symmetric_draw() -> None:
+    """双方の連続逆王手（相王手）が対称に千日手引き分けと判定されること."""
+    game = Game.new_game(human_turn=Turn.SENTE)
+    # 履歴を直接構築して排他判定の対称性を検証する
+    rep_key = game.position.repetition_key()
+    gote_key = (rep_key[0], rep_key[1], rep_key[2], Turn.GOTE)
+    sente_key = (rep_key[0], rep_key[1], rep_key[2], Turn.SENTE)
+    game._position_history = [sente_key, gote_key, sente_key, gote_key, sente_key]
+    game._check_history = [False, True, True, True, True]
+    res = game._resolve_repetition_result(0, 4)
+    assert res.winner is None
+    assert res.reason is GameEndReason.REPETITION
+
+
 def test_illegal_move_and_wrong_turn_leave_state_unchanged() -> None:
     """非合法手・手番違反が拒否されたとき局面・手番・手数が変化しないこと."""
     game = Game.new_game(human_turn=Turn.SENTE)

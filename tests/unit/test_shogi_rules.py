@@ -18,6 +18,7 @@ from shogi_mcp.domain import (
     generate_legal_moves,
     is_checkmate,
     is_in_check,
+    is_square_attacked,
     sfen_to_position,
     validate_move,
 )
@@ -93,6 +94,11 @@ def test_promotion_optional_and_forced_rules() -> None:
     with pytest.raises(IllegalMoveError) as exc_o:
         apply_move(pos_out, Move.from_usi("5e5d+"))
     assert exc_o.value.code == "cannot_promote"
+
+    pos_already = sfen_to_position("4k4/9/4+P4/9/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_a:
+        apply_move(pos_already, Move.from_usi("5c5b+"))
+    assert exc_a.value.code == "cannot_promote"
 
 
 def test_drop_rules_and_no_future_moves_restriction() -> None:
@@ -230,3 +236,71 @@ def test_generator_and_validator_are_identical(sfen: str) -> None:
     """合法手生成と適用検証が完全に一致すること (CN-RULE-INV-003)."""
     pos = sfen_to_position(sfen, validate_conservation=False)
     _assert_generator_matches_validator(pos)
+
+
+def test_is_square_attacked_includes_defended_friendly_pieces() -> None:
+    """自駒に紐がついているマスでも is_square_attacked が True を返すこと."""
+    pos = sfen_to_position("4k4/9/9/9/4P4/4G4/9/9/4K4 b - 1", validate_conservation=False)
+    # 5f の先手金が 5e の先手歩に紐をつけている
+    assert is_square_attacked(pos.board, Square(5, 5), Turn.SENTE)
+    assert not is_square_attacked(pos.board, Square(5, 5), Turn.GOTE)
+
+
+def test_no_piece_and_not_own_piece_errors_and_promoted_sliders() -> None:
+    """空きマス指定・相手駒指定のエラーコードおよび馬・龍の複合利きを検証する."""
+    pos = sfen_to_position("4k4/9/9/9/4+B4/9/9/4+R4/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_empty:
+        validate_move(pos, Move.from_usi("1e1d"))
+    assert exc_empty.value.code == "no_piece"
+
+    with pytest.raises(IllegalMoveError) as exc_enemy:
+        validate_move(pos, Move.from_usi("5a5b"))
+    assert exc_enemy.value.code == "not_own_piece"
+
+    # 馬 5e は斜め飛び (2b) と上下左右 1 マス (5d, 4e) の両方へ移動可能
+    apply_move(pos, Move.from_usi("5e2b"))
+    apply_move(pos, Move.from_usi("5e5d"))
+    apply_move(pos, Move.from_usi("5e4e"))
+    # 龍 5h は縦横飛び (1h) と斜め 1 マス (4g) へ移動可能
+    apply_move(pos, Move.from_usi("5h1h"))
+    apply_move(pos, Move.from_usi("5h4g"))
+
+
+def test_gote_side_boundaries_and_pinned_defender_uchifuzume() -> None:
+    """後手側の強制成り・打ち禁止・二歩・打ち歩詰め、およびピン下での打ち歩詰めを検証する."""
+    # 後手歩 5h -> 5i は強制成り、桂 5f -> 4h は強制成り
+    pos_gote_prom = sfen_to_position(
+        "4k4/9/9/9/9/4n4/9/4p4/3K5 w pln 1", validate_conservation=False
+    )
+    with pytest.raises(IllegalMoveError) as exc_gp:
+        apply_move(pos_gote_prom, Move.from_usi("5h5i"))
+    assert exc_gp.value.code == "must_promote"
+    apply_move(pos_gote_prom, Move.from_usi("5h5i+"))
+
+    with pytest.raises(IllegalMoveError) as exc_gn:
+        apply_move(pos_gote_prom, Move.from_usi("5f4h"))
+    assert exc_gn.value.code == "must_promote"
+    apply_move(pos_gote_prom, Move.from_usi("5f4h+"))
+
+    # 後手の行き所のない打ち（9 段目の歩・香、8〜9 段目の桂）と二歩（5 筋に後手歩あり）
+    for usi in ("P*1i", "L*1i", "N*1i", "N*1h"):
+        with pytest.raises(IllegalMoveError) as exc_gd:
+            apply_move(pos_gote_prom, Move.from_usi(usi))
+        assert exc_gd.value.code == "no_future_moves_drop"
+
+    with pytest.raises(IllegalMoveError) as exc_gnifu:
+        apply_move(pos_gote_prom, Move.from_usi("P*5e"))
+    assert exc_gnifu.value.code == "nifu"
+
+    # 後手の打ち歩詰め禁止: 先手玉 5i、先手香 6i/4i、後手金 5g -> P*5h は打ち歩詰め
+    pos_gote_uchi = sfen_to_position("4k4/9/9/9/9/9/4g4/9/3LKL3 w p 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_gu:
+        apply_move(pos_gote_uchi, Move.from_usi("P*5h"))
+    assert exc_gu.value.code == "uchifuzume"
+
+    # ピン下の打ち歩詰め: 4a の後手金は 5b に利いているが、1a の先手飛車にピンされているため
+    # 5b の歩を取ると後手玉 5a に横から王手がかかり取れない -> P*5b は打ち歩詰め！
+    pos_pin_mate = sfen_to_position("3lkg2R/9/4G4/9/9/9/9/9/4K4 b P 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_pu:
+        apply_move(pos_pin_mate, Move.from_usi("P*5b"))
+    assert exc_pu.value.code == "uchifuzume"
