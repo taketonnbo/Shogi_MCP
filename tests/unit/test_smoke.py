@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mcp.server.mcpserver import MCPServer
 from PySide6 import QtCore
 
 import shogi_mcp
@@ -20,6 +21,8 @@ def test_package_version_and_subpackages_importable() -> None:
     assert stdio_bridge.main([]) == 0
 
 
-def test_pyside6_runtime_available() -> None:
-    """PySide6 (Qt 6) ランタイムがインポート・参照できること."""
+def test_pyside6_and_mcp_runtime_available() -> None:
+    """PySide6 (Qt 6) および MCP SDK (MCPServer) ランタイムが利用可能であること."""
     assert QtCore.qVersion().startswith("6.")
+    server = MCPServer("shogi-mcp-smoke")
+    assert server.name == "shogi-mcp-smoke"
