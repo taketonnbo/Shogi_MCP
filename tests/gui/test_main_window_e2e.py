@@ -79,6 +79,8 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
 
         # 2. 別スレッドから公式 MCP ClientSession で wait_for_turn を開始（話しかけなし応答）
         agent_waiting_ready = threading.Event()
+        agent_turn_received = threading.Event()
+        allow_agent_move = threading.Event()
         agent_done = threading.Event()
         agent_errors: list[BaseException] = []
         agent_results: dict[str, Any] = {}
@@ -93,6 +95,9 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
                     agent_waiting_ready.set()
                     wait_res = await session.call_tool("wait_for_turn", {"timeout_sec": 10.0})
                     agent_results["wait"] = wait_res.structured_content
+                    agent_turn_received.set()
+                    # GUI 側の「エージェント応答待ち」検証完了まで待機してから着手する
+                    await asyncio.to_thread(allow_agent_move.wait, 10.0)
                     move_res = await session.call_tool(
                         "make_move",
                         {"move_usi": "3c3d", "comment": "3四歩と角道を開けます。"},
@@ -119,10 +124,19 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
             window.board_widget.button_at(Square(file=7, rank=6)),
             Qt.MouseButton.LeftButton,
         )
-        # 着手直後は応答待ち表示へ遷移し、人間盤面操作を受け付けない (CN-PLAY-INV-001)
-        assert window.turn_status_label.property("statusRole") in ("agent_wait", "human_turn")
+        # 厳密に「エージェント応答待ち」へ遷移し、人間操作を受け付けない (CN-PLAY-INV-001)
+        assert agent_turn_received.wait(timeout=5.0)
+        assert window.turn_status_label.property("statusRole") == "agent_wait"
+        assert "エージェント応答待ち" in window.turn_status_label.text()
+        qtbot.mouseClick(
+            window.board_widget.button_at(Square(file=2, rank=7)),
+            Qt.MouseButton.LeftButton,
+        )
+        assert window.board_widget.selected_square is None
+        assert len(service.get_snapshot().move_history) == 1
 
         # 4. エージェントの自動着手・コメントが追加操作なしで GUI へ反映 (CN-PLAY-003)
+        allow_agent_move.set()
         assert agent_done.wait(timeout=10.0)
         assert agent_errors == []
         assert agent_results["wait"]["status"] == "turn_arrived"
@@ -140,20 +154,41 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         assert window.chat_panel.messages[0].sender is Participant.AGENT
         assert window.board_widget.button_at(Square(file=3, rank=4)).text() == "▾歩"
 
-        # 5. チャット送信が盤面・手番へ一切干渉しないこと (CN-PLAY-004, CN-PLAY-INV-003)
+        # 5. 駒選択中にチャット送信しても選択・盤面・手番へ一切干渉しない (CN-PLAY-INV-003)
         sfen_before_chat = service.get_snapshot().sfen
+        sq_27 = Square(file=2, rank=7)
+        qtbot.mouseClick(window.board_widget.button_at(sq_27), Qt.MouseButton.LeftButton)
+        assert window.board_widget.selected_square == sq_27
+
+        # 空文字・空白のみのチャット送信は抑止される
+        window.chat_panel.input_edit.setText("   ")
+        qtbot.mouseClick(window.chat_panel.send_button, Qt.MouseButton.LeftButton)
+        assert len(window.chat_panel.messages) == 1
+
         window.chat_panel.input_edit.setText("いい勝負にしましょう！")
         qtbot.mouseClick(window.chat_panel.send_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=3000)
         assert window.chat_panel.messages[1].text == "いい勝負にしましょう！"
         assert window.chat_panel.messages[1].sender is Participant.HUMAN
         assert service.get_snapshot().sfen == sfen_before_chat
+        assert window.board_widget.selected_square == sq_27
         assert window.turn_status_label.property("statusRole") == "human_turn"
 
-        # 6. 対局途中の新規対局クリックでキャンセル時は進行中対局を保護 (CN-PLAY-005)
+        # 6. 対局途中の新規対局クリック: キャンセル時は保護、承認時はリセット (CN-PLAY-005)
         confirm_answers.append(False)
         qtbot.mouseClick(window.new_game_button, Qt.MouseButton.LeftButton)
         assert len(service.get_snapshot().move_history) == 2
+
+        confirm_answers.append(True)
+        chosen_turns.append(Turn.SENTE)
+        qtbot.mouseClick(window.new_game_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 0
+                and len(window.chat_panel.messages) == 0
+            ),
+            timeout=3000,
+        )
 
         # 7. 投了クリックで終局結果が明示され、盤面・投了ボタンが無効化 (CN-PLAY-005, 006)
         confirm_answers.append(True)
@@ -164,7 +199,7 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         assert window.turn_status_label.property("statusRole") == "finished"
         assert not window.resign_button.isEnabled()
 
-        # 8. 終局後に新規対局で後手選択 → 後手視点＆エージェント応答待ちで開始 (CN-PLAY-005)
+        # 8. 終局後に後手新規対局 → エージェント先手が話しかけなしで初手自動着手 (CN-MCP-006)
         chosen_turns.append(Turn.GOTE)
         qtbot.mouseClick(window.new_game_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(
@@ -176,6 +211,48 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         )
         assert window.board_widget.button_at(Square(file=5, rank=1)).text() == "王"
         assert "あなた=後手" in window.move_info_label.text()
+
+        # エージェント先手で wait_for_turn -> 即座に turn_arrived -> 初手 2g2f
+        gote_game_done = threading.Event()
+        gote_game_errors: list[BaseException] = []
+
+        def run_agent_first_move() -> None:
+            async def _coro() -> None:
+                async with (
+                    streamable_http_client(mcp_server.endpoint_url) as (read_s, write_s),
+                    ClientSession(read_s, write_s) as session,
+                ):
+                    await session.initialize()
+                    w = await session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                    assert w.structured_content is not None
+                    assert w.structured_content["status"] == "turn_arrived"
+                    m = await session.call_tool(
+                        "make_move",
+                        {"move_usi": "2g2f", "comment": "先手番いただきます。"},
+                    )
+                    assert m.structured_content is not None
+                    assert m.structured_content["accepted"] is True
+
+            try:
+                asyncio.run(_coro())
+            except BaseException as exc:  # pragma: no cover - 障害時調査用
+                gote_game_errors.append(exc)
+            finally:
+                gote_game_done.set()
+
+        t2 = threading.Thread(target=run_agent_first_move, daemon=True)
+        t2.start()
+        assert gote_game_done.wait(timeout=10.0)
+        assert gote_game_errors == []
+
+        qtbot.waitUntil(
+            lambda: (
+                "2g2f" in window.move_info_label.text()
+                and window.turn_status_label.property("statusRole") == "human_turn"
+                and len(window.chat_panel.messages) == 1
+            ),
+            timeout=5000,
+        )
     finally:
         window.close()
         assert stopped_events == ["closed"]
