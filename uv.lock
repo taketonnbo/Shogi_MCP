@@ -1159,7 +1159,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "mcp", specifier = ">=1.2.0" },
+    { name = "mcp", specifier = ">=2.0.0,<3.0.0" },
     { name = "pyside6", specifier = ">=6.8.0" },
     { name = "uvicorn", specifier = ">=0.32.0" },
 ]
