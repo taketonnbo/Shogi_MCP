@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
+import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -31,10 +33,17 @@ def _extract_payload(call_result: Any) -> dict[str, Any]:
     raise AssertionError(f"ツール結果から JSON を取得できませんでした: {call_result!r}")
 
 
-def test_validate_bridge_url_enforces_loopback_by_default() -> None:
-    """stdio ブリッジ接続先 URL が既定でループバックのみ許可されること (CN-APP-INV-002)."""
+def _find_unused_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_validate_bridge_url_and_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """URL 検証（ループバック・大文字・ポート境界・userinfo 拒否）と環境変数既定値を検証する."""
     assert validate_bridge_url("http://127.0.0.1:8765/mcp") == "http://127.0.0.1:8765/mcp"
     assert validate_bridge_url("http://localhost:8765/mcp") == "http://localhost:8765/mcp"
+    assert validate_bridge_url("HTTP://LOCALHOST:8765/mcp") == "HTTP://LOCALHOST:8765/mcp"
     assert validate_bridge_url("http://[::1]:8765/mcp") == "http://[::1]:8765/mcp"
 
     for bad in (
@@ -42,15 +51,63 @@ def test_validate_bridge_url_enforces_loopback_by_default() -> None:
         "ftp://127.0.0.1:8765/mcp",
         "http://192.168.1.20:8765/mcp",
         "http://example.com/mcp",
+        "http://127.0.0.1@evil.com:8765/mcp",
+        "http://127.0.0.1:0/mcp",
+        "http://127.0.0.1:65536/mcp",
+        "http://127.0.0.1:abc/mcp",
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as exc_info:
             validate_bridge_url(bad)
+        # すべて明確な日本語エラーで拒否されること
+        assert exc_info.value.args[0]
 
     assert (
         validate_bridge_url("http://192.168.1.20:8765/mcp", allow_external=True)
         == "http://192.168.1.20:8765/mcp"
     )
     assert stdio_bridge.main(["--url", "http://192.168.1.20:8765/mcp"]) == 2
+
+    monkeypatch.setenv("SHOGI_MCP_URL", "http://127.0.0.1:9999/mcp")
+    parsed = stdio_bridge.build_arg_parser().parse_args([])
+    assert parsed.url == "http://127.0.0.1:9999/mcp"
+
+
+def test_stdio_bridge_module_execution_emits_no_runtime_warning_and_fails_fast_when_offline() -> (
+    None
+):
+    """python -m 実行で RuntimeWarning が出ず、未起動サーバ接続時にハングせず即エラー終了する."""
+    # 1. --version 実行で stderr に RuntimeWarning が混入しないこと
+    ver_proc = subprocess.run(
+        [sys.executable, "-m", "shogi_mcp.mcp_server.stdio_bridge", "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    )
+    assert ver_proc.returncode == 0
+    assert "RuntimeWarning" not in ver_proc.stderr
+
+    # 2. サーバ未起動時は stdin が開いたままでもハングせず明確なエラーで終了コード 1 となること
+    dead_port = _find_unused_local_port()
+    dead_url = f"http://127.0.0.1:{dead_port}/mcp"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "shogi_mcp.mcp_server.stdio_bridge", "--url", dead_url],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        stdout_data, stderr_data = proc.communicate(timeout=5)
+        assert proc.returncode == 1
+        assert stdout_data == ""
+        assert "[ERROR]" in stderr_data
+        assert "TaskGroup" not in stderr_data
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
 
 
 async def test_stdio_bridge_e2e_shares_state_and_auto_handoff() -> None:
@@ -113,6 +170,56 @@ async def test_stdio_bridge_e2e_shares_state_and_auto_handoff() -> None:
             assert snap.position.move_number == 2
             assert snap.last_move is not None and snap.last_move.to_usi() == "8c8d"
             assert any("飛車先を突きます" in m.text for m in snap.chat_messages)
+
+
+def test_stdio_bridge_exits_without_hang_when_upstream_server_stops() -> None:
+    """稼働中の内蔵 MCP サーバ停止時に stdio ブリッジがハングせずエラー終了すること."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    server = EmbeddedMcpServer(svc, host="127.0.0.1", port=0)
+    url = server.start()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "shogi_mcp.mcp_server.stdio_bridge", "--url", url],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        # 初期化リクエストを送って実際に HTTP セッションを張った直後にサーバを停止する
+        assert proc.stdin is not None and proc.stdout is not None
+        init_req = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-client", "version": "0.1.0"},
+                },
+            }
+        )
+        proc.stdin.write(init_req + "\n")
+        proc.stdin.flush()
+        init_line = proc.stdout.readline()
+        assert "Shogi_MCP" in init_line
+
+        # サーバ停止（stdin は閉じない）→ ブリッジがハングせず非ゼロ終了すること
+        server.stop(timeout=3.0)
+        # サーバ停止後に追加リクエストを送ることで切断を即検知・終了することを確認
+        proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+        )
+        proc.stdin.flush()
+        _, stderr_data = proc.communicate(timeout=5)
+        assert proc.returncode == 1
+        assert "[ERROR]" in stderr_data
+    finally:
+        server.stop(timeout=2.0)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
 
 
 def test_mcp_server_layer_does_not_depend_on_gui() -> None:
