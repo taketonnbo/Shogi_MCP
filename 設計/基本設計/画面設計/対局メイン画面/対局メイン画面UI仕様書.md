@@ -1,5 +1,6 @@
 # 対局メイン画面 UI 仕様書
 
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-007`, `CN-PLAY-INV-001`〜`003`）
 
 ## 1. 画面概要
@@ -26,7 +27,7 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）として、左カ�
 | |   |▾飛|   |   |   |   |   |▾角|   | 二           |                             |
 | |▾歩|▾歩|▾歩|▾歩|▾歩|▾歩|▾歩|▾歩|▾歩| 三           | [メッセージを入力...] [送信] |
 | |   |   |   |   |   |   |   |   |   | 四           +-----------------------------+
-| |   |   |   |   |   |   |   |   |   | 五           | MCP 接続状態   稼働中(8765) |
+| |   |   |   |   |   |   |   |   |   | 五           | MCP 接続状態 稼働中 (127.0.0.1:8765)|
 | |   |   |   |   |   |   |   |   |   | 六           | Streamable HTTP 接続先 URL  |
 | | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 七           | [http://127.0.0.1:8765/mcp][コピー]|
 | |   | 角|   |   |   |   |   | 飛|   | 八           | stdio ブリッジ起動コマンド   |
