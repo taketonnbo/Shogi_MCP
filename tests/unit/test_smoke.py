@@ -17,7 +17,8 @@ def test_package_version_and_subpackages_importable() -> None:
     assert application is not None
     assert mcp_server is not None
     assert gui is not None
-    assert main.main([]) == 0
+    assert main.main(["--version"]) == 0
+    assert main.main(["--host", "0.0.0.0"]) == 2
     assert stdio_bridge.main(["--version"]) == 0
 
 
