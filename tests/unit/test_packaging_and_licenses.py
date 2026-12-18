@@ -205,8 +205,14 @@ def test_run_gui_ensure_standard_streams_fallbacks_when_none(
         assert sys.stderr is buf_err
 
 
-def test_probe_mcp_initialize_detects_running_server_and_unused_port() -> None:
-    """スモーク検証用 MCP initialize プローブが稼働中サーバと未使用ポートを正しく判別すること."""
+def test_probe_mcp_initialize_detects_running_server_and_unused_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """スモーク検証用 MCP initialize プローブがプロキシ設定下でも正しく判別すること."""
+    # 無効な HTTP_PROXY 設定下でもループバック接続がプロキシをバイパスすること
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+
     unused_port = _find_free_loopback_port()
     assert not _probe_mcp_initialize(f"http://127.0.0.1:{unused_port}/mcp", timeout=0.5)
 
