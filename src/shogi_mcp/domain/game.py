@@ -124,9 +124,11 @@ class Game:
             else:
                 gote_checks.append(self._check_history[idx])
 
-        if sente_checks and all(sente_checks):
+        sente_perpetual = bool(sente_checks) and all(sente_checks)
+        gote_perpetual = bool(gote_checks) and all(gote_checks)
+        if sente_perpetual and not gote_perpetual:
             return GameResult(winner=Turn.GOTE, reason=GameEndReason.PERPETUAL_CHECK)
-        if gote_checks and all(gote_checks):
+        if gote_perpetual and not sente_perpetual:
             return GameResult(winner=Turn.SENTE, reason=GameEndReason.PERPETUAL_CHECK)
         return GameResult(winner=None, reason=GameEndReason.REPETITION)
 

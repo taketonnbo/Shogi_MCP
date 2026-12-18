@@ -49,8 +49,14 @@ def _in_bounds(file: int, rank: int) -> bool:
     return 1 <= file <= 9 and 1 <= rank <= 9
 
 
-def _iter_piece_targets(board: Board, from_sq: Square, piece: Piece) -> Iterator[Square]:
-    """指定マスにある駒の擬似的な移動先マス（自駒のマスは除外）を列挙する."""
+def _iter_piece_targets(
+    board: Board,
+    from_sq: Square,
+    piece: Piece,
+    *,
+    include_friendly_occupied: bool = False,
+) -> Iterator[Square]:
+    """指定マスにある駒の移動先・利きマスを列挙する."""
     owner = piece.owner
     pt = piece.piece_type
     forward = -1 if owner is Turn.SENTE else 1
@@ -91,7 +97,7 @@ def _iter_piece_targets(board: Board, from_sq: Square, piece: Piece) -> Iterator
         if _in_bounds(nf, nr):
             sq = Square(file=nf, rank=nr)
             occupant = board.get(sq)
-            if occupant is None or occupant.owner is not owner:
+            if occupant is None or include_friendly_occupied or occupant.owner is not owner:
                 yield sq
 
     for df, dr in slide_dirs:
@@ -103,7 +109,7 @@ def _iter_piece_targets(board: Board, from_sq: Square, piece: Piece) -> Iterator
             if occupant is None:
                 yield sq
             else:
-                if occupant.owner is not owner:
+                if include_friendly_occupied or occupant.owner is not owner:
                     yield sq
                 break
             nf += df
@@ -111,9 +117,9 @@ def _iter_piece_targets(board: Board, from_sq: Square, piece: Piece) -> Iterator
 
 
 def is_square_attacked(board: Board, target: Square, by_turn: Turn) -> bool:
-    """指定マスに対して `by_turn` 側のいずれかの駒が利いている場合 True を返す."""
+    """指定マスに対して `by_turn` 側のいずれかの駒が利いている場合 True を返す（自駒占有マス含む）."""
     for sq, piece in board.iter_pieces(by_turn):
-        for reach in _iter_piece_targets(board, sq, piece):
+        for reach in _iter_piece_targets(board, sq, piece, include_friendly_occupied=True):
             if reach == target:
                 return True
     return False
