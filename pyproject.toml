@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "shogi-mcp"
+version = "0.1.0"
+description = "MCPサーバでエージェントと対話しながら遊べる Windows スタンドアロン将棋アプリ"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "PySide6>=6.8.0",
+    "mcp>=2.0.0,<3.0.0",
+    "httpx>=0.27.0",
+    "uvicorn>=0.32.0",
+]
+
+[project.scripts]
+shogi-mcp = "shogi_mcp.main:main"
+shogi-mcp-bridge = "shogi_mcp.mcp_server.stdio_bridge:main"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "pytest>=8.3.0",
+    "pytest-qt>=4.4.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/shogi_mcp"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests", "scripts"]
+extend-exclude = [".agents", ".cldd", ".agent_worktrees", ".agent_logs", "設計", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "W"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unused_configs = true
+mypy_path = ["src", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "scripts"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
