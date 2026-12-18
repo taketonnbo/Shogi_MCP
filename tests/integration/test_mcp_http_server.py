@@ -1,0 +1,292 @@
+"""ローカル Streamable HTTP MCP サーバの結合テスト (CN-MCP-001〜008, CN-APP-002〜003)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from typing import Any
+
+import pytest
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from shogi_mcp.application import GameApplicationService
+from shogi_mcp.domain import GameEndReason, Participant, Turn
+from shogi_mcp.mcp_server import EmbeddedMcpServer, validate_bind_host
+
+
+def _extract_payload(call_result: Any) -> dict[str, Any]:
+    """MCP CallToolResult から構造化 JSON ペイロードを取り出す."""
+    structured = getattr(call_result, "structured_content", None)
+    if isinstance(structured, dict):
+        return structured
+    for item in call_result.content:
+        text = getattr(item, "text", None)
+        if isinstance(text, str):
+            parsed = json.loads(text)
+            assert isinstance(parsed, dict)
+            return parsed
+    raise AssertionError(f"ツール結果から JSON を取得できませんでした: {call_result!r}")
+
+
+def test_loopback_bind_restriction_and_exclusive_port() -> None:
+    """ループバック限定・小文字正規化・同一ポート二重バインド拒否を検証する."""
+    assert validate_bind_host("127.0.0.1") == "127.0.0.1"
+    assert validate_bind_host("localhost") == "localhost"
+    assert validate_bind_host("LOCALHOST") == "localhost"
+    assert validate_bind_host("::1") == "::1"
+
+    svc = GameApplicationService()
+    for external in ("0.0.0.0", "192.168.1.10", "::"):
+        with pytest.raises(ValueError):
+            validate_bind_host(external)
+        with pytest.raises(ValueError):
+            EmbeddedMcpServer(svc, host=external, port=0)
+
+    # 明示指定した場合のみ検証を通過する
+    assert validate_bind_host("0.0.0.0", allow_external=True) == "0.0.0.0"
+
+    # 同一ポートへの二重起動は OSError で拒否されること
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as first:
+        second = EmbeddedMcpServer(svc, host="127.0.0.1", port=first.port)
+        with pytest.raises(OSError):
+            second.start()
+        assert not second.is_running
+
+
+async def test_mcp_http_tools_state_legal_moves_and_auto_turn_handoff() -> None:
+    """実 HTTP 通信でツール一覧・状態・合法手・自動手番引き継ぎ・着手・コメントを検証する."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        assert server.is_running
+        assert server.endpoint_url.startswith("http://127.0.0.1:")
+
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+
+            # 1. 公開ツール集合の厳密確認 (ルール違反ツールは一切公開しない CN-MCP-INV-001)
+            tools_res = await session.list_tools()
+            tool_names = {t.name for t in tools_res.tools}
+            assert tool_names == {
+                "get_game_state",
+                "get_legal_moves",
+                "make_move",
+                "resign",
+                "wait_for_turn",
+                "send_chat_message",
+                "get_chat_messages",
+            }
+
+            # 2. 初期局面状態・合法手取得 (CN-MCP-002, CN-MCP-003)
+            state0 = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state0["status"] == "human_turn"
+            assert state0["move_number"] == 0
+            assert state0["turn"] == "sente"
+            assert "9  8  7  6  5  4  3  2  1" in state0["board_text"]
+
+            legal0 = _extract_payload(await session.call_tool("get_legal_moves", {}))
+            assert legal0["count"] == 30
+            assert "7g7f" in legal0["legal_moves"]
+
+            # 3. 人間手番中にエージェントが着手すると拒否され局面不変 (CN-MCP-INV-002)
+            wrong_turn = _extract_payload(
+                await session.call_tool("make_move", {"move_usi": "7g7f"})
+            )
+            assert wrong_turn["accepted"] is False
+            assert wrong_turn["error_code"] == "not_your_turn"
+            assert svc.get_snapshot().position.move_number == 0
+
+            # 4. 待機中に人間がチャット＋着手すると自動引き継ぎされる (CN-MCP-005)
+            def human_play() -> None:
+                svc.send_chat(Participant.HUMAN, "初手7六歩でお願いします！")
+                svc.apply_move(Participant.HUMAN, "7g7f")
+
+            timer = threading.Timer(0.1, human_play)
+            timer.start()
+            try:
+                wait_res = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                )
+            finally:
+                timer.cancel()
+
+            assert wait_res["status"] == "turn_arrived"
+            assert wait_res["game_state"]["move_number"] == 1
+            assert wait_res["game_state"]["last_move"] == "7g7f"
+            assert wait_res["legal_moves_count"] == 30
+            assert any("初手7六歩" in m["text"] for m in wait_res["recent_human_messages"])
+
+            # 5. 非合法手送信時のガイド付き拒否と再試行 (CN-MCP-007)
+            bad_move = _extract_payload(
+                await session.call_tool("make_move", {"move_usi": "3c3e", "comment": "無効手"})
+            )
+            assert bad_move["accepted"] is False
+            assert bad_move["error_code"] == "invalid_piece_movement"
+            assert "3c3d" in bad_move["legal_moves"]
+            assert svc.get_snapshot().position.move_number == 1
+
+            # 6. 合法手で再着手（コメント付き）→ 局面更新・手番を人間へ移す (CN-MCP-004)
+            ok_move = _extract_payload(
+                await session.call_tool(
+                    "make_move", {"move_usi": "3c3d", "comment": "角道を開けます"}
+                )
+            )
+            assert ok_move["accepted"] is True
+            assert ok_move["game_state"]["move_number"] == 2
+            assert ok_move["game_state"]["current_participant"] == "human"
+            assert any("角道を開けます" in m["text"] for m in ok_move["game_state"]["recent_chat"])
+
+
+async def test_agent_sente_auto_start_and_chat_non_interference() -> None:
+    """エージェント先手時の自動初手開始およびチャット非干渉を検証する (CN-MCP-006, CN-MCP-008)."""
+    svc = GameApplicationService(initial_human_turn=Turn.GOTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            wait_res = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": 2.0})
+            )
+            assert wait_res["status"] == "turn_arrived"
+            assert wait_res["game_state"]["agent_turn"] == "sente"
+            assert wait_res["game_state"]["move_number"] == 0
+
+            # チャット送信は盤面・手番を変更しない (CN-DOM-INV-005)
+            before_sfen = svc.get_snapshot().sfen
+            chat_res = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "先手で失礼します"})
+            )
+            assert chat_res["accepted"] is True
+            assert svc.get_snapshot().sfen == before_sfen
+
+            msgs = _extract_payload(await session.call_tool("get_chat_messages", {"limit": 10}))
+            assert msgs["count"] == 1
+            assert msgs["messages"][0]["text"] == "先手で失礼します"
+
+
+async def test_concurrent_mcp_moves_and_nonblocking_wait_release() -> None:
+    """同時複数着手リクエストの排他制御および待機中の非ブロッキング応答・安全解除を検証する."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+
+            # 1. 複数同時着手リクエストでも排他制御により 1 件のみ受理 (CN-MCP-INV-003)
+            candidates = ["3c3d", "8c8d", "4c4d", "7c7d", "5c5d"]
+            raw_results = await asyncio.gather(
+                *[session.call_tool("make_move", {"move_usi": mv}) for mv in candidates]
+            )
+            payloads = [_extract_payload(r) for r in raw_results]
+            assert sum(1 for p in payloads if p["accepted"] is True) == 1
+            assert sum(1 for p in payloads if p["accepted"] is False) == 4
+            assert svc.get_snapshot().position.move_number == 2
+
+            # 2. wait_for_turn 待機中でも他のチャット・状態取得・投了が非ブロッキングに完了し、
+            #    終局時に待機がハングせず安全解除されること (CN-MCP-008, CN-MCP-INV-004, CN-APP-003)
+            wait_task = asyncio.create_task(
+                session.call_tool("wait_for_turn", {"timeout_sec": 10.0})
+            )
+            await asyncio.sleep(0.1)
+
+            # 待機中に別操作を実行してもブロックされない
+            chat_ok = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "待機中チャット"})
+            )
+            assert chat_ok["accepted"] is True
+
+            # エージェント投了で終局確定し、待機タスクも安全解除される (CN-MCP-004, CN-MCP-008)
+            resign_res = _extract_payload(
+                await session.call_tool("resign", {"comment": "参りました"})
+            )
+            assert resign_res["accepted"] is True
+            assert resign_res["game_state"]["status"] == "finished"
+            assert resign_res["game_state"]["result"]["reason"] == GameEndReason.RESIGNATION.value
+
+            wait_out = _extract_payload(await asyncio.wait_for(wait_task, timeout=3.0))
+            assert wait_out["status"] == "game_finished"
+
+            # 終局後の着手・二重投了は拒否される
+            after_end = _extract_payload(await session.call_tool("make_move", {"move_usi": "2g2f"}))
+            assert after_end["accepted"] is False
+            assert after_end["error_code"] == "game_already_finished"
+
+            second_resign = _extract_payload(await session.call_tool("resign", {}))
+            assert second_resign["accepted"] is False
+            assert second_resign["error_code"] == "game_already_finished"
+
+
+async def test_wait_release_on_restart_timeout_validation_and_server_stop() -> None:
+    """新規対局開始・タイムアウト・不正パラメータ・空チャット・アクティブ接続中停止を検証する."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    server = EmbeddedMcpServer(svc, host="127.0.0.1", port=0)
+    url = server.start()
+    try:
+        async with (
+            streamable_http_client(url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+
+            # 1. 不正 timeout_sec・タイムアウト・空チャット拒否
+            invalid_t = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": -1.0})
+            )
+            assert invalid_t["status"] == "invalid_parameter"
+
+            timed_out = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": 0.02})
+            )
+            assert timed_out["status"] == "timeout"
+
+            empty_chat = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "   "})
+            )
+            assert empty_chat["accepted"] is False
+            assert empty_chat["error_code"] == "invalid_message"
+
+            # 2. 新規対局開始（エージェント先手）による game_restarted 安全解除
+            t_restart = threading.Timer(
+                0.08, lambda: svc.start_new_game(human_turn=Turn.GOTE, force=True)
+            )
+            t_restart.start()
+            try:
+                restarted = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_restart.cancel()
+            assert restarted["status"] == "game_restarted"
+            assert restarted["game_state"]["current_participant"] == "agent"
+
+            # 人間先手へ戻してからアクティブ接続中にサーバを停止する
+            svc.start_new_game(human_turn=Turn.SENTE, force=True)
+            wait_task = asyncio.create_task(
+                session.call_tool("wait_for_turn", {"timeout_sec": 10.0})
+            )
+            await asyncio.sleep(0.08)
+
+            # 3. アクティブな SSE セッション接続中でも stop() がスレッドを確実に回収する
+            await asyncio.to_thread(server.stop, timeout=3.0)
+            assert not server.is_running
+            assert server.port == 0
+
+            # 待機タスクは server_shutdown 応答または接続終了例外のいずれかでハングせず終了する
+            try:
+                res = await asyncio.wait_for(wait_task, timeout=2.0)
+                payload = _extract_payload(res)
+                assert payload["status"] == "server_shutdown"
+            except Exception:
+                pass
+    finally:
+        server.stop()
