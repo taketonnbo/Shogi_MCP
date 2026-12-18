@@ -19,25 +19,16 @@
   ],
   "mappings": [
     {
-      "pattern": "src/shogi_mcp/main.py",
-      "primary": [
+      "name": "architecture-entrypoint",
+      "code_patterns": [
+        "src/shogi_mcp/main.py",
+        "src/shogi_mcp/**/__init__.py",
+        "scripts/check_licenses.py"
+      ],
+      "primary_specs": [
         "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
       ],
-      "related": []
-    },
-    {
-      "pattern": "src/shogi_mcp/**/__init__.py",
-      "primary": [
-        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
-      ],
-      "related": []
-    },
-    {
-      "pattern": "scripts/check_licenses.py",
-      "primary": [
-        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
-      ],
-      "related": []
+      "related_specs": []
     }
   ]
 }
