@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -75,8 +75,13 @@ class ChatPanel(QFrame):
         return tuple(self._messages)
 
     def set_messages(self, messages: tuple[ChatMessage, ...]) -> None:
-        """対話履歴全体を指定一覧へ同期する（新規対局リセット・初回描画用）."""
-        if tuple(self._messages) == messages:
+        """対話履歴全体を指定一覧へ同期する（プレフィックス一致時は末尾差分のみ追記）."""
+        current = tuple(self._messages)
+        if current == messages:
+            return
+        if len(messages) > len(current) and messages[: len(current)] == current:
+            for msg in messages[len(current) :]:
+                self.append_message(msg)
             return
         self._clear_cards()
         self._messages = []
@@ -112,7 +117,9 @@ class ChatPanel(QFrame):
         # 末尾 stretch の直前へ挿入
         insert_idx = max(0, self._list_layout.count() - 1)
         self._list_layout.insertWidget(insert_idx, card)
+        QTimer.singleShot(0, self._scroll_to_bottom)
 
+    def _scroll_to_bottom(self) -> None:
         scrollbar = self._scroll.verticalScrollBar()
         if scrollbar is not None:
             scrollbar.setValue(scrollbar.maximum())

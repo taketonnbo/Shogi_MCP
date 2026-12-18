@@ -97,7 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=mcp_server.port,
             endpoint_url=mcp_server.endpoint_url,
         )
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         logger.warning("内蔵 MCP サーバの起動に失敗しました: %s", exc)
         mcp_info = McpConnectionInfo(
             running=False,
@@ -117,19 +117,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         service.shutdown()
         mcp_server.stop()
 
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance()
-    if not isinstance(app, QApplication):
-        app = QApplication(sys.argv)
-    app.setApplicationName("Shogi_MCP")
-    app.setApplicationVersion(__version__)
-    app.setStyleSheet(build_app_stylesheet())
-
-    window = ShogiMainWindow(service, mcp_info=mcp_info, on_close=shutdown_once)
-    window.show()
-
     try:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if not isinstance(app, QApplication):
+            app = QApplication(sys.argv)
+        app.setApplicationName("Shogi_MCP")
+        app.setApplicationVersion(__version__)
+        app.setStyleSheet(build_app_stylesheet())
+
+        window = ShogiMainWindow(service, mcp_info=mcp_info, on_close=shutdown_once)
+        window.show()
         return int(app.exec())
     finally:
         shutdown_once()

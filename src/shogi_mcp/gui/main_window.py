@@ -182,6 +182,11 @@ class ShogiMainWindow(QMainWindow):
 
     def _apply_snapshot(self, snapshot: GameSnapshot) -> None:
         """最新スナップショットを全ウィジェットへ反映する (CN-PLAY-001, 003, 006)."""
+        if (
+            self._current_snapshot is not None
+            and snapshot.revision <= self._current_snapshot.revision
+        ):
+            return
         game_changed = self._current_game_id != snapshot.game_id
         self._current_game_id = snapshot.game_id
         self._current_snapshot = snapshot
