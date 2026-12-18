@@ -81,6 +81,30 @@ def build_app_stylesheet() -> str:
         border-radius: 6px;
     }}
 
+    QFrame[panelRole="resultBanner"] {{
+        background-color: {t["status-finished"]};
+        border: 1px solid {t["border-strong"]};
+        border-radius: 6px;
+    }}
+
+    QFrame[chatRole="human"] {{
+        background-color: {t["chat-human-bg"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+    }}
+
+    QFrame[chatRole="agent"] {{
+        background-color: {t["chat-agent-bg"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+    }}
+
+    QLabel[labelRole="bannerText"] {{
+        color: {t["text-on-accent"]};
+        font-weight: bold;
+        font-size: 14px;
+    }}
+
     QLabel[labelRole="coord"] {{
         color: {t["text-on-accent"]};
         font-weight: bold;
