@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import argparse
 import functools
+import io
 import logging
 import os
+import socket
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from typing import Any, Protocol
 from urllib.parse import urlparse
 
 import anyio
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.stdio import stdio_server
-from mcp.shared._stream_protocols import ReadStream, WriteStream
 from mcp.shared.message import SessionMessage
 
 from shogi_mcp import __version__
@@ -28,6 +30,47 @@ logger = logging.getLogger(__name__)
 
 ENV_MCP_URL = "SHOGI_MCP_URL"
 DEFAULT_BRIDGE_URL = f"http://{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}{DEFAULT_MCP_PATH}"
+_CONNECT_PROBE_TIMEOUT_SEC = 2.0
+
+
+class MessageReadStream(Protocol):
+    """MCP SessionMessage 読み取りストリームの最小プロトコル（非公開 SDK 型への依存回避）."""
+
+    async def __aenter__(self) -> MessageReadStream: ...
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: Any,
+    ) -> Any: ...
+    def __aiter__(self) -> AsyncIterator[SessionMessage | Exception]: ...
+
+
+class MessageWriteStream(Protocol):
+    """MCP SessionMessage 書き込みストリームの最小プロトコル."""
+
+    async def send(self, item: SessionMessage) -> None: ...
+
+
+class BridgeConnectionError(RuntimeError):
+    """内蔵 Streamable HTTP MCP サーバへの接続または中継維持に失敗した際の例外."""
+
+
+class _CancelableAsyncTextReader:
+    """Windows のブロッキング stdin.readline() をキャンセル即離脱可能にする非同期リーダー."""
+
+    def __init__(self, stream: io.TextIOBase) -> None:
+        self._stream = stream
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._iter_lines()
+
+    async def _iter_lines(self) -> AsyncIterator[str]:
+        while True:
+            line = await anyio.to_thread.run_sync(self._stream.readline, abandon_on_cancel=True)
+            if not line:
+                return
+            yield line
 
 
 def validate_bridge_url(url: str, *, allow_external: bool = False) -> str:
@@ -37,14 +80,23 @@ def validate_bridge_url(url: str, *, allow_external: bool = False) -> str:
         raise ValueError("接続先 URL が空です。")
 
     parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
+    if parsed.scheme.lower() not in ("http", "https"):
         raise ValueError(
             f"接続先 URL のスキームは http または https である必要があります: {cleaned!r}"
         )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"接続先 URL に認証情報 (userinfo) は指定できません: {cleaned!r}")
     if not parsed.hostname:
         raise ValueError(f"接続先 URL にホスト名が含まれていません: {cleaned!r}")
-    if parsed.port is not None and not (1 <= parsed.port <= 65535):
-        raise ValueError(f"接続先 URL のポート番号が不正です: {parsed.port}")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(
+            f"接続先 URL のポート番号は 1〜65535 の整数である必要があります: {cleaned!r}"
+        ) from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"接続先 URL のポート番号は 1〜65535 の整数である必要があります: {port}")
 
     host_lower = parsed.hostname.lower()
     if (not allow_external) and (host_lower not in LOOPBACK_HOSTS):
@@ -55,51 +107,108 @@ def validate_bridge_url(url: str, *, allow_external: bool = False) -> str:
     return cleaned
 
 
+def probe_endpoint_reachable(url: str, *, timeout: float = _CONNECT_PROBE_TIMEOUT_SEC) -> None:
+    """接続先のローカル MCP サーバが待ち受けていることを TCP 到達性で事前確認する."""
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host:
+        raise BridgeConnectionError(f"接続先ホストを解決できません: {url!r}")
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return
+    except OSError as exc:
+        raise BridgeConnectionError(
+            f"Shogi_MCP サーバ ({url}) へ接続できません"
+            f"（アプリが起動しているか確認してください）: {exc}"
+        ) from exc
+
+
+def format_exception_message(exc: BaseException) -> str:
+    """ExceptionGroup / BaseExceptionGroup を展開し、人間が読める根本原因文字列を返す."""
+    if isinstance(exc, BaseExceptionGroup):
+        leaf_messages = [format_exception_message(sub) for sub in exc.exceptions]
+        unique = list(dict.fromkeys(m for m in leaf_messages if m))
+        return "; ".join(unique) if unique else str(exc)
+    return str(exc) or exc.__class__.__name__
+
+
 async def bridge_streams(
-    stdio_read: ReadStream[SessionMessage | Exception],
-    stdio_write: WriteStream[SessionMessage],
-    http_read: ReadStream[SessionMessage | Exception],
-    http_write: WriteStream[SessionMessage],
+    stdio_read: MessageReadStream,
+    stdio_write: MessageWriteStream,
+    http_read: MessageReadStream,
+    http_write: MessageWriteStream,
 ) -> None:
     """stdio ストリームと Streamable HTTP ストリーム間で MCP メッセージを双方向中継する."""
+    client_eof = False
+    upstream_error: Exception | None = None
+    upstream_closed_first = False
 
     async def _forward(
-        src: ReadStream[SessionMessage | Exception],
-        dst: WriteStream[SessionMessage],
+        src: MessageReadStream,
+        dst: MessageWriteStream,
         direction: str,
     ) -> None:
+        nonlocal upstream_error
         async with src:
             async for item in src:
                 if isinstance(item, Exception):
                     logger.warning("ブリッジ中継中にストリーム例外を受信 (%s): %s", direction, item)
+                    if direction == "http->stdio":
+                        upstream_error = item
+                        return
                     continue
                 await dst.send(item)
 
     async with anyio.create_task_group() as tg:
 
         async def _stdio_to_http() -> None:
+            nonlocal client_eof
             try:
                 await _forward(stdio_read, http_write, "stdio->http")
+                client_eof = True
             finally:
-                # クライアント側 EOF 時は反対方向タスクもキャンセルして正常終了する
                 tg.cancel_scope.cancel()
 
         async def _http_to_stdio() -> None:
+            nonlocal upstream_closed_first
             try:
                 await _forward(http_read, stdio_write, "http->stdio")
+                if not client_eof:
+                    upstream_closed_first = True
             finally:
                 tg.cancel_scope.cancel()
 
         tg.start_soon(_stdio_to_http)
         tg.start_soon(_http_to_stdio)
 
+    if upstream_error is not None:
+        raise BridgeConnectionError(
+            f"内蔵 MCP サーバとの接続が切断されました: {upstream_error}"
+        ) from upstream_error
+    if upstream_closed_first:
+        raise BridgeConnectionError("内蔵 MCP サーバが停止または接続を終了しました。")
 
-async def run_stdio_bridge(url: str, *, allow_external: bool = False) -> None:
+
+async def run_stdio_bridge(
+    url: str,
+    *,
+    allow_external: bool = False,
+    probe_timeout: float = _CONNECT_PROBE_TIMEOUT_SEC,
+) -> None:
     """指定されたローカル Streamable HTTP MCP サーバへ stdio ブリッジを接続・実行する."""
     validated_url = validate_bridge_url(url, allow_external=allow_external)
+    await anyio.to_thread.run_sync(
+        functools.partial(probe_endpoint_reachable, validated_url, timeout=probe_timeout)
+    )
+    stdin_text = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+    stdout_text = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
+    cancelable_stdin: Any = _CancelableAsyncTextReader(stdin_text)
+    async_stdout = anyio.wrap_file(stdout_text)
+
     async with (
+        stdio_server(stdin=cancelable_stdin, stdout=async_stdout) as (stdio_read, stdio_write),
         streamable_http_client(validated_url) as (http_read, http_write),
-        stdio_server() as (stdio_read, stdio_write),
     ):
         await bridge_streams(stdio_read, stdio_write, http_read, http_write)
 
@@ -153,9 +262,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except KeyboardInterrupt:
         return 0
-    except Exception as exc:
+    except BaseException as exc:
+        detail = format_exception_message(exc)
         print(
-            f"[ERROR] Shogi_MCP サーバ ({validated}) への接続または中継に失敗しました: {exc}",
+            f"[ERROR] Shogi_MCP サーバ ({validated}) への接続または中継に失敗しました: {detail}",
             file=sys.stderr,
         )
         return 1
