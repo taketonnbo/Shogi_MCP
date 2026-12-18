@@ -78,9 +78,12 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 move_usi,
                 comment=comment or None,
             )
+            applied_usi = (
+                snapshot.last_move.to_usi() if snapshot.last_move is not None else move_usi.strip()
+            )
             return {
                 "accepted": True,
-                "applied_move": move_usi.strip(),
+                "applied_move": applied_usi,
                 "game_state": serialize_game_state(snapshot),
             }
         except ShogiError as exc:
