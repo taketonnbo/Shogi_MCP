@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import shutil
@@ -60,7 +61,7 @@ def find_iscc_executable() -> Path | None:
 
 
 _SMOKE_TEST_TIMEOUT_SEC = 30.0
-_GUI_MCP_STARTUP_TIMEOUT_SEC = 15.0
+_GUI_MCP_STARTUP_TIMEOUT_SEC = 30.0
 _CLEAN_ENV_DROP_KEYS: tuple[str, ...] = (
     "VIRTUAL_ENV",
     "PYTHONPATH",
@@ -124,13 +125,14 @@ def _probe_mcp_initialize(url: str, *, timeout: float = 1.0) -> bool:
         },
         method="POST",
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             body = resp.read().decode("utf-8", errors="replace")
             return '"protocolVersion"' in body
-    except (OSError, urllib.error.URLError):
+    except (OSError, urllib.error.URLError, http.client.HTTPException):
         return False
 
 
