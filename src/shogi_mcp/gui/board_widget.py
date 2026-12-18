@@ -116,11 +116,32 @@ class ShogiBoardWidget(QFrame):
 
     def update_snapshot(self, snapshot: GameSnapshot) -> None:
         """最新スナップショットに合わせて盤面・向き・ハイライトを即時再描画する."""
+        prev = self._snapshot
+        same_board_state = (
+            prev is not None
+            and prev.game_id == snapshot.game_id
+            and prev.position == snapshot.position
+            and prev.human_turn is snapshot.human_turn
+            and prev.is_finished == snapshot.is_finished
+            and prev.current_participant is snapshot.current_participant
+        )
         self._snapshot = snapshot
         self._flipped = snapshot.human_turn is Turn.GOTE
+
+        if same_board_state:
+            # チャット追加のみの更新では盤上・持ち駒の選択状態を維持する (CN-PLAY-INV-003)
+            return
+
+        had_selection = (
+            self._selected_square is not None
+            or self._selected_drop is not None
+            or bool(self._legal_targets)
+        )
         self._selected_square = None
         self._selected_drop = None
         self._legal_targets = set()
+        if had_selection:
+            self.selection_cleared.emit()
         self._refresh_coords()
         self._render_cells()
 
@@ -230,13 +251,20 @@ class ShogiBoardWidget(QFrame):
                 self.move_requested.emit(chosen)
                 return
             if len(matching) == 2:
+                expected_game_id = self._snapshot.game_id
+                expected_position = self._snapshot.position
                 moving_piece = self._snapshot.position.board.get(self._selected_square)
                 assert moving_piece is not None
                 promoted_kanji = moving_piece.as_promoted().kanji
                 promote_choice = self._promotion_chooser(self, moving_piece.kanji, promoted_kanji)
                 if promote_choice is None:
                     return
-                if not self._can_human_act() or self._snapshot is None:
+                if (
+                    not self._can_human_act()
+                    or self._snapshot is None
+                    or self._snapshot.game_id != expected_game_id
+                    or self._snapshot.position != expected_position
+                ):
                     return
                 chosen_list = [
                     m

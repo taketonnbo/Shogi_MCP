@@ -7,7 +7,7 @@ from functools import partial
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
-from shogi_mcp.domain import HAND_PIECE_ORDER, CapturedPieces, PieceType, Turn
+from shogi_mcp.domain import HAND_PIECE_ORDER, CapturedPieces, PieceType
 
 
 class CapturedPiecesWidget(QFrame):
@@ -59,11 +59,9 @@ class CapturedPiecesWidget(QFrame):
         self,
         captured: CapturedPieces,
         *,
-        owner: Turn,
         interactive: bool,
     ) -> None:
         """持ち駒表示と操作可否を更新する."""
-        _ = owner
         self._captured = captured
         self._interactive = interactive
         if not interactive or (

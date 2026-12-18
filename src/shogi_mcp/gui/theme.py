@@ -199,6 +199,9 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="handPiece"]:hover {{
         background-color: {t["hand-btn-hover"]};
     }}
+    QPushButton[btnRole="handPiece"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
     QPushButton[btnRole="handPiece"][selected="true"] {{
         background-color: {t["hand-btn-selected"]};
         color: {t["text-on-accent"]};
@@ -206,6 +209,10 @@ def build_app_stylesheet() -> str:
     }}
     QPushButton[btnRole="handPiece"][selected="true"]:hover {{
         background-color: {t["hand-btn-selected-hover"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="handPiece"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
         color: {t["text-on-accent"]};
     }}
     QPushButton[btnRole="handPiece"]:disabled {{
@@ -223,6 +230,13 @@ def build_app_stylesheet() -> str:
     }}
     QPushButton[btnRole="boardCell"]:hover {{
         background-color: {t["board-cell-hover"]};
+    }}
+    QPushButton[btnRole="boardCell"]:pressed {{
+        background-color: {t["board-cell-selected"]};
+    }}
+    QPushButton[btnRole="boardCell"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
     }}
     QPushButton[btnRole="boardCell"][cellState="selected"] {{
         background-color: {t["board-cell-selected"]};
