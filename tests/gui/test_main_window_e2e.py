@@ -280,3 +280,34 @@ def test_new_game_dialog_and_mcp_stopped_status(qtbot: Any) -> None:
     qtbot.addWidget(widget)
     assert widget.status_label.property("mcpRole") == "stopped"
     assert "ポート 8765" in widget.detail_label.text()
+
+
+def test_stale_queued_chat_and_finish_events_do_not_corrupt_new_game(qtbot: Any) -> None:
+    """旧対局の遅延 chat_added / game_finished が新対局の画面へ混入しないこと (CN-PLAY-INV-002)."""
+    service = GameApplicationService()
+    window = ShogiMainWindow(
+        service,
+        confirm_callback=lambda *_args: True,
+        new_game_chooser=lambda *_args: Turn.SENTE,
+    )
+    qtbot.addWidget(window)
+    window.show()
+
+    # 旧対局で発言および投了終局を発生させ、スナップショットとメッセージを保持する
+    old_msg = service.send_chat(Participant.AGENT, "旧対局のコメント")
+    old_finished_snap = service.resign(Participant.AGENT)
+    assert old_finished_snap.is_finished
+
+    # 新規対局へ切り替え（画面は新対局の進行中・チャット 0 件へ遷移）
+    new_snap = service.start_new_game(human_turn=Turn.SENTE, force=True)
+    window._apply_snapshot(new_snap)
+    assert len(window.chat_panel.messages) == 0
+    assert not window.result_banner.isVisible()
+
+    # 旧対局の遅延イベントが後から届いても新対局のチャット・終局バナーを汚染しない
+    window._on_chat_added(old_msg)
+    window._on_game_finished(old_finished_snap)
+    assert len(window.chat_panel.messages) == 0
+    assert not window.result_banner.isVisible()
+    assert window.turn_status_label.property("statusRole") == "human_turn"
+    window.close()
