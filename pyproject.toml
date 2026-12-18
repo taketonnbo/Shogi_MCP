@@ -36,7 +36,7 @@ packages = ["src/shogi_mcp"]
 [tool.ruff]
 target-version = "py313"
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 extend-exclude = [".agents", ".cldd", ".agent_worktrees", ".agent_logs", "設計", "*.md"]
 
 [tool.ruff.lint]
@@ -46,7 +46,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "W"]
 python_version = "3.13"
 strict = true
 warn_unused_configs = true
-mypy_path = "src"
+mypy_path = ["src", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

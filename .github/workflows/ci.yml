@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+      - "epic/**"
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Run CLDD full verification loop
+        shell: pwsh
+        run: |
+          $baseBranch = if ("${{ github.event_name }}" -eq "pull_request") {
+            "${{ github.base_ref }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          git fetch origin $baseBranch
+          uv run python .cldd/tools/verify_loop.py --full --base $baseBranch --prefer-origin-base
