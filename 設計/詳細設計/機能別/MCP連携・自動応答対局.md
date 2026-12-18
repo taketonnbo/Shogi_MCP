@@ -1,0 +1,88 @@
+# MCP 連携・自動応答対局 詳細設計書
+
+- **対応する原典（Canon）**: [MCP 連携・自動応答対局 原典](../../原典/機能要件/02_MCP連携・自動応答対局.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md)
+
+## 1. 概要
+
+MCP Python SDK v2（`MCPServer`）を用いて、デスクトップアプリ内蔵の Streamable HTTP サーバ（`EmbeddedMcpServer`）と CLI の薄い `stdio` ⇔ Streamable HTTP 透過ブリッジ（`stdio_bridge`）を提供する `mcp_server` 層の技術設計を定義する。
+GUI メインスレッドを一切ブロックしない専用バックグラウンドスレッド構成、排他ポート・ループバック閉域保護、および待機タスクの確実なキャンセル・終了回収を保証する。
+
+---
+
+## 2. コンポーネント構成と責務
+
+### 2.1 コンポーネント依存フローチャート
+
+```mermaid
+flowchart LR
+    Bridge["stdio_bridge (CLI 透過プロキシ)"] --> HttpRunner["EmbeddedMcpServer (uvicorn スレッド)"]
+    HttpRunner --> McpSrv["create_shogi_mcp_server (MCPServer 7ツール)"]
+    McpSrv --> Schemas["schemas (JSON シリアライザ)"]
+    McpSrv --> AppSvc["GameApplicationService (Application)"]
+    AppSvc --> Domain["domain (将棋ルールエンジン)"]
+```
+
+### 2.2 主要コンポーネント・インターフェースの責務
+
+| コンポーネント名 | レイヤー | 責務（1〜2行） |
+| :--- | :--- | :--- |
+| `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働と安全な終了回収を担う |
+| `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 7 公開ツールを登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
+| `schemas` | MCP Server | 対局スナップショット・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
+| `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
+
+---
+
+## 3. 主要処理シーケンス・並行制御
+
+### 3.1 人間の着手からエージェント自動応答までの処理シーケンス
+
+```mermaid
+sequenceDiagram
+    actor McpClient
+    participant Bridge as stdio_bridge
+    participant Server as MCPServer
+    participant App as GameApplicationService
+    participant Domain as Game
+
+    McpClient->>Bridge: wait_for_turn (JSON-RPC)
+    Bridge->>Server: Streamable HTTP 中継
+    Note over Server,App: asyncio.to_thread で専用ワーカースレッド待機（イベントループ非ブロック）
+    Server->>App: wait_for_agent_turn(cancel_event)
+    App->>Domain: （別スレッド）人間着手 apply_move → 合法手検証・適用
+    App-->>Server: TurnWaitOutcome (turn_arrived + 最新スナップショット)
+    Server-->>Bridge: 局面・合法手・直前人間発言 JSON
+    Bridge-->>McpClient: wait_for_turn 応答
+    McpClient->>Bridge: make_move(move_usi, comment)
+    Bridge->>Server: Streamable HTTP 中継
+    Server->>App: apply_move(AGENT, move_usi, comment)
+    App->>Domain: make_move 排他検証・適用
+    App-->>Server: 更新後 GameSnapshot
+    Server-->>Bridge: accepted=true + 更新後局面 JSON
+    Bridge-->>McpClient: make_move 応答
+```
+
+### 3.2 実行境界・排他制御・ライフサイクル
+
+- **非ブロッキング待機とキャンセル伝播**:
+  - `wait_for_turn` は `asyncio.to_thread` で `GameApplicationService.wait_for_agent_turn` を実行し、MCP サーバの `asyncio` イベントループおよび GUI メインスレッドをブロックしない。
+  - クライアント切断やタスクキャンセル時は `except BaseException` で `cancel_event.set()` を発火し、待機スレッドを最大 0.1 秒以内に終了させる。
+- **ネットワーク閉域と Windows 排他ポート**:
+  - `validate_bind_host` および `validate_bridge_url` はホスト名を小文字正規化したうえで、明示許可なしではループバック（`127.0.0.1`, `localhost`, `::1`）以外を拒否する（小文字正規化により MCP SDK の DNS Rebinding 保護を有効維持する）。
+  - Windows 環境では `SO_EXCLUSIVEADDRUSE` を設定して同一ポートへの重複バインドを確実に拒否する。
+- **アクティブ接続中の安全シャットダウン**:
+  - `EmbeddedMcpServer.stop()` は `service.shutdown()` で待機中ツール呼び出しを即解除したうえで `uvicorn.Server.should_exit = True` と有限の `timeout_graceful_shutdown`（1 秒）で終了を待ち、長寿命 SSE ストリームが残存する場合は `force_exit = True` フォールバックによりスレッドおよびソケットを確実に回収する。
+
+---
+
+## 4. 外部 I/F 契約（公開 MCP ツール一覧）
+
+| ツール名 | 主な入力 | 返却概要 |
+| :--- | :--- | :--- |
+| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話 |
+| `get_legal_moves` | なし | 現在局面の全合法手 USI 配列と件数 |
+| `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
+| `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態 |
+| `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout`）・`reason`・最新状態・`legal_moves`・`recent_human_messages` |
+| `send_chat_message` | `message: str` | 局面非干渉で対話メッセージを追加し送信結果を返却 |
+| `get_chat_messages` | `limit: int = 20` | 時系列順の対話履歴と件数 |
