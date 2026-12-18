@@ -144,9 +144,9 @@ def test_uchifuzume_prohibited_but_tsukifuzume_allowed() -> None:
     assert exc.value.code == "uchifuzume"
     assert Move.from_usi("P*5b") not in generate_legal_moves(pos_drop_mate)
 
-    # 一方、5c に盤上の歩があり 5e に飛車がいる局面で 5c5b（突き歩詰め）は合法！
+    # 一方、5c に盤上の歩・両脇 6c/4c に先手金がいる局面で 5c5b（突き歩詰め）は合法！
     pos_push_mate = sfen_to_position(
-        "3lkl3/9/4P4/9/4R4/9/9/9/4K4 b - 1", validate_conservation=False
+        "3lkl3/9/3GPG3/9/9/9/9/9/4K4 b - 1", validate_conservation=False
     )
     push = Move.from_usi("5c5b")
     assert push in generate_legal_moves(pos_push_mate)
