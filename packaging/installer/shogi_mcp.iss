@@ -2,7 +2,7 @@
 ; 対応原典: CN-APP-001, CN-APP-004, CN-APP-005
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 
 #define MyAppName "Shogi_MCP"
