@@ -17,6 +17,7 @@ from shogi_mcp.application import (
     TurnWaitStatus,
 )
 from shogi_mcp.domain import (
+    Game,
     GameAlreadyFinishedError,
     GameEndReason,
     GameInProgressError,
@@ -24,6 +25,7 @@ from shogi_mcp.domain import (
     NotYourTurnError,
     Participant,
     Turn,
+    sfen_to_position,
 )
 
 
@@ -180,7 +182,7 @@ def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel()
     # shutdown 後の再呼び出しも即座に解除される
     assert svc3.wait_for_agent_turn(timeout=0.5).status is TurnWaitStatus.SERVER_SHUTDOWN
 
-    # 4. cancel_event による解除
+    # 4. cancel_event による解除（サーバ稼働中のため CANCELLED を返す）
     svc4 = GameApplicationService(initial_human_turn=Turn.SENTE)
     cancel = threading.Event()
     t4 = threading.Timer(0.05, cancel.set)
@@ -189,12 +191,30 @@ def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel()
         out4 = svc4.wait_for_agent_turn(timeout=2.0, cancel_event=cancel)
     finally:
         t4.cancel()
-    assert out4.status is TurnWaitStatus.SERVER_SHUTDOWN
+    assert out4.status is TurnWaitStatus.CANCELLED
+    assert not svc4.is_shutdown()
 
-    # 5. タイムアウト解除
+    # 5. タイムアウト解除および非有限値 timeout の拒否
     svc5 = GameApplicationService(initial_human_turn=Turn.SENTE)
     out5 = svc5.wait_for_agent_turn(timeout=0.02)
     assert out5.status is TurnWaitStatus.TIMEOUT
+    for bad_timeout in (-1.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            svc5.wait_for_agent_turn(timeout=bad_timeout)
+
+    # 6. 人間が詰みを指して終局した場合、手番は AGENT に移るが GAME_FINISHED が優先される
+    svc6 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    mate_pos = sfen_to_position("3lkl3/9/4P4/9/9/9/9/9/4K4 b G 1", validate_conservation=False)
+    svc6._game = Game(human_turn=Turn.SENTE, position=mate_pos)
+    t6 = threading.Timer(0.05, lambda: svc6.apply_move(Participant.HUMAN, "G*5b"))
+    t6.start()
+    try:
+        out6 = svc6.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t6.cancel()
+    assert out6.status is TurnWaitStatus.GAME_FINISHED
+    assert out6.snapshot.result is not None
+    assert out6.snapshot.result.reason is GameEndReason.CHECKMATE
 
 
 def test_concurrent_agent_moves_only_one_succeeds() -> None:
@@ -236,7 +256,41 @@ def test_illegal_move_and_finished_resign_preserve_state_and_chat() -> None:
     assert len(svc.get_chat_messages()) == 1
     with pytest.raises(GameAlreadyFinishedError):
         svc.resign(Participant.AGENT, comment="終局後は追加されない")
+    # 終局後・手番外では不正 USI より状態エラーが優先される
+    with pytest.raises(GameAlreadyFinishedError):
+        svc.apply_move(Participant.HUMAN, "invalid-usi")
     assert len(svc.get_chat_messages()) == 1
+
+    svc_turn = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with pytest.raises(NotYourTurnError):
+        svc_turn.apply_move(Participant.AGENT, "invalid-usi")
+
+
+def test_event_delivery_order_never_inverts_under_concurrency() -> None:
+    """並行スレッドからの連続操作でもリスナーへ届く snapshot.revision が逆転しないこと."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    revisions: list[int] = []
+    rec_lock = threading.Lock()
+
+    def listener(event: GameEvent) -> None:
+        # わずかな処理時間があっても FIFO ドレインにより順序が保たれることを検証
+        with rec_lock:
+            revisions.append(event.snapshot.revision)
+
+    svc.subscribe(listener)
+
+    def send_batch(prefix: str) -> None:
+        for i in range(15):
+            svc.send_chat(Participant.HUMAN, f"{prefix}-{i}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(send_batch, f"t{n}") for n in range(4)]
+        for f in futs:
+            f.result()
+
+    assert len(revisions) == 60
+    assert revisions == sorted(revisions)
+    assert revisions[-1] == 60
 
 
 def test_listener_reentrancy_and_exception_isolation() -> None:
