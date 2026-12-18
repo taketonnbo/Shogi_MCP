@@ -1,0 +1,335 @@
+"""対局進行・対話管理アプリケーションサービスの単体・並行性テスト."""
+
+from __future__ import annotations
+
+import ast
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from shogi_mcp.application import (
+    GameApplicationService,
+    GameEvent,
+    GameEventKind,
+    TurnWaitStatus,
+)
+from shogi_mcp.domain import (
+    Game,
+    GameAlreadyFinishedError,
+    GameEndReason,
+    GameInProgressError,
+    IllegalMoveError,
+    NotYourTurnError,
+    Participant,
+    Turn,
+    sfen_to_position,
+)
+
+
+def test_normal_play_and_chat_comment_flow() -> None:
+    """人間とエージェントの交互着手・コメント併記・イベント通知が正しく動作すること."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    received: list[GameEvent] = []
+    unsub = svc.subscribe(received.append)
+
+    snap0 = svc.get_snapshot()
+    assert snap0.human_turn is Turn.SENTE
+    assert snap0.agent_turn is Turn.GOTE
+    assert snap0.current_participant is Participant.HUMAN
+    assert not snap0.is_in_progress
+
+    snap1 = svc.apply_move(Participant.HUMAN, "7g7f", comment="よろしくお願いします")
+    assert snap1.position.move_number == 1
+    assert snap1.current_participant is Participant.AGENT
+    assert snap1.last_move is not None and snap1.last_move.to_usi() == "7g7f"
+    assert len(snap1.chat_messages) == 1
+    assert snap1.chat_messages[0].text == "よろしくお願いします"
+    assert snap1.is_in_progress
+
+    snap2 = svc.apply_move(Participant.AGENT, "3c3d", comment="お願いします！")
+    assert snap2.position.move_number == 2
+    assert snap2.current_participant is Participant.HUMAN
+    assert len(snap2.chat_messages) == 2
+
+    kinds = [e.kind for e in received]
+    assert kinds.count(GameEventKind.MOVE_APPLIED) == 2
+    assert kinds.count(GameEventKind.CHAT_ADDED) == 2
+
+    unsub()
+    svc.send_chat(Participant.HUMAN, "解除後のメッセージ")
+    assert len(received) == 4
+
+
+def test_chat_never_modifies_position_or_result() -> None:
+    """対話メッセージ送受信が局面・持ち駒・手番・手数・結果を一切変更しないこと (CN-DOM-INV-005)."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+    before = svc.get_snapshot()
+
+    msg_h = svc.send_chat(Participant.HUMAN, "長考中ですか？")
+    msg_a = svc.send_chat(Participant.AGENT, "少し考えています！")
+    after = svc.get_snapshot()
+
+    assert after.position == before.position
+    assert after.sfen == before.sfen
+    assert after.result == before.result
+    assert after.move_history == before.move_history
+    assert svc.get_chat_messages(limit=2) == (msg_h, msg_a)
+    assert svc.get_chat_messages(limit=0) == ()
+
+    with pytest.raises(ValueError):
+        svc.send_chat(Participant.HUMAN, "   ")
+
+
+def test_new_game_protection_prevents_accidental_reset() -> None:
+    """進行中の対局は force=True なしにリセットできないこと (CN-APP-INV-003)."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+
+    # 0 手目（着手前）は確認なしで先手・後手を切替可能
+    s0 = svc.start_new_game(human_turn=Turn.GOTE, force=False)
+    assert s0.human_turn is Turn.GOTE
+    assert s0.current_participant is Participant.AGENT
+
+    # 1 手進んだ対局途中では force=False が拒否され局面が保全される
+    svc.apply_move(Participant.AGENT, "7g7f")
+    mid = svc.get_snapshot()
+    with pytest.raises(GameInProgressError):
+        svc.start_new_game(human_turn=Turn.SENTE, force=False)
+    assert svc.get_snapshot().game_id == mid.game_id
+    assert svc.get_snapshot().position == mid.position
+
+    # force=True で明示確認済みリセットが可能
+    reset_snap = svc.start_new_game(human_turn=Turn.SENTE, force=True)
+    assert reset_snap.game_id == mid.game_id + 1
+    assert reset_snap.position.move_number == 0
+
+    # 終局後は確認不要 (force=False) で新規対局開始可能
+    svc.resign(Participant.HUMAN)
+    assert svc.get_snapshot().is_finished
+    after_end = svc.start_new_game(human_turn=Turn.SENTE, force=False)
+    assert not after_end.is_finished
+
+
+def test_wait_for_agent_turn_wakes_on_human_move_with_chat() -> None:
+    """人間の着手により待機中エージェントが自動起床し最新局面と直前発言を受け取ること."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+
+    def human_action() -> None:
+        svc.send_chat(Participant.HUMAN, "初手7六歩で行きます")
+        svc.apply_move(Participant.HUMAN, "7g7f")
+
+    timer = threading.Timer(0.05, human_action)
+    timer.start()
+    try:
+        outcome = svc.wait_for_agent_turn(timeout=2.0)
+    finally:
+        timer.cancel()
+
+    assert outcome.status is TurnWaitStatus.TURN_ARRIVED
+    assert outcome.snapshot.position.move_number == 1
+    assert outcome.snapshot.current_participant is Participant.AGENT
+    assert len(outcome.snapshot.legal_moves) == 30
+    assert any("初手7六歩" in m.text for m in outcome.recent_human_messages)
+
+
+def test_wait_for_agent_turn_immediate_when_agent_is_sente() -> None:
+    """エージェント先手で新規開始したとき即座に手番到来が返ること (CN-MCP-006)."""
+    svc = GameApplicationService(initial_human_turn=Turn.GOTE)
+    outcome = svc.wait_for_agent_turn(timeout=1.0)
+    assert outcome.status is TurnWaitStatus.TURN_ARRIVED
+    assert outcome.snapshot.agent_turn is Turn.SENTE
+    assert outcome.snapshot.position.move_number == 0
+
+
+def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel() -> None:
+    """終局・新規開始・シャットダウン・キャンセル・タイムアウトで安全解除すること."""
+    # 1. 終局による解除
+    svc1 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    t1 = threading.Timer(0.05, lambda: svc1.resign(Participant.HUMAN))
+    t1.start()
+    try:
+        out1 = svc1.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t1.cancel()
+    assert out1.status is TurnWaitStatus.GAME_FINISHED
+    assert out1.snapshot.result is not None
+    assert out1.snapshot.result.reason is GameEndReason.RESIGNATION
+
+    # 2. 新規対局開始（エージェント先手）による解除
+    svc2 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    t2 = threading.Timer(0.05, lambda: svc2.start_new_game(human_turn=Turn.GOTE, force=True))
+    t2.start()
+    try:
+        out2 = svc2.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t2.cancel()
+    assert out2.status is TurnWaitStatus.GAME_RESTARTED
+    assert out2.snapshot.current_participant is Participant.AGENT
+
+    # 3. シャットダウンによる解除
+    svc3 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    t3 = threading.Timer(0.05, svc3.shutdown)
+    t3.start()
+    try:
+        out3 = svc3.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t3.cancel()
+    assert out3.status is TurnWaitStatus.SERVER_SHUTDOWN
+    assert svc3.is_shutdown()
+    # shutdown 後の再呼び出しも即座に解除される
+    assert svc3.wait_for_agent_turn(timeout=0.5).status is TurnWaitStatus.SERVER_SHUTDOWN
+
+    # 4. cancel_event による解除（サーバ稼働中のため CANCELLED を返す）
+    svc4 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    cancel = threading.Event()
+    t4 = threading.Timer(0.05, cancel.set)
+    t4.start()
+    try:
+        out4 = svc4.wait_for_agent_turn(timeout=2.0, cancel_event=cancel)
+    finally:
+        t4.cancel()
+    assert out4.status is TurnWaitStatus.CANCELLED
+    assert not svc4.is_shutdown()
+
+    # 5. タイムアウト解除および非有限値 timeout の拒否
+    svc5 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    out5 = svc5.wait_for_agent_turn(timeout=0.02)
+    assert out5.status is TurnWaitStatus.TIMEOUT
+    for bad_timeout in (-1.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            svc5.wait_for_agent_turn(timeout=bad_timeout)
+
+    # 6. 人間が詰みを指して終局した場合、手番は AGENT に移るが GAME_FINISHED が優先される
+    svc6 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    mate_pos = sfen_to_position("3lkl3/9/4P4/9/9/9/9/9/4K4 b G 1", validate_conservation=False)
+    svc6._game = Game(human_turn=Turn.SENTE, position=mate_pos)
+    t6 = threading.Timer(0.05, lambda: svc6.apply_move(Participant.HUMAN, "G*5b"))
+    t6.start()
+    try:
+        out6 = svc6.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t6.cancel()
+    assert out6.status is TurnWaitStatus.GAME_FINISHED
+    assert out6.snapshot.result is not None
+    assert out6.snapshot.result.reason is GameEndReason.CHECKMATE
+
+
+def test_concurrent_agent_moves_only_one_succeeds() -> None:
+    """同時着手リクエストが到達しても排他制御で 1 件のみ成功し整合性を保つこと (CN-MCP-INV-003)."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+
+    barrier = threading.Barrier(6)
+    candidate_moves = ["3c3d", "8c8d", "4c4d", "7c7d", "5c5d", "6c6d"]
+
+    def attempt(usi: str) -> str:
+        barrier.wait(timeout=2.0)
+        try:
+            svc.apply_move(Participant.AGENT, usi)
+            return "ok"
+        except NotYourTurnError:
+            return "not_your_turn"
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(attempt, candidate_moves))
+
+    assert results.count("ok") == 1
+    assert results.count("not_your_turn") == 5
+    snap = svc.get_snapshot()
+    assert snap.position.move_number == 2
+    assert snap.current_participant is Participant.HUMAN
+    snap.position.validate_piece_conservation()
+
+
+def test_illegal_move_and_finished_resign_preserve_state_and_chat() -> None:
+    """非合法手や終局後操作で対局状態・対話履歴が一切汚染されないこと."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with pytest.raises(IllegalMoveError):
+        svc.apply_move(Participant.HUMAN, "7g7e", comment="失敗コメントは残らないこと")
+    assert svc.get_snapshot().position.move_number == 0
+    assert svc.get_chat_messages() == ()
+
+    svc.resign(Participant.HUMAN, comment="負けました")
+    assert len(svc.get_chat_messages()) == 1
+    with pytest.raises(GameAlreadyFinishedError):
+        svc.resign(Participant.AGENT, comment="終局後は追加されない")
+    # 終局後・手番外では不正 USI より状態エラーが優先される
+    with pytest.raises(GameAlreadyFinishedError):
+        svc.apply_move(Participant.HUMAN, "invalid-usi")
+    assert len(svc.get_chat_messages()) == 1
+
+    svc_turn = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with pytest.raises(NotYourTurnError):
+        svc_turn.apply_move(Participant.AGENT, "invalid-usi")
+
+
+def test_event_delivery_order_never_inverts_under_concurrency() -> None:
+    """並行スレッドからの連続操作でもリスナーへ届く snapshot.revision が逆転しないこと."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    revisions: list[int] = []
+    rec_lock = threading.Lock()
+
+    def listener(event: GameEvent) -> None:
+        # わずかな処理時間があっても FIFO ドレインにより順序が保たれることを検証
+        with rec_lock:
+            revisions.append(event.snapshot.revision)
+
+    svc.subscribe(listener)
+
+    def send_batch(prefix: str) -> None:
+        for i in range(15):
+            svc.send_chat(Participant.HUMAN, f"{prefix}-{i}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(send_batch, f"t{n}") for n in range(4)]
+        for f in futs:
+            f.result()
+
+    assert len(revisions) == 60
+    assert revisions == sorted(revisions)
+    assert revisions[-1] == 60
+
+
+def test_listener_reentrancy_and_exception_isolation() -> None:
+    """リスナー内での get_snapshot 呼び出しでデッドロックせず、例外が他リスナーへ波及しないこと."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    observed: list[int] = []
+
+    def broken_listener(_event: GameEvent) -> None:
+        raise RuntimeError("simulated listener error")
+
+    def healthy_listener(event: GameEvent) -> None:
+        # ロック解放後に呼ばれるため再入しても安全
+        snap = svc.get_snapshot()
+        observed.append(snap.position.move_number)
+        assert event.snapshot.game_id == snap.game_id
+
+    svc.subscribe(broken_listener)
+    svc.subscribe(healthy_listener)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+    assert observed == [1]
+
+
+def test_application_layer_only_imports_stdlib_and_domain() -> None:
+    """application 層が標準ライブラリ・domain・自層のみに依存すること (レイヤー境界規約)."""
+    app_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "application"
+    allowed_roots = set(sys.stdlib_module_names)
+    allowed_prefixes = ("shogi_mcp.domain", "shogi_mcp.application")
+
+    for py_file in app_dir.rglob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    assert root in allowed_roots or alias.name.startswith(allowed_prefixes)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    assert node.level == 1
+                    continue
+                assert node.module is not None
+                root = node.module.split(".")[0]
+                assert root in allowed_roots or node.module.startswith(allowed_prefixes)
