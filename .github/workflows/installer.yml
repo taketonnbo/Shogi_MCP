@@ -1,0 +1,120 @@
+name: Windows Installer Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - develop
+      - main
+      - "epic/**"
+    paths:
+      - "packaging/**"
+      - "scripts/build_installer.py"
+      - "scripts/collect_licenses.py"
+      - "scripts/check_licenses.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/shogi_mcp/main.py"
+      - "src/shogi_mcp/mcp_server/stdio_bridge.py"
+      - ".github/workflows/installer.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command ISCC -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build bundle, collect licenses, smoke-test executables, and build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv run python scripts/build_installer.py --require-inno
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify silent install, installed executables, license bundle, and silent uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setupExe = Get-ChildItem -Path "dist\installer" -Filter "Shogi_MCP-Setup-*.exe" | Select-Object -First 1
+          if (-not $setupExe) { throw "Installer executable not found." }
+
+          $installDir = Join-Path $env:RUNNER_TEMP "Shogi_MCP_InstallTest"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+
+          $proc = Start-Process -FilePath $setupExe.FullName -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CURRENTUSER",
+            "/DIR=$installDir"
+          ) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+
+          # 導入先ディレクトリのライセンス同梱・除外モジュール未混入・exe 存在を検証
+          uv run python scripts/collect_licenses.py --verify-dir "$installDir" --require-executables
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 導入済み実行ファイルのクリーン環境スモーク検証
+          $bridgeOut = & (Join-Path $installDir "shogi-mcp-bridge.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed shogi-mcp-bridge.exe --version failed" }
+          Write-Host "Installed bridge version: $bridgeOut"
+
+          $guiProc = Start-Process -FilePath (Join-Path $installDir "Shogi_MCP.exe") -ArgumentList @("--version") -Wait -PassThru
+          if ($guiProc.ExitCode -ne 0) { throw "Installed Shogi_MCP.exe --version failed with $($guiProc.ExitCode)" }
+
+          # サイレントアンインストール検証
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $uninstaller)) { throw "Uninstaller not found: $uninstaller" }
+          $uproc = Start-Process -FilePath $uninstaller -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ) -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($uproc.ExitCode)" }
+
+          # アンインストーラーの自己削除完了を短時間待機して主要ファイル消滅を確認
+          for ($i = 0; $i -lt 20; $i++) {
+            if (-not (Test-Path (Join-Path $installDir "Shogi_MCP.exe"))) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path (Join-Path $installDir "Shogi_MCP.exe")) {
+            throw "Shogi_MCP.exe remained after uninstall."
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shogi_MCP-Windows-Installer
+          path: dist/installer/Shogi_MCP-Setup-*.exe
+          retention-days: 14
