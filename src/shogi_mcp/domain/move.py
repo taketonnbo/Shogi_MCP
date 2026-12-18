@@ -24,6 +24,8 @@ class Move:
             )
         if self.from_square is not None and self.drop_piece is not None:
             raise ValueError("Move は from_square と drop_piece を同時に持てません。")
+        if self.from_square is not None and self.from_square == self.to_square:
+            raise ValueError("移動元と移動先に同一マスは指定できません。")
         if self.drop_piece is not None:
             if not self.drop_piece.is_droppable:
                 raise ValueError(f"駒種 {self.drop_piece.value} は打てません。")
@@ -37,6 +39,8 @@ class Move:
 
     def to_usi(self) -> str:
         """標準 USI 形式（例: '7g7f', '8h2b+', 'P*5e'）へ変換する."""
+        if self.from_square is not None and self.from_square == self.to_square:
+            raise ValueError("移動元と移動先に同一マスは指定できません。")
         if self.drop_piece is not None:
             return f"{self.drop_piece.value}*{self.to_square.to_usi()}"
         assert self.from_square is not None
@@ -53,7 +57,7 @@ class Move:
         # 持ち駒打ち: 例 "P*5e"
         if len(raw) == 4 and raw[1] == "*":
             piece_char = raw[0]
-            if not piece_char.isupper():
+            if not (piece_char.isascii() and piece_char.isupper()):
                 raise InvalidUsiError(
                     f"打ち手の駒種は大文字 USI コードである必要があります: {raw!r}",
                     move_usi=usi,
@@ -70,7 +74,10 @@ class Move:
                     f"玉は持ち駒として打てません: {raw!r}",
                     move_usi=usi,
                 )
-            to_sq = Square.from_usi(raw[2:4])
+            try:
+                to_sq = Square.from_usi(raw[2:4])
+            except InvalidUsiError as exc:
+                raise InvalidUsiError(exc.message, move_usi=usi) from exc
             return cls(to_square=to_sq, drop_piece=piece_type)
 
         # 盤上移動: 例 "7g7f", "8h2b+"
@@ -83,8 +90,11 @@ class Move:
                         move_usi=usi,
                     )
                 promote = True
-            from_sq = Square.from_usi(raw[0:2])
-            to_sq = Square.from_usi(raw[2:4])
+            try:
+                from_sq = Square.from_usi(raw[0:2])
+                to_sq = Square.from_usi(raw[2:4])
+            except InvalidUsiError as exc:
+                raise InvalidUsiError(exc.message, move_usi=usi) from exc
             if from_sq == to_sq:
                 raise InvalidUsiError(
                     f"移動元と移動先が同一マスです: {raw!r}",

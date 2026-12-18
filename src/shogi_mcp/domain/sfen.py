@@ -73,9 +73,9 @@ def sfen_to_position(sfen: str, *, validate_conservation: bool = True) -> Positi
 
     sente_hand, gote_hand = _parse_sfen_hands(hand_str)
 
-    if not move_str.isdigit() or int(move_str) < 1:
+    if not (move_str.isascii() and move_str.isdigit()) or int(move_str) < 1:
         raise InvalidSfenError(
-            f"SFEN の手数フィールドは 1 以上の整数である必要があります: {move_str!r}"
+            f"SFEN の手数フィールドは 1 以上の ASCII 整数である必要があります: {move_str!r}"
         )
     move_number = int(move_str) - 1
 
@@ -102,7 +102,7 @@ def _parse_sfen_board(board_str: str) -> Board:
         i = 0
         while i < len(rank_str):
             ch = rank_str[i]
-            if ch.isdigit():
+            if ch.isascii() and ch.isdigit():
                 step = int(ch)
                 if step < 1 or step > 9:
                     raise InvalidSfenError(f"SFEN 盤面の空きマス数が不正です: {ch!r}")
@@ -153,7 +153,7 @@ def _parse_sfen_hands(hand_str: str) -> tuple[CapturedPieces, CapturedPieces]:
     i = 0
     while i < len(hand_str):
         num_start = i
-        while i < len(hand_str) and hand_str[i].isdigit():
+        while i < len(hand_str) and hand_str[i].isascii() and hand_str[i].isdigit():
             i += 1
         count_str = hand_str[num_start:i]
         if count_str:
@@ -168,7 +168,7 @@ def _parse_sfen_hands(hand_str: str) -> tuple[CapturedPieces, CapturedPieces]:
 
         ch = hand_str[i]
         i += 1
-        if not ch.isalpha():
+        if not (ch.isascii() and ch.isalpha()):
             raise InvalidSfenError(f"SFEN 持ち駒に不正な文字が含まれます: {ch!r}")
         try:
             pt = PieceType(ch.upper())
@@ -184,7 +184,7 @@ def _parse_sfen_hands(hand_str: str) -> tuple[CapturedPieces, CapturedPieces]:
 
 
 def format_captured_ja(captured: CapturedPieces) -> str:
-    """持ち駒を日本語テキスト（例: '飛1 金2 歩3' または 'なし'）へ整形する."""
+    """持ち駒を日本語テキスト（例: '飛 金2 歩3' または 'なし'）へ整形する."""
     if captured.is_empty():
         return "なし"
     items: list[str] = []

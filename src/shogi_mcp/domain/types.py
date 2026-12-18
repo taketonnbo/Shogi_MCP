@@ -217,12 +217,10 @@ class Square:
     @classmethod
     def from_usi(cls, token: str) -> Square:
         """USI 座標文字列（例: '7g'）から Square を復元する."""
-        if len(token) != 2 or not token[0].isdigit() or not ("a" <= token[1] <= "i"):
+        if len(token) != 2 or not ("1" <= token[0] <= "9") or not ("a" <= token[1] <= "i"):
             raise InvalidUsiError(f"不正な USI 座標です: {token!r}", move_usi=token)
-        file = int(token[0])
+        file = ord(token[0]) - ord("0")
         rank = ord(token[1]) - ord("a") + 1
-        if not (1 <= file <= 9):
-            raise InvalidUsiError(f"盤外の USI 座標です: {token!r}", move_usi=token)
         return cls(file=file, rank=rank)
 
 
@@ -243,7 +241,7 @@ class GameEndReason(StrEnum):
 _END_REASON_JA: dict[GameEndReason, str] = {
     GameEndReason.CHECKMATE: "詰み",
     GameEndReason.RESIGNATION: "投了",
-    GameEndReason.REPETITION: "千日手（引き分け）",
+    GameEndReason.REPETITION: "千日手",
     GameEndReason.PERPETUAL_CHECK: "連続王手の千日手（反則負け）",
 }
 
@@ -254,6 +252,13 @@ class GameResult:
 
     winner: Turn | None
     reason: GameEndReason
+
+    def __post_init__(self) -> None:
+        if self.reason is GameEndReason.REPETITION:
+            if self.winner is not None:
+                raise ValueError("千日手（引き分け）では winner は None である必要があります。")
+        elif self.winner is None:
+            raise ValueError(f"終局理由 {self.reason.value} では winner の指定が必須です。")
 
     @property
     def is_draw(self) -> bool:
