@@ -1,0 +1,147 @@
+"""MCP サーバ接続状態・接続情報表示ウィジェット (CN-PLAY-007)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+@dataclass(frozen=True)
+class McpConnectionInfo:
+    """GUI へ渡す内蔵 MCP サーバ接続情報の値オブジェクト（`mcp_server` 層非依存）."""
+
+    running: bool
+    host: str
+    port: int
+    endpoint_url: str
+    bridge_command: str = "shogi-mcp-bridge"
+    error_message: str | None = None
+
+    @property
+    def stdio_command_line(self) -> str:
+        """`stdio` ブリッジ CLI 経由で接続するコマンド例を返す."""
+        return f"{self.bridge_command} --url {self.endpoint_url}"
+
+
+class McpStatusWidget(QFrame):
+    """内蔵 MCP サーバの稼働状態・接続 URL・`stdio` ブリッジ設定を表示・コピーするパネル."""
+
+    def __init__(
+        self,
+        info: McpConnectionInfo | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setProperty("panelRole", "card")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(6)
+
+        header_row = QHBoxLayout()
+        title = QLabel("MCP 接続状態", self)
+        title.setProperty("labelRole", "sectionTitle")
+        header_row.addWidget(title)
+        header_row.addStretch(1)
+
+        self.status_label = QLabel("停止中", self)
+        self.status_label.setProperty("mcpRole", "stopped")
+        header_row.addWidget(self.status_label)
+        root.addLayout(header_row)
+
+        self.detail_label = QLabel("", self)
+        self.detail_label.setProperty("labelRole", "muted")
+        self.detail_label.setWordWrap(True)
+        root.addWidget(self.detail_label)
+
+        url_title = QLabel("Streamable HTTP 接続先 URL", self)
+        url_title.setProperty("labelRole", "muted")
+        root.addWidget(url_title)
+
+        url_row = QHBoxLayout()
+        self.url_edit = QLineEdit(self)
+        self.url_edit.setReadOnly(True)
+        url_row.addWidget(self.url_edit, 1)
+
+        self.copy_url_button = QPushButton("コピー", self)
+        self.copy_url_button.setProperty("btnRole", "secondary")
+        self.copy_url_button.clicked.connect(self._copy_url)
+        url_row.addWidget(self.copy_url_button)
+        root.addLayout(url_row)
+
+        stdio_title = QLabel("stdio ブリッジ起動コマンド", self)
+        stdio_title.setProperty("labelRole", "muted")
+        root.addWidget(stdio_title)
+
+        stdio_row = QHBoxLayout()
+        self.stdio_edit = QLineEdit(self)
+        self.stdio_edit.setReadOnly(True)
+        stdio_row.addWidget(self.stdio_edit, 1)
+
+        self.copy_stdio_button = QPushButton("コピー", self)
+        self.copy_stdio_button.setProperty("btnRole", "secondary")
+        self.copy_stdio_button.clicked.connect(self._copy_stdio)
+        stdio_row.addWidget(self.copy_stdio_button)
+        root.addLayout(stdio_row)
+
+        self.feedback_label = QLabel("", self)
+        self.feedback_label.setProperty("labelRole", "muted")
+        self.feedback_label.setVisible(False)
+        root.addWidget(self.feedback_label)
+
+        self._info: McpConnectionInfo | None = None
+        if info is not None:
+            self.update_connection_info(info)
+
+    @property
+    def connection_info(self) -> McpConnectionInfo | None:
+        """現在表示中の接続情報を返す."""
+        return self._info
+
+    def update_connection_info(self, info: McpConnectionInfo) -> None:
+        """接続状態・ホスト・ポート・接続 URL・`stdio` コマンド表示を更新する."""
+        self._info = info
+        if info.running:
+            self.status_label.setText(f"稼働中 ({info.host}:{info.port})")
+            self.status_label.setProperty("mcpRole", "running")
+            self.detail_label.setText(
+                "AI エージェントを以下の URL または stdio ブリッジで接続してください。"
+            )
+        else:
+            self.status_label.setText("停止中")
+            self.status_label.setProperty("mcpRole", "stopped")
+            detail = info.error_message or "内蔵 MCP サーバは起動していません。"
+            self.detail_label.setText(detail)
+
+        self.status_label.style().unpolish(self.status_label)
+        self.status_label.style().polish(self.status_label)
+
+        self.url_edit.setText(info.endpoint_url)
+        self.stdio_edit.setText(info.stdio_command_line)
+        self.copy_url_button.setEnabled(bool(info.endpoint_url))
+        self.copy_stdio_button.setEnabled(bool(info.endpoint_url))
+
+    def _copy_to_clipboard(self, text: str, label: str) -> None:
+        if not text:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self.feedback_label.setText(f"{label}をクリップボードへコピーしました。")
+        self.feedback_label.setVisible(True)
+
+    def _copy_url(self) -> None:
+        self._copy_to_clipboard(self.url_edit.text(), "接続先 URL ")
+
+    def _copy_stdio(self) -> None:
+        self._copy_to_clipboard(self.stdio_edit.text(), "stdio ブリッジコマンド")
