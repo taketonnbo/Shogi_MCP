@@ -45,11 +45,13 @@ sequenceDiagram
     participant App as GameApplicationService
     participant Domain as Game
 
-    McpClient->>Bridge: wait_for_turn (JSON-RPC)
-    Bridge->>Server: Streamable HTTP 中継
+    McpClient->>Bridge: wait_for_turn (JSON-RPC / stdio)
+    Note over McpClient,Bridge: プロセス境界 (stdio パイプ)
+    Bridge->>Server: Streamable HTTP 中継 (127.0.0.1)
+    Note over Bridge,Server: プロセス境界 (ローカル HTTP/SSE)
     Note over Server,App: asyncio.to_thread で専用ワーカースレッド待機（イベントループ非ブロック）
     Server->>App: wait_for_agent_turn(cancel_event)
-    App->>Domain: （別スレッド）人間着手 apply_move → 合法手検証・適用
+    App->>Domain: （別スレッド）人間着手 make_move → 合法手検証・適用
     App-->>Server: TurnWaitOutcome (turn_arrived + 最新スナップショット)
     Server-->>Bridge: 局面・合法手・直前人間発言 JSON
     Bridge-->>McpClient: wait_for_turn 応答
@@ -82,7 +84,7 @@ sequenceDiagram
 | `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話 |
 | `get_legal_moves` | なし | 現在局面の全合法手 USI 配列と件数 |
 | `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
-| `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態 |
-| `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout`）・`reason`・最新状態・`legal_moves`・`recent_human_messages` |
-| `send_chat_message` | `message: str` | 局面非干渉で対話メッセージを追加し送信結果を返却 |
+| `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態。終局済み時は `accepted=false`＋`error_code: "game_already_finished"` |
+| `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout` / `invalid_parameter`）・`reason`・最新状態・`legal_moves`・`recent_human_messages` |
+| `send_chat_message` | `message: str` | 局面非干渉で対話メッセージを追加し送信結果を返却。空白のみは `accepted=false`＋`error_code: "invalid_message"` |
 | `get_chat_messages` | `limit: int = 20` | 時系列順の対話履歴と件数 |
