@@ -85,6 +85,23 @@
       "related_specs": [
         "設計/基本設計/ユースケース/対局進行・対話管理.md"
       ]
+    },
+    {
+      "name": "gui-design-system-and-board",
+      "code_patterns": [
+        "src/shogi_mcp/gui/__init__.py",
+        "src/shogi_mcp/gui/theme.py",
+        "src/shogi_mcp/gui/bridge.py",
+        "src/shogi_mcp/gui/board_widget.py",
+        "src/shogi_mcp/gui/captured_widget.py",
+        "src/shogi_mcp/gui/promotion_dialog.py"
+      ],
+      "primary_specs": [
+        "設計/基本設計/デザインシステム/テーマ・トークン設計書.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md"
+      ]
     }
   ]
 }
