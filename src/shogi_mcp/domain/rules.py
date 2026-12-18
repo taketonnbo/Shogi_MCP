@@ -117,7 +117,7 @@ def _iter_piece_targets(
 
 
 def is_square_attacked(board: Board, target: Square, by_turn: Turn) -> bool:
-    """指定マスに対して `by_turn` 側のいずれかの駒が利いている場合 True を返す（自駒占有マス含む）."""
+    """指定マスへ `by_turn` 側の駒が利いている場合 True を返す（自駒占有マス含む）."""
     for sq, piece in board.iter_pieces(by_turn):
         for reach in _iter_piece_targets(board, sq, piece, include_friendly_occupied=True):
             if reach == target:
