@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from shogi_mcp.domain import (
     CapturedPieces,
     GameEndReason,
     GameResult,
+    Move,
     Participant,
     Piece,
     PieceConservationError,
@@ -155,25 +157,36 @@ def test_enums_and_game_result_display() -> None:
 
     win = GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE)
     assert not win.is_draw
-    assert "先手の勝ち" in win.summary_ja
+    assert win.summary_ja == "先手の勝ち（詰み）"
     draw = GameResult(winner=None, reason=GameEndReason.REPETITION)
     assert draw.is_draw
-    assert "引き分け" in draw.summary_ja
+    assert draw.summary_ja == "引き分け（千日手）"
+
+    with pytest.raises(ValueError):
+        GameResult(winner=Turn.SENTE, reason=GameEndReason.REPETITION)
+    with pytest.raises(ValueError):
+        GameResult(winner=None, reason=GameEndReason.CHECKMATE)
+    with pytest.raises(ValueError):
+        Move(to_square=Square(7, 7), from_square=Square(7, 7))
 
 
-def test_domain_layer_has_no_external_framework_imports() -> None:
-    """domain 層が PySide6 / mcp / application / gui へ一切依存しないこと (レイヤー境界規約)."""
+def test_domain_layer_only_imports_stdlib_and_domain() -> None:
+    """domain 層が Python 標準ライブラリおよび自パッケージのみに依存すること (レイヤー境界規約)."""
     domain_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "domain"
-    forbidden_roots = {"PySide6", "mcp", "uvicorn", "httpx", "starlette"}
-    forbidden_internal = {"shogi_mcp.application", "shogi_mcp.mcp_server", "shogi_mcp.gui"}
+    allowed_roots = set(sys.stdlib_module_names)
 
-    for py_file in domain_dir.glob("*.py"):
+    for py_file in domain_dir.rglob("*.py"):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    assert alias.name.split(".")[0] not in forbidden_roots
-                    assert not any(alias.name.startswith(p) for p in forbidden_internal)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert node.module.split(".")[0] not in forbidden_roots
-                assert not any(node.module.startswith(p) for p in forbidden_internal)
+                    root = alias.name.split(".")[0]
+                    assert root in allowed_roots or alias.name.startswith("shogi_mcp.domain")
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    # 相対親パッケージ参照 (level >= 2) は禁止
+                    assert node.level == 1
+                    continue
+                assert node.module is not None
+                root = node.module.split(".")[0]
+                assert root in allowed_roots or node.module.startswith("shogi_mcp.domain")

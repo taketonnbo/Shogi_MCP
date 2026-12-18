@@ -58,12 +58,17 @@ def test_move_usi_roundtrip(
         "X*5e",
         "P*5e+",
         "7g7f++",
+        "²g7f",
+        "７g７f",
+        "P*²e",
+        "P*５e",
     ],
 )
 def test_move_from_usi_rejects_invalid_strings(bad_usi: str) -> None:
-    """不正な USI 文字列が InvalidUsiError として拒否されること."""
-    with pytest.raises(InvalidUsiError):
+    """不正な USI 文字列（非 ASCII / 全角数字含む）が InvalidUsiError として拒否されること."""
+    with pytest.raises(InvalidUsiError) as exc_info:
         Move.from_usi(bad_usi)
+    assert exc_info.value.move_usi == bad_usi
 
 
 def test_sfen_roundtrip_with_promoted_and_captured_pieces() -> None:
@@ -97,6 +102,12 @@ def test_sfen_multi_digit_hand_count() -> None:
         "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 0",  # 手数 0
         "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSN2 b - 1",  # 10 マス超過
         "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSN+ b - 1",  # 末尾 +
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - ²",  # 非 ASCII 手数
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - １",  # 全角手数
+        "lnsgkgsnl/1r5b1/ppppppppp/９/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",  # 全角空きマス
+        "lnsgkgsnl/1r5b1/ppppppppp/²7/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",  # 非 ASCII 空きマス
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b ²P 1",  # 非 ASCII 持ち駒数
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b ２P 1",  # 全角持ち駒数
     ],
 )
 def test_sfen_to_position_rejects_invalid_sfen(bad_sfen: str) -> None:
