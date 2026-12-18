@@ -247,11 +247,22 @@ class ShogiMainWindow(QMainWindow):
             self.chat_panel.set_messages(snapshot.chat_messages)
 
     def _on_chat_added(self, message: ChatMessage) -> None:
+        """現在表示中の対局スナップショットに含まれる発言のみを追記する (CN-PLAY-INV-002)."""
+        if self._current_snapshot is None or message not in self._current_snapshot.chat_messages:
+            return
         if message not in self.chat_panel.messages:
             self.chat_panel.append_message(message)
 
     def _on_game_finished(self, snapshot: GameSnapshot) -> None:
-        if snapshot.result is None or self._last_finished_game_id == snapshot.game_id:
+        """現在表示中の対局の最新終局イベントのみを通知する (CN-PLAY-INV-002)."""
+        if (
+            snapshot.result is None
+            or self._current_snapshot is None
+            or snapshot.game_id != self._current_snapshot.game_id
+            or snapshot.revision < self._current_snapshot.revision
+            or not self._current_snapshot.is_finished
+            or self._last_finished_game_id == snapshot.game_id
+        ):
             return
         self._last_finished_game_id = snapshot.game_id
         summary = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
