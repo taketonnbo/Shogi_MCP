@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import importlib.util
+import io
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
-from build_installer import build_distribution, read_project_version
+from build_installer import (
+    _find_free_loopback_port,
+    _probe_mcp_initialize,
+    build_distribution,
+    read_project_version,
+)
 from collect_licenses import (
     EXCLUDED_DISTRIBUTION_NAMES,
     REQUIRED_QT_LGPL_FILES,
@@ -15,6 +24,8 @@ from collect_licenses import (
     normalize_dist_name,
     verify_distribution_dir,
 )
+from shogi_mcp.application import GameApplicationService
+from shogi_mcp.mcp_server import EmbeddedMcpServer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -158,3 +169,47 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "{uninstallexe}",
     ):
         assert token in iss_text, f"shogi_mcp.iss に {token} が見当たりません"
+
+
+def test_run_gui_ensure_standard_streams_fallbacks_when_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """console=False で sys.stdout/stderr が None のときに os.devnull へフォールバックすること."""
+    run_gui_path = PROJECT_ROOT / "packaging" / "run_gui.py"
+    spec = importlib.util.spec_from_file_location("test_packaging_run_gui", run_gui_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    with module.ensure_standard_streams():
+        assert sys.stdout is not None
+        assert sys.stderr is not None
+        assert getattr(sys.stdout, "name", None) == os.devnull
+        assert getattr(sys.stderr, "name", None) == os.devnull
+        sys.stdout.write("stdout fallback check\n")
+        sys.stderr.write("stderr fallback check\n")
+        assert isinstance(sys.stdout.isatty(), bool)
+        assert isinstance(sys.stderr.isatty(), bool)
+    assert sys.stdout is None
+    assert sys.stderr is None
+
+    # 既存ストリームが有効な場合はそのまま維持されること
+    buf_out = io.StringIO()
+    buf_err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf_out)
+    monkeypatch.setattr(sys, "stderr", buf_err)
+    with module.ensure_standard_streams():
+        assert sys.stdout is buf_out
+        assert sys.stderr is buf_err
+
+
+def test_probe_mcp_initialize_detects_running_server_and_unused_port() -> None:
+    """スモーク検証用 MCP initialize プローブが稼働中サーバと未使用ポートを正しく判別すること."""
+    unused_port = _find_free_loopback_port()
+    assert not _probe_mcp_initialize(f"http://127.0.0.1:{unused_port}/mcp", timeout=0.5)
+
+    svc = GameApplicationService()
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        assert _probe_mcp_initialize(server.endpoint_url, timeout=2.0)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from typing import Any
 
@@ -290,3 +291,24 @@ async def test_wait_release_on_restart_timeout_validation_and_server_stop() -> N
                 pass
     finally:
         server.stop()
+
+
+async def test_embedded_mcp_server_starts_without_console_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows GUI (console=False) 相当の sys.stdout/stderr=None 環境で起動・応答できること."""
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        assert server.is_running
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            state = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state["status"] == "human_turn"
+            assert state["move_number"] == 0
+    assert not server.is_running
