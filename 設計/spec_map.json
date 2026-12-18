@@ -5,13 +5,30 @@
     "tests/**",
     ".agents/**",
     ".cldd/**",
+    ".github/**",
     "設計/原典/**",
     "設計/原典_draft/**",
     "設計/**",
     "*.md",
     "*.yml",
     "*.yaml",
-    "*.json"
+    "*.json",
+    "*.toml",
+    "*.lock",
+    ".gitignore"
   ],
-  "mappings": []
+  "mappings": [
+    {
+      "name": "architecture-entrypoint",
+      "code_patterns": [
+        "src/shogi_mcp/main.py",
+        "src/shogi_mcp/**/__init__.py",
+        "scripts/check_licenses.py"
+      ],
+      "primary_specs": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related_specs": []
+    }
+  ]
 }
