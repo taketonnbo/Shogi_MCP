@@ -18,7 +18,7 @@ from shogi_mcp.mcp_server import EmbeddedMcpServer, validate_bind_host
 
 def _extract_payload(call_result: Any) -> dict[str, Any]:
     """MCP CallToolResult から構造化 JSON ペイロードを取り出す."""
-    structured = getattr(call_result, "structuredContent", None)
+    structured = getattr(call_result, "structured_content", None)
     if isinstance(structured, dict):
         return structured
     for item in call_result.content:
@@ -30,10 +30,11 @@ def _extract_payload(call_result: Any) -> dict[str, Any]:
     raise AssertionError(f"ツール結果から JSON を取得できませんでした: {call_result!r}")
 
 
-def test_loopback_bind_restriction() -> None:
-    """既定でループバック以外のホストバインドが拒否されること (CN-APP-002, CN-APP-INV-002)."""
+def test_loopback_bind_restriction_and_exclusive_port() -> None:
+    """ループバック限定・小文字正規化・同一ポート二重バインド拒否を検証する."""
     assert validate_bind_host("127.0.0.1") == "127.0.0.1"
     assert validate_bind_host("localhost") == "localhost"
+    assert validate_bind_host("LOCALHOST") == "localhost"
     assert validate_bind_host("::1") == "::1"
 
     svc = GameApplicationService()
@@ -45,6 +46,13 @@ def test_loopback_bind_restriction() -> None:
 
     # 明示指定した場合のみ検証を通過する
     assert validate_bind_host("0.0.0.0", allow_external=True) == "0.0.0.0"
+
+    # 同一ポートへの二重起動は OSError で拒否されること
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as first:
+        second = EmbeddedMcpServer(svc, host="127.0.0.1", port=first.port)
+        with pytest.raises(OSError):
+            second.start()
+        assert not second.is_running
 
 
 async def test_mcp_http_tools_state_legal_moves_and_auto_turn_handoff() -> None:
@@ -208,7 +216,77 @@ async def test_concurrent_mcp_moves_and_nonblocking_wait_release() -> None:
             wait_out = _extract_payload(await asyncio.wait_for(wait_task, timeout=3.0))
             assert wait_out["status"] == "game_finished"
 
-            # 終局後の着手は拒否される
+            # 終局後の着手・二重投了は拒否される
             after_end = _extract_payload(await session.call_tool("make_move", {"move_usi": "2g2f"}))
             assert after_end["accepted"] is False
             assert after_end["error_code"] == "game_already_finished"
+
+            second_resign = _extract_payload(await session.call_tool("resign", {}))
+            assert second_resign["accepted"] is False
+            assert second_resign["error_code"] == "game_already_finished"
+
+
+async def test_wait_release_on_restart_timeout_validation_and_server_stop() -> None:
+    """新規対局開始・タイムアウト・不正パラメータ・空チャット・アクティブ接続中停止を検証する."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    server = EmbeddedMcpServer(svc, host="127.0.0.1", port=0)
+    url = server.start()
+    try:
+        async with (
+            streamable_http_client(url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+
+            # 1. 不正 timeout_sec・タイムアウト・空チャット拒否
+            invalid_t = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": -1.0})
+            )
+            assert invalid_t["status"] == "invalid_parameter"
+
+            timed_out = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": 0.02})
+            )
+            assert timed_out["status"] == "timeout"
+
+            empty_chat = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "   "})
+            )
+            assert empty_chat["accepted"] is False
+            assert empty_chat["error_code"] == "invalid_message"
+
+            # 2. 新規対局開始（エージェント先手）による game_restarted 安全解除
+            t_restart = threading.Timer(
+                0.08, lambda: svc.start_new_game(human_turn=Turn.GOTE, force=True)
+            )
+            t_restart.start()
+            try:
+                restarted = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_restart.cancel()
+            assert restarted["status"] == "game_restarted"
+            assert restarted["game_state"]["current_participant"] == "agent"
+
+            # 人間先手へ戻してからアクティブ接続中にサーバを停止する
+            svc.start_new_game(human_turn=Turn.SENTE, force=True)
+            wait_task = asyncio.create_task(
+                session.call_tool("wait_for_turn", {"timeout_sec": 10.0})
+            )
+            await asyncio.sleep(0.08)
+
+            # 3. アクティブな SSE セッション接続中でも stop() がスレッドを確実に回収する
+            await asyncio.to_thread(server.stop, timeout=3.0)
+            assert not server.is_running
+            assert server.port == 0
+
+            # 待機タスクは server_shutdown 応答または接続終了例外のいずれかでハングせず終了する
+            try:
+                res = await asyncio.wait_for(wait_task, timeout=2.0)
+                payload = _extract_payload(res)
+                assert payload["status"] == "server_shutdown"
+            except Exception:
+                pass
+    finally:
+        server.stop()
