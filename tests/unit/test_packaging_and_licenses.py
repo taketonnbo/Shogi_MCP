@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from build_installer import read_project_version
+import pytest
+
+from build_installer import build_distribution, read_project_version
 from collect_licenses import (
     EXCLUDED_DISTRIBUTION_NAMES,
+    REQUIRED_QT_LGPL_FILES,
     collect_runtime_distributions,
     generate_license_bundle,
     normalize_dist_name,
@@ -16,13 +19,23 @@ from collect_licenses import (
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_collect_runtime_distributions_includes_core_and_excludes_dev_and_webengine() -> None:
-    """ランタイム推移依存のみを収集し、開発依存および WebEngine/Pdf を除外すること."""
+def test_collect_runtime_distributions_includes_extras_and_excludes_dev_and_webengine() -> None:
+    """ランタイム推移依存（extra 経由含む）を収集し、開発依存および WebEngine/Pdf を除外すること."""
     dists = collect_runtime_distributions("shogi-mcp")
     names = {normalize_dist_name(d.metadata.get("Name") or "") for d in dists}
 
-    # 必須ランタイム依存が含まれること
-    for required in ("pyside6", "pyside6-essentials", "mcp", "httpx", "uvicorn"):
+    # 必須ランタイム依存および mcp -> pyjwt[crypto] 経由の推移依存が含まれること
+    for required in (
+        "pyside6",
+        "pyside6-essentials",
+        "mcp",
+        "httpx",
+        "uvicorn",
+        "pyjwt",
+        "cryptography",
+        "cffi",
+        "pycparser",
+    ):
         assert required in names, f"{required} がランタイム依存一覧に見つかりません"
 
     # 除外対象および開発専用ツールが含まれないこと
@@ -30,17 +43,27 @@ def test_collect_runtime_distributions_includes_core_and_excludes_dev_and_webeng
         assert excluded not in names, f"除外対象 {excluded} がランタイム依存へ混入しています"
 
 
-def test_generate_and_verify_license_bundle(tmp_path: Path) -> None:
-    """ライセンスバンドル生成後に MIT / LGPL-3.0 表記と検証合格を満たすこと."""
+def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path: Path) -> None:
+    """MIT・LGPL-3.0/GPL-3.0 全文・全依存ライセンスが同梱され、検証が合格すること."""
     dist_dir = tmp_path / "Shogi_MCP"
     records = generate_license_bundle(dist_dir, project_root=PROJECT_ROOT)
-    assert len(records) >= 5
+    assert len(records) >= 10
 
-    notice_text = (dist_dir / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+    raw_bytes = (dist_dir / "THIRD_PARTY_LICENSES.txt").read_bytes()
+    assert raw_bytes.startswith(b"\xef\xbb\xbf")  # Inno Setup 6 互換 UTF-8 BOM
+    notice_text = raw_bytes.decode("utf-8-sig")
     assert "MIT License" in notice_text
     assert "LGPL-3.0" in notice_text
     assert "PySide6" in notice_text
+    assert "cryptography" in notice_text.lower()
     assert "--onedir" in notice_text
+
+    # LGPL-3.0 Section 4(b) 必須の原文ファイルが同梱されていること
+    for fname, title, version in REQUIRED_QT_LGPL_FILES:
+        fpath = dist_dir / "licenses" / "qt-lgpl-3.0" / fname
+        assert fpath.is_file()
+        body = fpath.read_text(encoding="utf-8")
+        assert title in body and version in body
 
     assert verify_distribution_dir(dist_dir, require_executables=False) == []
 
@@ -54,33 +77,53 @@ def test_generate_and_verify_license_bundle(tmp_path: Path) -> None:
     assert verify_distribution_dir(dist_dir, require_executables=True) == []
 
 
-def test_verify_distribution_dir_detects_missing_files_and_forbidden_modules(
+def test_verify_distribution_dir_detects_missing_texts_dirs_and_forbidden_paths(
     tmp_path: Path,
 ) -> None:
-    """ライセンス欠損および WebEngine / Pdf 混入を確実にエラー検出すること."""
+    """LGPL 原文欠損・空ディレクトリ・ディレクトリ名/ファイル名経由の混入を確実に検知すること."""
     dist_dir = tmp_path / "Shogi_MCP"
     generate_license_bundle(dist_dir, project_root=PROJECT_ROOT)
 
-    # 1. 除外対象 DLL の混入検知
+    # 1. ファイル名およびディレクトリ名経由の除外モジュール混入を検知
     internal_dir = dist_dir / "_internal" / "PySide6"
     internal_dir.mkdir(parents=True)
-    bad_webengine = internal_dir / "Qt6WebEngineCore.dll"
-    bad_pdf = internal_dir / "Qt6Pdf.dll"
-    bad_webengine.write_bytes(b"bad")
-    bad_pdf.write_bytes(b"bad")
+    bad_files = [
+        internal_dir / "Qt6WebEngineCore.dll",
+        internal_dir / "Qt6Pdf.dll",
+        internal_dir / "qpdf.dll",
+    ]
+    locales_dir = dist_dir / "_internal" / "qtwebengine_locales"
+    locales_dir.mkdir(parents=True)
+    bad_locale = locales_dir / "en-US.pak"
+    for f in [*bad_files, bad_locale]:
+        f.write_bytes(b"bad")
 
     errors = verify_distribution_dir(dist_dir)
     assert any("Qt6WebEngineCore.dll" in e for e in errors)
     assert any("Qt6Pdf.dll" in e for e in errors)
+    assert any("qpdf.dll" in e for e in errors)
+    assert any("qtwebengine_locales" in e for e in errors)
 
-    bad_webengine.unlink()
-    bad_pdf.unlink()
+    for f in [*bad_files, bad_locale]:
+        f.unlink()
     assert verify_distribution_dir(dist_dir) == []
 
-    # 2. 本体 LICENSE 欠損検知
+    # 2. LGPL-3.0 / GPL-3.0 原文欠損検知
+    lgpl_file = dist_dir / "licenses" / "qt-lgpl-3.0" / "LGPL-3.0-only.txt"
+    lgpl_file.unlink()
+    lgpl_errors = verify_distribution_dir(dist_dir)
+    assert any("LGPL-3.0-only.txt" in e for e in lgpl_errors)
+
+    # 3. 本体 LICENSE 欠損検知
     (dist_dir / "LICENSE").unlink()
     missing_errors = verify_distribution_dir(dist_dir)
     assert any("LICENSE" in e for e in missing_errors)
+
+
+def test_build_distribution_rejects_skip_pyinstaller_with_require_inno(tmp_path: Path) -> None:
+    """--skip-pyinstaller と --require-inno の危険な併用を拒否すること."""
+    with pytest.raises(ValueError, match="--skip-pyinstaller"):
+        build_distribution(tmp_path, skip_pyinstaller=True, require_inno=True)
 
 
 def test_packaging_spec_and_inno_setup_consistency() -> None:
@@ -97,6 +140,8 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "PySide6.QtWebEngineCore",
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtPdf",
+        "qpdf.dll",
+        "_filter_toc",
         'name="Shogi_MCP"',
         'name="shogi-mcp-bridge"',
         "COLLECT(",
@@ -107,7 +152,7 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
     for token in (
         f'#define MyAppVersion "{version}"',
         '#define MyAppExeName "Shogi_MCP.exe"',
-        '#define MyBridgeExeName "shogi-mcp-bridge.exe"',
+        "shogi-mcp-bridge.exe",
         "LicenseFile=",
         "THIRD_PARTY_LICENSES.txt",
         "{uninstallexe}",
