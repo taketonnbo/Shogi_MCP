@@ -62,7 +62,7 @@ Get-FileHash .\Shogi_MCP-Setup-0.1.0.exe -Algorithm SHA256
 ### アップデートおよびアンインストール
 
 - **アップデート**: 新しいバージョンの `Shogi_MCP-Setup-<version>.exe` を実行してそのまま上書きインストールできます。
-- **アンインストール**: Windows の **「設定 → アプリ → インストールされているアプリ」** から **Shogi_MCP** を選んでアンインストールするか、スタートメニューの **Uninstall Shogi_MCP** を実行してください。
+- **アンインストール**: Windows の **「設定 → アプリ → インストールされているアプリ」** から **Shogi_MCP** を選んでアンインストールするか、スタートメニューの **Shogi_MCP をアンインストールする**（英語環境では **Uninstall Shogi_MCP**）を実行してください。
 
 ---
 
