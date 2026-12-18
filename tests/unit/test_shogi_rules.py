@@ -1,0 +1,232 @@
+"""本将棋ルールエンジンの単体テスト (CN-RULE-001〜007, CN-RULE-INV-001〜003)."""
+
+from __future__ import annotations
+
+import pytest
+
+from shogi_mcp.domain import (
+    HAND_PIECE_ORDER,
+    IllegalMoveError,
+    Move,
+    Piece,
+    PieceType,
+    Position,
+    Square,
+    Turn,
+    apply_move,
+    create_initial_position,
+    generate_legal_moves,
+    is_checkmate,
+    is_in_check,
+    sfen_to_position,
+    validate_move,
+)
+
+
+def test_initial_position_has_exactly_30_legal_moves() -> None:
+    """平手初期局面の合法手が決定論的に正確に 30 手であること (CN-RULE-001, CN-RULE-INV-003)."""
+    pos = create_initial_position()
+    moves_a = generate_legal_moves(pos)
+    moves_b = generate_legal_moves(pos)
+    assert moves_a == moves_b
+    assert len(moves_a) == 30
+    usis = [m.to_usi() for m in moves_a]
+    assert usis == sorted(usis)
+    assert "7g7f" in usis
+    assert "2g2f" in usis
+    assert "2h6h" in usis
+
+
+def test_capture_demotes_promoted_piece_into_hand() -> None:
+    """成駒を捕獲したとき元の駒種に戻って手番側の持ち駒へ加わること (CN-RULE-002)."""
+    # 先手飛車 5e が後手龍 5b (+r) を捕獲する局面
+    pos = sfen_to_position("4k4/4+r4/9/9/4R4/9/9/9/4K4 b - 1", validate_conservation=False)
+    next_pos = apply_move(pos, Move.from_usi("5e5b+"))
+    assert next_pos.board.get(Square(5, 5)) is None
+    assert next_pos.board.get(Square(5, 2)) == Piece(Turn.SENTE, PieceType.ROOK, promoted=True)
+    assert next_pos.sente_captured.count(PieceType.ROOK) == 1
+    assert next_pos.turn is Turn.GOTE
+    assert next_pos.move_number == 1
+
+
+def test_promotion_optional_and_forced_rules() -> None:
+    """敵陣成り／不成および強制成り（歩・香の最終段、桂の最終 2 段）を検証する (CN-RULE-003)."""
+    # 1. 先手歩 5b -> 5a: 強制成り（不成は非合法）
+    pos_pawn = sfen_to_position("3k5/4P4/9/9/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_info:
+        apply_move(pos_pawn, Move.from_usi("5b5a"))
+    assert exc_info.value.code == "must_promote"
+    next_p = apply_move(pos_pawn, Move.from_usi("5b5a+"))
+    assert next_p.board.get(Square(5, 1)) == Piece(Turn.SENTE, PieceType.PAWN, promoted=True)
+
+    # 2. 先手香 1b -> 1a: 強制成り
+    pos_lance = sfen_to_position("4k4/8L/9/9/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_l:
+        apply_move(pos_lance, Move.from_usi("1b1a"))
+    assert exc_l.value.code == "must_promote"
+    apply_move(pos_lance, Move.from_usi("1b1a+"))
+
+    # 3. 先手桂 5d -> 4b: 2 段目は強制成り、5e -> 4c は任意
+    pos_knight = sfen_to_position("4k4/9/9/4N4/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_n:
+        apply_move(pos_knight, Move.from_usi("5d4b"))
+    assert exc_n.value.code == "must_promote"
+    apply_move(pos_knight, Move.from_usi("5d4b+"))
+
+    # 4. 敵陣進入・退出での成り任意（銀 5d -> 5c は成り・不成どちらも合法）
+    pos_silver = sfen_to_position("4k4/9/9/4S4/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    apply_move(pos_silver, Move.from_usi("5d5c"))
+    apply_move(pos_silver, Move.from_usi("5d5c+"))
+
+    # 5. 敵陣から出る移動での成り任意（銀 5c -> 6d）
+    pos_exit = sfen_to_position("4k4/9/4S4/9/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    apply_move(pos_exit, Move.from_usi("5c6d"))
+    apply_move(pos_exit, Move.from_usi("5c6d+"))
+
+    # 6. 金・敵陣外・既成駒への成り指定は非合法
+    pos_gold = sfen_to_position("4k4/9/4G4/9/9/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_g:
+        apply_move(pos_gold, Move.from_usi("5c5b+"))
+    assert exc_g.value.code == "cannot_promote"
+
+    pos_out = sfen_to_position("4k4/9/9/9/4S4/9/9/9/4K4 b - 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_o:
+        apply_move(pos_out, Move.from_usi("5e5d+"))
+    assert exc_o.value.code == "cannot_promote"
+
+
+def test_drop_rules_and_no_future_moves_restriction() -> None:
+    """持ち駒打ちの空きマス制約・行き所のない段禁止を検証する (CN-RULE-004)."""
+    pos = sfen_to_position("4k4/9/9/9/9/9/9/9/4K4 b PLN 1", validate_conservation=False)
+
+    # 歩・香の 1 段目打ちは禁止、2 段目は合法
+    for usi in ("P*1a", "L*1a", "N*1a", "N*1b"):
+        with pytest.raises(IllegalMoveError) as exc:
+            apply_move(pos, Move.from_usi(usi))
+        assert exc.value.code == "no_future_moves_drop"
+
+    apply_move(pos, Move.from_usi("P*1b"))
+    apply_move(pos, Move.from_usi("L*1b"))
+    apply_move(pos, Move.from_usi("N*1c"))
+
+    # 駒のあるマスへの打ちは禁止
+    with pytest.raises(IllegalMoveError) as exc_occ:
+        apply_move(pos, Move.from_usi("P*5a"))
+    assert exc_occ.value.code == "occupied_target"
+
+    # 所持していない駒の打ちは禁止
+    with pytest.raises(IllegalMoveError) as exc_miss:
+        apply_move(pos, Move.from_usi("G*5e"))
+    assert exc_miss.value.code == "missing_captured_piece"
+
+
+def test_nifu_prohibited_but_tokin_file_allowed() -> None:
+    """二歩は禁止、と金が存在する筋への歩打ちは合法であること (CN-RULE-006)."""
+    # 5 筋に未成歩、4 筋にと金がある局面
+    pos = sfen_to_position("4k4/9/9/9/4P+P3/9/9/9/4K4 b P 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc_nifu:
+        apply_move(pos, Move.from_usi("P*5d"))
+    assert exc_nifu.value.code == "nifu"
+    assert Move.from_usi("P*5d") not in generate_legal_moves(pos)
+
+    # と金のある 4 筋へは歩を打てる
+    ok_move = Move.from_usi("P*4d")
+    assert ok_move in generate_legal_moves(pos)
+    apply_move(pos, ok_move)
+
+
+def test_uchifuzume_prohibited_but_tsukifuzume_allowed() -> None:
+    """打ち歩詰めは禁止、突き歩詰めおよび詰まない歩打ちは合法であること (CN-RULE-007)."""
+    # 後手玉 5a、後手香 6a/4a（左右封鎖）、先手金 5c（5b へ利く）→ P*5b は打ち歩詰め！
+    pos_drop_mate = sfen_to_position("3lkl3/9/4G4/9/9/9/9/9/4K4 b P 1", validate_conservation=False)
+    with pytest.raises(IllegalMoveError) as exc:
+        apply_move(pos_drop_mate, Move.from_usi("P*5b"))
+    assert exc.value.code == "uchifuzume"
+    assert Move.from_usi("P*5b") not in generate_legal_moves(pos_drop_mate)
+
+    # 一方、5c に盤上の歩があり 5e に飛車がいる局面で 5c5b（突き歩詰め）は合法！
+    pos_push_mate = sfen_to_position(
+        "3lkl3/9/4P4/9/4R4/9/9/9/4K4 b - 1", validate_conservation=False
+    )
+    push = Move.from_usi("5c5b")
+    assert push in generate_legal_moves(pos_push_mate)
+    after_push = apply_move(pos_push_mate, push)
+    assert is_checkmate(after_push)
+
+    # 打ち歩でも後手に金（4b に利く位置、例: 4a が金）があり取れるなら打ち歩詰めではないので合法
+    pos_capturable = sfen_to_position(
+        "3lkg3/9/4G4/9/9/9/9/9/4K4 b P 1", validate_conservation=False
+    )
+    assert Move.from_usi("P*5b") in generate_legal_moves(pos_capturable)
+    apply_move(pos_capturable, Move.from_usi("P*5b"))
+
+
+def test_check_evasion_and_self_check_prohibition() -> None:
+    """王手放置および自殺手（ピンされた駒の移動・玉の利き進入）が禁止されること (CN-RULE-005)."""
+    # 後手飛車を 5b へ配置して 5e 銀が先手玉 5i に対してピン状態を作る
+    pos_pin = sfen_to_position("3kr4/4r4/9/9/4S4/9/9/9/4K4 b - 1", validate_conservation=False)
+    # 5e 銀が 4d へ動くと 5b 飛車の利きが開いて自殺手
+    with pytest.raises(IllegalMoveError) as exc_pin:
+        apply_move(pos_pin, Move.from_usi("5e4d"))
+    assert exc_pin.value.code == "leaves_king_in_check"
+    # 5e 銀が 5d へまっすぐ進めばピン維持で合法
+    apply_move(pos_pin, Move.from_usi("5e5d"))
+
+    # 王手放置の禁止: 5b 飛車が 5i 玉へ直接王手
+    pos_checked = sfen_to_position("3k5/4r4/9/9/9/9/9/8P/4K4 b - 1", validate_conservation=False)
+    assert is_in_check(pos_checked.board, Turn.SENTE)
+    with pytest.raises(IllegalMoveError) as exc_ignore:
+        apply_move(pos_checked, Move.from_usi("1h1g"))
+    assert exc_ignore.value.code == "leaves_king_in_check"
+    # 玉が 4i へ逃げれば合法
+    apply_move(pos_checked, Move.from_usi("5i4i"))
+
+
+def _assert_generator_matches_validator(position: Position) -> None:
+    """全候補手に対して generate_legal_moves と validate_move が完全一致することを全数検証."""
+    generated = set(generate_legal_moves(position))
+
+    # 1. 生成された合法手はすべて validate_move / apply_move を通過すること
+    for mv in generated:
+        validate_move(position, mv)
+        next_pos = apply_move(position, mv)
+        assert next_pos.turn is position.turn.opponent
+        assert next_pos.move_number == position.move_number + 1
+
+    # 2. 盤上の全自駒移動および全持ち駒打ち候補について、生成集合と検証結果が完全一致すること
+    all_squares = [Square.from_index(i) for i in range(81)]
+    for from_sq, _ in position.board.iter_pieces(position.turn):
+        for to_sq in all_squares:
+            if from_sq == to_sq:
+                continue
+            for promote in (False, True):
+                mv = Move(to_square=to_sq, from_square=from_sq, promote=promote)
+                if mv in generated:
+                    validate_move(position, mv)
+                else:
+                    with pytest.raises(IllegalMoveError):
+                        validate_move(position, mv)
+
+    for pt in HAND_PIECE_ORDER:
+        for to_sq in all_squares:
+            mv = Move(to_square=to_sq, drop_piece=pt)
+            if mv in generated:
+                validate_move(position, mv)
+            else:
+                with pytest.raises(IllegalMoveError):
+                    validate_move(position, mv)
+
+
+@pytest.mark.parametrize(
+    "sfen",
+    [
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+        "3lkl3/9/4G4/9/9/9/9/9/4K4 b P 1",  # 打ち歩詰め境界
+        "3k5/4P4/4+r4/9/4S4/9/9/9/4K4 b PNLG 10",  # 王手＋強制成り＋打ち境界
+        "4k4/9/4P4/9/9/9/9/9/4K4 w pgn 20",  # 後手番の各種境界
+    ],
+)
+def test_generator_and_validator_are_identical(sfen: str) -> None:
+    """合法手生成と適用検証が完全に一致すること (CN-RULE-INV-003)."""
+    pos = sfen_to_position(sfen, validate_conservation=False)
+    _assert_generator_matches_validator(pos)
