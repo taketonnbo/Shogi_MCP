@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -32,9 +33,14 @@ from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatPanel
+from shogi_mcp.gui.game_over_overlay import GameOverOverlay
 from shogi_mcp.gui.home_view import HomeView
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
-from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo, McpStatusBadge
+from shogi_mcp.gui.mcp_status_widget import (
+    McpConnectionInfo,
+    McpStatusBadge,
+    refresh_widget_style,
+)
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 
 logger = logging.getLogger(__name__)
@@ -69,7 +75,7 @@ def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
 
 
 class ShogiMainWindow(QMainWindow):
-    """ホーム画面 ⇄ 対局画面の遷移・将棋盤・対話・MCP 接続モーダルを統合するメインウィンドウ."""
+    """ホーム画面 ⇄ 対局画面の遷移・将棋盤・吹き出し対話・終局オーバーレイを統合する窓口."""
 
     def __init__(
         self,
@@ -93,6 +99,7 @@ class ShogiMainWindow(QMainWindow):
         self._closed_once = False
         self._current_game_id: int | None = None
         self._last_finished_game_id: int | None = None
+        self._overlay_shown_game_id: int | None = None
         self._current_snapshot: GameSnapshot | None = None
         self._mcp_info: McpConnectionInfo | None = mcp_info
         self._mcp_dialog: McpConnectionDialog | None = None
@@ -109,97 +116,131 @@ class ShogiMainWindow(QMainWindow):
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.view_stack.addWidget(self.home_view)
 
-        # Page 1: 対局画面（スリムヘッダー + 2 カラム対局 UI）
+        # Page 1: 対局画面（全幅スリムヘッダー + レスポンシブ 2 カラム + 終局オーバーレイ）
         self.game_view = QWidget(self.view_stack)
         game_root = QVBoxLayout(self.game_view)
         game_root.setContentsMargins(0, 0, 0, 0)
         game_root.setSpacing(0)
 
-        game_header = QFrame(self.game_view)
-        game_header.setProperty("panelRole", "slimHeader")
-        game_header_layout = QHBoxLayout(game_header)
-        game_header_layout.setContentsMargins(12, 8, 16, 8)
+        # 全幅スリムヘッダー: 左(←ホーム・アプリ名) / 中央(手番ピル・手数) / 右(バッジ・操作)
+        self.game_header = QFrame(self.game_view)
+        self.game_header.setProperty("panelRole", "slimHeader")
+        game_header_layout = QHBoxLayout(self.game_header)
+        game_header_layout.setContentsMargins(14, 8, 16, 8)
         game_header_layout.setSpacing(10)
 
-        self.back_to_home_button = QPushButton("← ホーム", game_header)
+        self.back_to_home_button = QPushButton("← ホーム", self.game_header)
         self.back_to_home_button.setProperty("btnRole", "ghost")
         self.back_to_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_to_home_button.clicked.connect(self.show_home_view)
         game_header_layout.addWidget(self.back_to_home_button)
 
+        self.game_app_icon_label = QLabel("☗", self.game_header)
+        self.game_app_icon_label.setProperty("labelRole", "appIcon")
+        game_header_layout.addWidget(self.game_app_icon_label)
+
+        self.game_app_title_label = QLabel("Shogi_MCP", self.game_header)
+        self.game_app_title_label.setProperty("labelRole", "headerTitle")
+        game_header_layout.addWidget(self.game_app_title_label)
+
         game_header_layout.addStretch(1)
 
-        self.game_mcp_badge = McpStatusBadge(mcp_info, game_header)
+        self.turn_status_label = QLabel("あなたの手番", self.game_header)
+        self.turn_status_label.setProperty("statusRole", "human_turn")
+        game_header_layout.addWidget(self.turn_status_label)
+
+        self.move_info_label = QLabel("0手目 · あなた=先手", self.game_header)
+        self.move_info_label.setProperty("labelRole", "moveCount")
+        game_header_layout.addWidget(self.move_info_label)
+
+        game_header_layout.addStretch(1)
+
+        self.game_mcp_badge = McpStatusBadge(mcp_info, self.game_header)
         self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
         game_header_layout.addWidget(self.game_mcp_badge)
-        game_root.addWidget(game_header)
 
-        game_body = QWidget(self.game_view)
-        main_layout = QHBoxLayout(game_body)
-        main_layout.setContentsMargins(12, 12, 12, 12)
-        main_layout.setSpacing(12)
+        self.new_game_button = QPushButton("新規対局", self.game_header)
+        self.new_game_button.setProperty("btnRole", "secondary")
+        self.new_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_game_button.clicked.connect(self._on_new_game_clicked)
+        game_header_layout.addWidget(self.new_game_button)
 
-        # 左カラム: 対局ステータス・終局バナー・相手持ち駒・盤面・自分持ち駒
-        left_col = QVBoxLayout()
+        self.resign_button = QPushButton("投了", self.game_header)
+        self.resign_button.setProperty("btnRole", "danger")
+        self.resign_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resign_button.clicked.connect(self._on_resign_clicked)
+        game_header_layout.addWidget(self.resign_button)
+
+        game_root.addWidget(self.game_header)
+
+        # レスポンシブ 2 カラム本体（左約 58%: 盤面＋上下駒台 / 右約 42%: フルハイト対話チャット）
+        self.game_body = QWidget(self.game_view)
+        main_layout = QHBoxLayout(self.game_body)
+        main_layout.setContentsMargins(14, 12, 14, 12)
+        main_layout.setSpacing(14)
+
+        # 左カラム（約 58%）
+        self.board_column = QWidget(self.game_body)
+        self.board_column.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.board_column.setMinimumWidth(420)
+        left_col = QVBoxLayout(self.board_column)
+        left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
 
-        status_card = QFrame(game_body)
-        status_card.setProperty("panelRole", "card")
-        status_layout = QHBoxLayout(status_card)
-        status_layout.setContentsMargins(10, 8, 10, 8)
-        status_layout.setSpacing(10)
-
-        self.turn_status_label = QLabel("あなたの手番", status_card)
-        self.turn_status_label.setProperty("statusRole", "human_turn")
-        status_layout.addWidget(self.turn_status_label)
-
-        self.move_info_label = QLabel("0手目 / 先手番", status_card)
-        self.move_info_label.setProperty("labelRole", "muted")
-        status_layout.addWidget(self.move_info_label, 1)
-
-        self.new_game_button = QPushButton("新規対局", status_card)
-        self.new_game_button.setProperty("btnRole", "secondary")
-        self.new_game_button.clicked.connect(self._on_new_game_clicked)
-        status_layout.addWidget(self.new_game_button)
-
-        self.resign_button = QPushButton("投了", status_card)
-        self.resign_button.setProperty("btnRole", "danger")
-        self.resign_button.clicked.connect(self._on_resign_clicked)
-        status_layout.addWidget(self.resign_button)
-
-        left_col.addWidget(status_card)
-
-        self.result_banner = QFrame(game_body)
+        # 終局バナー（終局時にオーバーレイを閉じた後も結果を確認可能）
+        self.result_banner = QFrame(self.board_column)
         self.result_banner.setProperty("panelRole", "resultBanner")
         banner_layout = QHBoxLayout(self.result_banner)
-        banner_layout.setContentsMargins(12, 8, 12, 8)
+        banner_layout.setContentsMargins(12, 6, 12, 6)
         self.result_banner_label = QLabel("", self.result_banner)
         self.result_banner_label.setProperty("labelRole", "bannerText")
         banner_layout.addWidget(self.result_banner_label)
         self.result_banner.setVisible(False)
         left_col.addWidget(self.result_banner)
 
-        self.agent_captured_widget = CapturedPiecesWidget("AI エージェントの持ち駒", game_body)
-        left_col.addWidget(self.agent_captured_widget)
+        # 相手持ち駒（盤面幅に合わせて左右マージンで整列）
+        self._top_komadai_row = QHBoxLayout()
+        self._top_komadai_row.setContentsMargins(0, 0, 0, 0)
+        self._top_komadai_row.setSpacing(0)
+        self.agent_captured_widget = CapturedPiecesWidget(
+            "AI エージェントの持ち駒",
+            self.board_column,
+        )
+        self._top_komadai_row.addWidget(self.agent_captured_widget, 1)
+        left_col.addLayout(self._top_komadai_row)
 
-        self.board_widget = ShogiBoardWidget(game_body, promotion_chooser=promotion_chooser)
-        left_col.addWidget(self.board_widget, 0)
+        # レスポンシブ将棋盤（stretch=1 で最大化時も中央へ大きく拡大）
+        self.board_widget = ShogiBoardWidget(
+            self.board_column,
+            promotion_chooser=promotion_chooser,
+        )
+        self.board_widget.installEventFilter(self)
+        left_col.addWidget(self.board_widget, 1)
 
-        self.human_captured_widget = CapturedPiecesWidget("あなたの持ち駒", game_body)
-        left_col.addWidget(self.human_captured_widget)
-        left_col.addStretch(1)
+        # 自分持ち駒（盤面幅に合わせて左右マージンで整列）
+        self._bottom_komadai_row = QHBoxLayout()
+        self._bottom_komadai_row.setContentsMargins(0, 0, 0, 0)
+        self._bottom_komadai_row.setSpacing(0)
+        self.human_captured_widget = CapturedPiecesWidget("あなたの持ち駒", self.board_column)
+        self._bottom_komadai_row.addWidget(self.human_captured_widget, 1)
+        left_col.addLayout(self._bottom_komadai_row)
 
-        main_layout.addLayout(left_col, 0)
+        main_layout.addWidget(self.board_column, 58)
 
-        # 右カラム: 対話チャットパネル（MCP 接続設定はヘッダーバッジ → モーダルへ集約）
-        right_col = QVBoxLayout()
-        right_col.setSpacing(10)
+        # 右カラム（約 42%）: フルハイト吹き出し対話チャット（棋譜タブなし）
+        self.chat_panel = ChatPanel(self.game_body, mcp_info=mcp_info)
+        self.chat_panel.setMinimumWidth(300)
+        main_layout.addWidget(self.chat_panel, 42)
 
-        self.chat_panel = ChatPanel(game_body)
-        right_col.addWidget(self.chat_panel, 1)
+        game_root.addWidget(self.game_body, 1)
 
-        main_layout.addLayout(right_col, 1)
-        game_root.addWidget(game_body, 1)
+        # 終局リザルトオーバーレイ（game_view の子ウィジェットとして全面追従管理）
+        self.game_over_overlay = GameOverOverlay(self.game_view)
+        self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
+        self.game_over_overlay.home_requested.connect(self.show_home_view)
 
         self.view_stack.addWidget(self.game_view)
         self.view_stack.setCurrentWidget(self.home_view)
@@ -209,6 +250,7 @@ class ShogiMainWindow(QMainWindow):
         self.board_widget.selection_cleared.connect(self.human_captured_widget.clear_selection)
         self.board_widget.move_requested.connect(self._on_human_move)
         self.chat_panel.message_submitted.connect(self._on_human_chat)
+        self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
 
         # アプリケーションサービス -> メインスレッド Qt シグナルブリッジ
         self._bridge = GameSignalBridge(service, parent=self)
@@ -249,6 +291,32 @@ class ShogiMainWindow(QMainWindow):
     def show_game_view(self) -> None:
         """対局画面へ切り替える."""
         self.view_stack.setCurrentWidget(self.game_view)
+        self._sync_komadai_alignment()
+        if self.game_over_overlay.isVisible():
+            self.game_over_overlay.sync_to_parent()
+            self.game_over_overlay.raise_()
+            self.game_over_overlay.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """盤面リサイズ時に上下駒台の幅を将棋盤の幅へ整列させる."""
+        if watched is self.board_widget and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+        ):
+            self._sync_komadai_alignment()
+        return super().eventFilter(watched, event)
+
+    def _sync_komadai_alignment(self) -> None:
+        """上下の駒台を将棋盤の描画幅に合わせて中央整列させる."""
+        col_w = self.board_column.width()
+        board_w = round(self.board_widget.board_rect().width())
+        if col_w <= 0 or board_w <= 0:
+            return
+        min_komadai_w = min(col_w, 300)
+        target_w = max(min_komadai_w, min(col_w, board_w))
+        side_margin = max(0, (col_w - target_w) // 2)
+        self._top_komadai_row.setContentsMargins(side_margin, 0, side_margin, 0)
+        self._bottom_komadai_row.setContentsMargins(side_margin, 0, side_margin, 0)
 
     def open_mcp_connection_dialog(self) -> McpConnectionDialog:
         """MCP 接続・エージェント状態モーダルを開く（既に表示中なら前面化・再同期）."""
@@ -265,10 +333,11 @@ class ShogiMainWindow(QMainWindow):
         return dialog
 
     def update_mcp_connection_info(self, info: McpConnectionInfo) -> None:
-        """ホーム画面・対局ヘッダーバッジ・開いている MCP モーダルのすべてを同期更新する."""
+        """ホーム・対局ヘッダーバッジ・チャットガイドバー・開いている MCP モーダルを同期する."""
         self._mcp_info = info
         self.home_view.update_connection_info(info)
         self.game_mcp_badge.update_connection_info(info)
+        self.chat_panel.update_mcp_connection_info(info)
         if self._mcp_dialog is not None:
             self._mcp_dialog.update_connection_info(info)
 
@@ -361,33 +430,43 @@ class ShogiMainWindow(QMainWindow):
             interactive=human_can_act,
         )
 
-        # ステータスバッジ・手数・直前手の更新
+        # スリムヘッダーの手番ピル・終局バナー・終局オーバーレイの更新
+        move_count = len(snapshot.move_history)
         if snapshot.is_finished and snapshot.result is not None:
             self.turn_status_label.setText("終局")
             self.turn_status_label.setProperty("statusRole", "finished")
             result_text = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
             self.result_banner_label.setText(result_text)
             self.result_banner.setVisible(True)
+            if self._overlay_shown_game_id != snapshot.game_id:
+                self._overlay_shown_game_id = snapshot.game_id
+                self.game_over_overlay.show_result(
+                    snapshot.result,
+                    human_turn=snapshot.human_turn,
+                    move_count=move_count,
+                )
         elif snapshot.current_participant is Participant.HUMAN:
             self.turn_status_label.setText(f"あなたの手番（{snapshot.position.turn.display_ja}）")
             self.turn_status_label.setProperty("statusRole", "human_turn")
             self.result_banner.setVisible(False)
+            self.game_over_overlay.dismiss()
+            self._overlay_shown_game_id = None
         else:
             self.turn_status_label.setText(
                 f"エージェント応答待ち...（{snapshot.position.turn.display_ja}）"
             )
             self.turn_status_label.setProperty("statusRole", "agent_wait")
             self.result_banner.setVisible(False)
+            self.game_over_overlay.dismiss()
+            self._overlay_shown_game_id = None
 
-        self.turn_status_label.style().unpolish(self.turn_status_label)
-        self.turn_status_label.style().polish(self.turn_status_label)
+        refresh_widget_style(self.turn_status_label)
 
-        move_count = len(snapshot.move_history)
         last_move_str = (
-            f" / 直前手: {snapshot.last_move.to_usi()}" if snapshot.last_move is not None else ""
+            f" · 直前手 {snapshot.last_move.to_usi()}" if snapshot.last_move is not None else ""
         )
         self.move_info_label.setText(
-            f"{move_count}手目 / あなた={snapshot.human_turn.display_ja}{last_move_str}"
+            f"{move_count}手目 · あなた={snapshot.human_turn.display_ja}{last_move_str}"
         )
 
         # 投了ボタンは未終局のみ有効
@@ -422,6 +501,13 @@ class ShogiMainWindow(QMainWindow):
         summary = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
         self.result_banner_label.setText(summary)
         self.result_banner.setVisible(True)
+        if self._overlay_shown_game_id != snapshot.game_id:
+            self._overlay_shown_game_id = snapshot.game_id
+            self.game_over_overlay.show_result(
+                snapshot.result,
+                human_turn=snapshot.human_turn,
+                move_count=len(snapshot.move_history),
+            )
         self.statusBar().showMessage(summary, 10000)
 
     def _on_human_move(self, move: object) -> None:

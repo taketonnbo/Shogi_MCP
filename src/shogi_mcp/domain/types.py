@@ -280,3 +280,4 @@ class ChatMessage:
     sender: Participant
     text: str
     timestamp: datetime
+    move_usi: str | None = None
