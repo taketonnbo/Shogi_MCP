@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from enum import StrEnum
+
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,11 +21,84 @@ from PySide6.QtWidgets import (
 from shogi_mcp.domain import ChatMessage, Participant
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
 
+CHAT_FONT_SIZE_SETTINGS_KEY = "chat/font_size"
+_SETTINGS_ORGANIZATION = "Shogi_MCP"
+_SETTINGS_APPLICATION = "Shogi_MCP"
+
+
+class ChatFontSize(StrEnum):
+    """対話チャットの 4 段階文字サイズプリセット."""
+
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+    XLARGE = "xlarge"
+
+    @property
+    def label(self) -> str:
+        """UI ボタン表示用の短縮日本語ラベルを返す."""
+        return _FONT_SIZE_SPECS[self][0]
+
+    @property
+    def body_px(self) -> int:
+        """吹き出し本文および入力欄のフォントサイズ（px）を返す."""
+        return _FONT_SIZE_SPECS[self][1]
+
+    @property
+    def meta_px(self) -> int:
+        """送信者・時刻・指し手タグのフォントサイズ（px）を返す."""
+        return max(11, round(self.body_px * 0.78))
+
+    @classmethod
+    def from_value(cls, value: object) -> ChatFontSize:
+        """保存値からプリセットを復元し、不正値・未保存時は MEDIUM へフォールバックする."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return cls.MEDIUM
+
+
+_FONT_SIZE_SPECS: dict[ChatFontSize, tuple[str, int]] = {
+    ChatFontSize.SMALL: ("小", 13),
+    ChatFontSize.MEDIUM: ("中", 15),
+    ChatFontSize.LARGE: ("大", 17),
+    ChatFontSize.XLARGE: ("特大", 20),
+}
+
+
+def _apply_pixel_font(widget: QWidget, pixel_size: int, *, bold: bool = False) -> None:
+    """ウィジェットへピクセル指定フォントを適用する."""
+    font = QFont(widget.font())
+    font.setPixelSize(pixel_size)
+    if bold:
+        font.setBold(True)
+    widget.setFont(font)
+
+
+def _repolish(widget: QWidget) -> None:
+    """動的プロパティ変更後に QSS スタイルを再適用する."""
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
+    widget.update()
+
 
 class ChatBubbleCard(QFrame):
     """1 件の対話メッセージを吹き出しカードとして描画するウィジェット."""
 
-    def __init__(self, message: ChatMessage, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        message: ChatMessage,
+        parent: QWidget | None = None,
+        *,
+        body_px: int = ChatFontSize.MEDIUM.body_px,
+        meta_px: int = ChatFontSize.MEDIUM.meta_px,
+    ) -> None:
         super().__init__(parent)
         self._message = message
         self._role = "human" if message.sender is Participant.HUMAN else "agent"
@@ -68,6 +144,17 @@ class ChatBubbleCard(QFrame):
         self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.body_label)
 
+        self.apply_font_size(body_px, meta_px)
+
+    def apply_font_size(self, body_px: int, meta_px: int) -> None:
+        """吹き出し本文およびメタ情報ラベルの文字サイズを更新する."""
+        _apply_pixel_font(self.body_label, body_px)
+        _apply_pixel_font(self.sender_label, meta_px, bold=True)
+        _apply_pixel_font(self.time_label, meta_px)
+        if self.move_tag_label is not None:
+            _apply_pixel_font(self.move_tag_label, meta_px, bold=True)
+        self.updateGeometry()
+
     @property
     def message(self) -> ChatMessage:
         """このバブルが表す対話メッセージを返す."""
@@ -91,12 +178,14 @@ class ChatPanel(QFrame):
 
     message_submitted = Signal(str)
     open_mcp_settings_requested = Signal()
+    font_size_changed = Signal(str)
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
         mcp_info: McpConnectionInfo | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.setProperty("panelRole", "chatPanel")
@@ -106,6 +195,14 @@ class ChatPanel(QFrame):
         self._bubble_rows: list[QWidget] = []
         self._mcp_info: McpConnectionInfo | None = None
         self._pending_scroll_to_bottom = False
+        self._settings = (
+            settings
+            if settings is not None
+            else QSettings(_SETTINGS_ORGANIZATION, _SETTINGS_APPLICATION)
+        )
+        self._font_size = ChatFontSize.from_value(
+            self._settings.value(CHAT_FONT_SIZE_SETTINGS_KEY, ChatFontSize.MEDIUM.value)
+        )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -113,10 +210,31 @@ class ChatPanel(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(2, 0, 2, 0)
+        header_row.setSpacing(8)
         self.title_label = QLabel("対話チャット", self)
         self.title_label.setProperty("labelRole", "sectionTitle")
         header_row.addWidget(self.title_label)
         header_row.addStretch(1)
+
+        # ヘッダー右上の文字サイズ切替セグメント（小・中・大・特大）
+        self.font_size_segment = QFrame(self)
+        self.font_size_segment.setProperty("panelRole", "fontSizeSegment")
+        segment_layout = QHBoxLayout(self.font_size_segment)
+        segment_layout.setContentsMargins(3, 2, 3, 2)
+        segment_layout.setSpacing(2)
+        self.font_size_buttons: dict[ChatFontSize, QPushButton] = {}
+        for size_option in ChatFontSize:
+            btn = QPushButton(size_option.label, self.font_size_segment)
+            btn.setProperty("btnRole", "fontSizeOption")
+            btn.setProperty("selected", "true" if size_option is self._font_size else "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"文字サイズ: {size_option.label} ({size_option.body_px}px)")
+            btn.clicked.connect(
+                lambda _checked=False, target=size_option: self.set_font_size(target)
+            )
+            segment_layout.addWidget(btn)
+            self.font_size_buttons[size_option] = btn
+        header_row.addWidget(self.font_size_segment, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header_row)
 
         # AI エージェント未接続時（running=True, agent_connected=False）のみ表示する案内バー
@@ -189,7 +307,38 @@ class ChatPanel(QFrame):
 
         root.addLayout(input_row)
 
+        self._apply_font_size_to_widgets()
         self.update_mcp_connection_info(mcp_info)
+
+    @property
+    def font_size(self) -> ChatFontSize:
+        """現在選択中の文字サイズプリセットを返す."""
+        return self._font_size
+
+    def set_font_size(self, size: ChatFontSize) -> None:
+        """文字サイズを切り替え、全吹き出し・入力欄へ即時反映し設定を永続化する."""
+        changed = size is not self._font_size
+        self._font_size = size
+        self._settings.setValue(CHAT_FONT_SIZE_SETTINGS_KEY, size.value)
+        self._settings.sync()
+        for option, btn in self.font_size_buttons.items():
+            btn.setProperty("selected", "true" if option is size else "false")
+            _repolish(btn)
+        self._apply_font_size_to_widgets()
+        if changed:
+            self.font_size_changed.emit(size.value)
+
+    def _apply_font_size_to_widgets(self) -> None:
+        """現在の文字サイズを既存吹き出し・入力欄へ適用しレイアウトを再計算する."""
+        body_px = self._font_size.body_px
+        meta_px = self._font_size.meta_px
+        for bubble in self._bubbles:
+            bubble.apply_font_size(body_px, meta_px)
+        _apply_pixel_font(self.input_edit, body_px)
+        self.input_edit.updateGeometry()
+        self._list_layout.activate()
+        self._list_container.adjustSize()
+        self.updateGeometry()
 
     @property
     def messages(self) -> tuple[ChatMessage, ...]:
@@ -236,7 +385,12 @@ class ChatPanel(QFrame):
         row_layout = QHBoxLayout(row_widget)
         row_layout.setSpacing(0)
 
-        bubble = ChatBubbleCard(message, row_widget)
+        bubble = ChatBubbleCard(
+            message,
+            row_widget,
+            body_px=self._font_size.body_px,
+            meta_px=self._font_size.meta_px,
+        )
         bubble.setMaximumWidth(self._max_bubble_width())
 
         if message.sender is Participant.HUMAN:
