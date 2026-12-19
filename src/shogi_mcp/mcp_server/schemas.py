@@ -6,7 +6,10 @@ from typing import Any
 
 from shogi_mcp.application import (
     AgentPersona,
+    CandidateMove,
+    EngineAnalysisResult,
     GameSnapshot,
+    StrengthLevel,
     TurnWaitOutcome,
     TurnWaitStatus,
 )
@@ -36,8 +39,10 @@ def build_game_state_next_action(snapshot: GameSnapshot) -> str:
         )
     elif snapshot.current_participant is Participant.AGENT:
         base = (
-            "現在エージェントの手番です。合法手から選んで `make_move`（または `resign`）を"
-            "実行し、未終局であれば直後に `wait_for_turn` を呼び出して待機を継続してください。"
+            "現在エージェントの手番です。必要に応じて `analyze_position` で現在設定の強さ"
+            f"（{snapshot.strength_level.label_ja}）の候補手・評価値・読み筋を参考にしつつ、"
+            "合法手から選んで `make_move`（または `resign`）を実行し、未終局であれば直後に "
+            "`wait_for_turn` を呼び出して待機を継続してください。"
         )
     else:
         base = (
@@ -54,7 +59,9 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
     if status is TurnWaitStatus.TURN_ARRIVED:
         return _with_persona_directive(
             outcome.snapshot,
-            "合法手から選択して `make_move`（または `resign`）を実行し、未終局であれば"
+            f"必要に応じて `analyze_position`（現在の強さ: "
+            f"{outcome.snapshot.strength_level.label_ja}）で候補手・評価値・読み筋を参考に"
+            "しつつ、合法手から選択して `make_move`（または `resign`）を実行し、未終局であれば"
             "ユーザーへ応答終了せず直後に `wait_for_turn` を再呼び出ししてください。",
         )
     if status is TurnWaitStatus.CHAT_RECEIVED:
@@ -107,6 +114,73 @@ def serialize_chat_message(message: ChatMessage) -> dict[str, str]:
         "sender_ja": message.sender.display_ja,
         "text": message.text,
         "timestamp": message.timestamp.isoformat(),
+    }
+
+
+def serialize_strength_level(level: StrengthLevel) -> dict[str, str]:
+    """現在選択中の AI 強さレベル（梅・竹・松）を MCP ツール応答向け辞書へ変換する."""
+    return {
+        "level": level.value,
+        "label_ja": level.label_ja,
+        "short_ja": level.short_ja,
+        "description_ja": level.description_ja,
+    }
+
+
+def serialize_candidate_move(candidate: CandidateMove) -> dict[str, Any]:
+    """内蔵将棋エンジン MultiPV の 1 候補手を構造化辞書へ変換する."""
+    return {
+        "rank": candidate.rank,
+        "move_usi": candidate.move_usi,
+        "move_ja": candidate.move_ja,
+        "score_cp": candidate.score_cp,
+        "mate_plies": candidate.mate_plies,
+        "pv": list(candidate.pv),
+        "depth": candidate.depth,
+    }
+
+
+def serialize_analysis_result(
+    snapshot: GameSnapshot,
+    result: EngineAnalysisResult,
+) -> dict[str, Any]:
+    """内蔵将棋エンジンによる読み取り専用局面解析結果を構造化辞書へ変換する (CN-MCP-009)."""
+    if result.available:
+        guidance = (
+            f"現在の強さ設定「{result.strength_level.label_ja}」で解析した参考候補手です。"
+            "評価値・読み筋および対話の流れ・キャラクターの棋風を踏まえて最終的な一手を自ら選び、"
+            "`make_move` で着手してください（`analyze_position` 自体は盤面・手番を変更しません）。"
+        )
+        fallback_legal: list[str] = []
+    else:
+        guidance = (
+            "内蔵将棋エンジンによる解析を利用できませんでした。"
+            "`fallback_legal_moves`（または `get_legal_moves`）の合法手一覧から自ら一手を選んで"
+            "通常対局を継続してください。"
+        )
+        fallback_legal = [m.to_usi() for m in snapshot.legal_moves]
+
+    return {
+        "available": result.available,
+        "game_id": snapshot.game_id,
+        "revision": snapshot.revision,
+        "turn": snapshot.position.turn.value,
+        "turn_ja": snapshot.position.turn.display_ja,
+        "move_number": snapshot.position.move_number,
+        "sfen": snapshot.sfen,
+        "strength_level": result.strength_level.value,
+        "strength_level_ja": result.strength_level.label_ja,
+        "strength_level_info": serialize_strength_level(result.strength_level),
+        "best_move": result.best_move,
+        "depth": result.depth,
+        "nodes": result.nodes,
+        "elapsed_ms": result.elapsed_ms,
+        "candidates": [serialize_candidate_move(c) for c in result.candidates],
+        "candidates_count": len(result.candidates),
+        "error_code": result.error_code,
+        "error_message": result.error_message,
+        "fallback_legal_moves": fallback_legal,
+        "guidance": guidance,
     }
 
 
@@ -186,6 +260,9 @@ def serialize_game_state(
         "result": result_payload,
         "recent_chat": recent_chat,
         "agent_persona": serialize_agent_persona(snapshot.agent_persona),
+        "strength_level": snapshot.strength_level.value,
+        "strength_level_ja": snapshot.strength_level.label_ja,
+        "strength_level_info": serialize_strength_level(snapshot.strength_level),
         "next_action": build_game_state_next_action(snapshot),
     }
 
@@ -233,6 +310,8 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
         "status": outcome.status.value,
         "reason": outcome.reason,
         "agent_persona": serialize_agent_persona(outcome.snapshot.agent_persona),
+        "strength_level": outcome.snapshot.strength_level.value,
+        "strength_level_ja": outcome.snapshot.strength_level.label_ja,
         "next_action": _build_wait_outcome_next_action(outcome),
         "game_state": serialize_game_state(outcome.snapshot),
         "legal_moves": legal,

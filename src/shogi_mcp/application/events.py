@@ -14,6 +14,7 @@ from shogi_mcp.domain import (
     Position,
     Turn,
 )
+from shogi_mcp.engine import DEFAULT_STRENGTH_LEVEL, StrengthLevel
 
 
 class GameEventKind(StrEnum):
@@ -24,6 +25,7 @@ class GameEventKind(StrEnum):
     GAME_FINISHED = "game_finished"
     CHAT_ADDED = "chat_added"
     PERSONA_CHANGED = "persona_changed"
+    STRENGTH_LEVEL_CHANGED = "strength_level_changed"
     SHUTDOWN = "shutdown"
 
 
@@ -57,6 +59,7 @@ class GameSnapshot:
     result: GameResult | None
     chat_messages: tuple[ChatMessage, ...]
     agent_persona: AgentPersona = field(default_factory=get_default_persona)
+    strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL
 
     @property
     def is_finished(self) -> bool:

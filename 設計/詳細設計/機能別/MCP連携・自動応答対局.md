@@ -17,10 +17,11 @@ GUI メインスレッドを一切ブロックしない専用バックグラウ�
 flowchart LR
     Bridge["stdio_bridge (CLI 透過プロキシ)"] --> HttpRunner["EmbeddedMcpServer (uvicorn スレッド)"]
     HttpRunner --> Tracker["activity_tracker (ASGI 接続追跡 / _McpSessionTracker)"]
-    Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 7ツール)"]
+    Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 8ツール)"]
     McpSrv --> Schemas["schemas (JSON シリアライザ)"]
     McpSrv --> AppSvc["GameApplicationService (Application)"]
     AppSvc --> Domain["domain (将棋ルールエンジン)"]
+    AppSvc --> Engine["engine (UsiEngineClient / shogi-mcp-engine)"]
 ```
 
 ### 2.2 主要コンポーネント・インターフェースの責務
@@ -29,8 +30,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働・安全な終了回収に加え、`get_connection_state()` / `subscribe_connection_state()` で接続状態スナップショット取得・購読を提供する |
 | `activity_tracker`（`McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware`） | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
-| `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 7 公開ツールを登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
-| `schemas` | MCP Server | 対局スナップショット（設定中キャラクター `agent_persona` を含む）・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
+| `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 8 公開ツール（読み取り専用 `analyze_position` 含む）を登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
+| `schemas` | MCP Server | 対局スナップショット（設定中キャラクター `agent_persona`・AI 強さレベル `strength_level` を含む）・合法手一覧・局面解析結果（`serialize_analysis_result`）・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
 | `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
 
 ---
@@ -73,6 +74,10 @@ sequenceDiagram
   - `GameApplicationService.send_chat` が `Participant.HUMAN` のメッセージを追加した際は `Condition.notify_all()` で待機スレッドを即座に起床させ、`SERVER_SHUTDOWN` / `CANCELLED` / `GAME_RESTARTED` / `GAME_FINISHED` / `TURN_ARRIVED` より低い優先度で `TurnWaitStatus.CHAT_RECEIVED` と未読人間メッセージ一覧を返却する（エージェント既読インデックス `_agent_seen_chat_index` により既読メッセージの再通知・エージェント自身の発言による誤起床・再待機間の連続送信取りこぼしを防止する）。
   - `_SERVER_INSTRUCTIONS`・各公開ツール（`get_game_state` / `make_move` / `resign` / `send_chat_message` / `wait_for_turn`）の `description`・`GameApplicationService.wait_for_agent_turn` の `reason` および `schemas.py` の `next_action` 案内フィールドに、初回接続時の人間手番待ち・着手／チャット送信後・`turn_arrived`・`chat_received`・`game_restarted`（人間先手／エージェント先手）・`timeout` 各ケースで MCP クライアント側へ応答終了せず `wait_for_turn` 待機ループを維持する行動指針を明記する（`game_finished` / `server_shutdown` / `cancelled` 到達時のみ待機ループを終了する）。あわせて、`agent_persona` が有効な場合は `_SERVER_INSTRUCTIONS`・全対話関連ツール `description`・`wait_for_turn`／`send_chat_message` 応答トップレベルの `agent_persona`・および `next_action` 先頭のロールプレイ厳守指示（`_with_persona_directive()`）により、通常の AI 口調へ戻らず指定キャラクターになりきって対話する指針（将棋ルール厳守・合法手選択・待機継続プロトコルを最優先）を毎応答へ明示する。
   - クライアント切断やタスクキャンセル時は `except BaseException` で `cancel_event.set()` を発火し、待機スレッドを最大 0.1 秒以内に終了させる。
+- **読み取り専用局面解析（`analyze_position`）の非ブロッキング実行とキャンセル安全**:
+  - `analyze_position` は入力パラメータ検証（`multi_pv`: `1..5`, `movetime_ms`: `50..30000`）と終局／合法手有無チェックののち、`asyncio.to_thread(service.analyze_current_position, ...)` でロック外読み取り専用解析を実行し、イベントループ・GUI・手番制御をブロックしない（`CN-MCP-009`, `CN-MCP-INV-005`, `CN-ENG-INV-002`）。
+  - キャンセル・クライアント切断時は `except BaseException` で `service.cancel_engine_analysis()` を呼び出してエンジン思考へ `stop` を送出する。
+  - `_SERVER_INSTRUCTIONS` および `get_game_state` / `wait_for_turn` / `analyze_position` の説明・`next_action` に、強さ設定に応じた候補手活用指針と `available == false` 時の `fallback_legal_moves` 継続指針を明記する（`CN-MCP-INV-004`, `CN-ENG-006`）。
 - **ネットワーク閉域と Windows 排他ポート**:
   - `validate_bind_host` および `validate_bridge_url` はホスト名を小文字正規化したうえで、明示許可なしではループバック（`127.0.0.1`, `localhost`, `::1`）以外を拒否する（小文字正規化により MCP SDK の DNS Rebinding 保護を有効維持する）。
   - Windows 環境では `SO_EXCLUSIVEADDRUSE` を設定して同一ポートへの重複バインドを確実に拒否する。
@@ -92,8 +97,9 @@ sequenceDiagram
 
 | ツール名 | 主な入力 | 返却概要 |
 | :--- | :--- | :--- |
-| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話・設定中キャラクター（`agent_persona`: 標準時 `null`、設定時 `{id, name, roleplay_instruction}`）・次アクション案内（`next_action`） |
+| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話・設定中キャラクター（`agent_persona`: 標準時 `null`、設定時 `{id, name, roleplay_instruction}`）・AI 強さレベル（`strength_level` / `strength_level_ja` / `strength_level_info`）・次アクション案内（`next_action`） |
 | `get_legal_moves` | なし | 現在局面の全合法手 USI 配列と件数 |
+| `analyze_position` | `multi_pv: int = 3`, `movetime_ms: int \| None = None` | 読み取り専用で内蔵将棋エンジン解析を実行し、`available`・`strength_level`・上位合法候補手配列（`rank`, `move_usi`, `move_ja`, `score_cp`, `mate_plies`, `pv`, `depth`）・`best_move`・`depth`・`nodes`・`elapsed_ms`・`guidance` を返却。利用不可／異常時は `available=false`＋`error_code`＋`error_message`＋`fallback_legal_moves`（盤面非変更） |
 | `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋`next_action`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
 | `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態。終局済み時は `accepted=false`＋`error_code: "game_already_finished"` |
 | `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `chat_received` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout` / `invalid_parameter`）・`reason`・`agent_persona`（トップレベル露出）・`next_action`（キャラ設定時はロールプレイ厳守指示付き）・最新状態・`legal_moves`・`recent_human_messages` |

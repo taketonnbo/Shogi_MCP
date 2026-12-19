@@ -83,6 +83,7 @@ async def test_mcp_http_tools_state_legal_moves_and_auto_turn_handoff() -> None:
             assert tool_names == {
                 "get_game_state",
                 "get_legal_moves",
+                "analyze_position",
                 "make_move",
                 "resign",
                 "wait_for_turn",

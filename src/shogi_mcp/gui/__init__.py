@@ -40,6 +40,7 @@ from shogi_mcp.gui.persona_selector_widget import (
 )
 from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
+from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
 
 __all__ = [
@@ -74,6 +75,7 @@ __all__ = [
     "PromotionDialog",
     "ShogiBoardWidget",
     "ShogiMainWindow",
+    "StrengthSelectorWidget",
     "THEME_TOKENS",
     "build_app_stylesheet",
     "build_piece_polygon",

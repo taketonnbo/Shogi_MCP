@@ -8,7 +8,11 @@ import sys
 from collections.abc import Callable, Sequence
 
 from shogi_mcp import __version__
-from shogi_mcp.application import GameApplicationService, PersonaSettingsStore
+from shogi_mcp.application import (
+    EngineSettingsStore,
+    GameApplicationService,
+    PersonaSettingsStore,
+)
 from shogi_mcp.gui import (
     McpConnectionInfo,
     McpConnectionSignalBridge,
@@ -119,7 +123,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     persona_store = PersonaSettingsStore()
     initial_persona = persona_store.resolve_active_persona()
-    service = GameApplicationService(initial_persona=initial_persona)
+    engine_store = EngineSettingsStore()
+    initial_strength_level = engine_store.resolve_strength_level()
+    service = GameApplicationService(
+        initial_persona=initial_persona,
+        initial_strength_level=initial_strength_level,
+    )
     try:
         mcp_server = EmbeddedMcpServer(
             service,
@@ -170,6 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             service,
             mcp_info=mcp_info,
             persona_store=persona_store,
+            engine_store=engine_store,
             on_close=shutdown_once,
         )
         if mcp_info.running:
