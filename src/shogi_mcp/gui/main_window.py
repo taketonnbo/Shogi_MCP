@@ -70,10 +70,6 @@ def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
     return reply == QMessageBox.StandardButton.Yes
 
 
-def _default_new_game_chooser(parent: QWidget | None, default_turn: Turn) -> Turn | None:
-    return NewGameDialog.ask(parent, default_turn=default_turn)
-
-
 def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
     """終局結果を人間向けの日本語メッセージへ整形する (CN-PLAY-006)."""
     reason_ja = result.reason.display_ja
@@ -108,7 +104,6 @@ class ShogiMainWindow(QMainWindow):
         self._persona_asset_loader = PersonaAssetLoader()
         self._persona_settings = self._build_initial_persona_settings(service, persona_store)
         self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
-        self._new_game_chooser: NewGameChooser = new_game_chooser or _default_new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
         self._on_close = on_close
         self._closed_once = False
@@ -292,6 +287,8 @@ class ShogiMainWindow(QMainWindow):
         """永続化ストアと `GameApplicationService` の初期キャラクターを整合して読み込む."""
         stored = persona_store.load() if persona_store is not None else PersonaSettings()
         active = service.get_persona()
+        if persona_store is not None and stored.resolve_active_persona() == active:
+            return stored
         if active.persona_id == PERSONA_ID_CUSTOM:
             custom = CustomPersonaConfig(
                 display_name=active.display_name,
@@ -329,6 +326,11 @@ class ShogiMainWindow(QMainWindow):
     def _on_persona_changed(self, persona: object) -> None:
         """`GameSignalBridge.persona_changed` 受信時にホーム画面のキャラクター表示を同期する."""
         if not isinstance(persona, AgentPersona):
+            return
+        # 古い遅延イベントや、ローカル編集中テキストの自己エコーバックによる上書きを防止する
+        if persona != self._service.get_persona():
+            return
+        if self._persona_settings.resolve_active_persona() == persona:
             return
         updated_custom = self._persona_settings.custom
         if persona.persona_id == PERSONA_ID_CUSTOM:
@@ -627,20 +629,20 @@ class ShogiMainWindow(QMainWindow):
             self._current_snapshot.human_turn if self._current_snapshot is not None else Turn.SENTE
         )
         chosen_turn: Turn | None
-        chosen_persona: PersonaSettings | None = None
+        pending_dialog: NewGameDialog | None = None
         if self._custom_new_game_chooser is not None:
             chosen_turn = self._custom_new_game_chooser(self, default_turn)
         else:
-            dialog_res = NewGameDialog.ask_with_persona(
-                self,
+            pending_dialog = NewGameDialog(
                 default_turn=default_turn,
                 initial_persona_settings=self._persona_settings,
                 persona_store=self._persona_store,
                 asset_loader=self._persona_asset_loader,
+                parent=self,
             )
-            if dialog_res is None:
+            if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
                 return
-            chosen_turn, chosen_persona = dialog_res
+            chosen_turn = pending_dialog.selected_human_turn
         if chosen_turn is None:
             return
 
@@ -653,8 +655,14 @@ class ShogiMainWindow(QMainWindow):
             if not confirmed_reset:
                 return
 
-        if chosen_persona is not None and chosen_persona != self._persona_settings:
-            self._on_persona_settings_changed(chosen_persona)
+        if pending_dialog is not None:
+            try:
+                chosen_persona = pending_dialog.commit_staged_persona_images(self._persona_store)
+            except (OSError, ValueError) as exc:
+                self.statusBar().showMessage(f"キャラクター画像の保存に失敗しました: {exc}", 5000)
+                return
+            if chosen_persona != self._persona_settings:
+                self._on_persona_settings_changed(chosen_persona)
 
         try:
             snapshot = self._service.start_new_game(

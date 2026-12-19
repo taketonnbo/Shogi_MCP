@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QImage
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -61,6 +61,7 @@ CropDialogRunner = Callable[
 ]
 
 _IMAGE_FILE_FILTER = "画像ファイル (*.png *.jpg *.jpeg *.webp *.bmp)"
+_SUPPORTED_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 
 _CARD_SHORT_LABELS: dict[str, str] = {
     PERSONA_ID_ALICE: "アリス",
@@ -106,10 +107,14 @@ class PersonaSelectorWidget(QWidget):
         image_file_picker: ImageFilePicker | None = None,
         crop_dialog_runner: CropDialogRunner | None = None,
         compact: bool = False,
+        defer_store_writes: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._store = persona_store
+        self._defer_store_writes = defer_store_writes
+        self._staged_standing_source: Path | None = None
+        self._staged_avatar_image: QImage | None = None
         self._asset_loader = asset_loader if asset_loader is not None else PersonaAssetLoader()
         self._image_file_picker: ImageFilePicker = image_file_picker or _default_image_file_picker
         self._crop_dialog_runner: CropDialogRunner = (
@@ -308,13 +313,30 @@ class PersonaSelectorWidget(QWidget):
             return get_default_persona()
         return get_preset_persona(pid)
 
+    def _load_custom_avatar_pixmap(self, custom_persona: AgentPersona, diameter: int) -> QPixmap:
+        """ステージング中の切り抜き画像があれば優先し、なければローダーから取得する."""
+        if self._staged_avatar_image is not None and not self._staged_avatar_image.isNull():
+            scaled = self._staged_avatar_image.scaled(
+                diameter * 2,
+                diameter * 2,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            pix = QPixmap.fromImage(scaled)
+            pix.setDevicePixelRatio(2.0)
+            return pix
+        return self._asset_loader.load_avatar_pixmap(custom_persona, diameter=diameter)
+
     def _refresh_ui(self) -> None:
         selected_id = self._settings.selected_persona_id
         icon_px = 36 if self._compact else 42
 
         for pid, btn in self.persona_buttons.items():
             persona = self._persona_for_card(pid)
-            pix = self._asset_loader.load_avatar_pixmap(persona, diameter=icon_px)
+            if pid == PERSONA_ID_CUSTOM:
+                pix = self._load_custom_avatar_pixmap(persona, icon_px)
+            else:
+                pix = self._asset_loader.load_avatar_pixmap(persona, diameter=icon_px)
             btn.setIcon(QIcon(pix))
             btn.setProperty("selected", "true" if pid == selected_id else "false")
             refresh_widget_style(btn)
@@ -326,7 +348,7 @@ class PersonaSelectorWidget(QWidget):
                 custom_persona,
                 self._custom_thumb_size,
             )
-            avatar_pix = self._asset_loader.load_avatar_pixmap(custom_persona, diameter=48)
+            avatar_pix = self._load_custom_avatar_pixmap(custom_persona, 48)
             self.custom_standing_label.setPixmap(standing_pix)
             self.custom_avatar_label.setPixmap(avatar_pix)
             has_standing = bool(
@@ -361,15 +383,13 @@ class PersonaSelectorWidget(QWidget):
             selected_persona_id=self._settings.selected_persona_id,
             custom=updated_custom,
         )
-        # カスタムカードアイコン（文字フォールバック等）を同期
+        # カスタムカードアイコン（ステージング画像または文字フォールバック）を同期
         custom_persona = build_custom_persona(updated_custom)
         icon_px = 36 if self._compact else 42
         self.persona_buttons[PERSONA_ID_CUSTOM].setIcon(
-            QIcon(self._asset_loader.load_avatar_pixmap(custom_persona, diameter=icon_px))
+            QIcon(self._load_custom_avatar_pixmap(custom_persona, icon_px))
         )
-        self.custom_avatar_label.setPixmap(
-            self._asset_loader.load_avatar_pixmap(custom_persona, diameter=48)
-        )
+        self.custom_avatar_label.setPixmap(self._load_custom_avatar_pixmap(custom_persona, 48))
         self.settings_changed.emit(self._settings)
 
     def _show_custom_error(self, message: str) -> None:
@@ -382,6 +402,12 @@ class PersonaSelectorWidget(QWidget):
         if not picked:
             return
         src_path = Path(picked)
+        if src_path.suffix.lower() not in _SUPPORTED_IMAGE_SUFFIXES:
+            allowed = ", ".join(sorted(_SUPPORTED_IMAGE_SUFFIXES))
+            self._show_custom_error(
+                f"未対応の画像形式です（{src_path.suffix or '拡張子なし'}）。対応形式: {allowed}"
+            )
+            return
         source_image = QImage(str(src_path))
         if source_image.isNull():
             self._show_custom_error("選択した画像ファイルを読み込めませんでした。")
@@ -411,30 +437,77 @@ class PersonaSelectorWidget(QWidget):
         new_crop, cropped_avatar = crop_result
         self._apply_custom_images(Path(standing_path_str), new_crop, cropped_avatar)
 
+    def commit_staged_images(
+        self,
+        store: PersonaSettingsStore | None = None,
+    ) -> PersonaSettings:
+        """遅延書き込みモードでステージングされた立ち絵・丸形アイコンをストアへ確定保存する."""
+        target_store = store if store is not None else self._store
+        if target_store is None or (
+            self._staged_standing_source is None and self._staged_avatar_image is None
+        ):
+            return self._settings
+
+        standing_src = self._staged_standing_source
+        avatar_img = self._staged_avatar_image
+        standing_saved_path = self._settings.custom.standing_image_path
+        avatar_saved_path = self._settings.custom.avatar_image_path
+
+        if standing_src is not None:
+            copied = target_store.import_custom_standing_image(standing_src)
+            standing_saved_path = str(copied)
+        if avatar_img is not None and not avatar_img.isNull():
+            png_bytes = qimage_to_png_bytes(avatar_img)
+            avatar_saved_path = str(target_store.save_custom_avatar_bytes(png_bytes))
+
+        self._staged_standing_source = None
+        self._staged_avatar_image = None
+        self._asset_loader.clear_cache()
+
+        updated_custom = CustomPersonaConfig(
+            display_name=self.custom_name_edit.text(),
+            profile_text=self.custom_profile_edit.toPlainText(),
+            standing_image_path=standing_saved_path,
+            avatar_image_path=avatar_saved_path,
+            crop=self._settings.custom.crop.clamped(),
+        )
+        self._settings = PersonaSettings(
+            selected_persona_id=self._settings.selected_persona_id,
+            custom=updated_custom,
+        )
+        self._refresh_ui()
+        return self._settings
+
     def _apply_custom_images(
         self,
         standing_source: Path,
         crop: AvatarCropRect,
         cropped_avatar: QImage,
     ) -> None:
+        resolved_avatar = (
+            cropped_avatar
+            if not cropped_avatar.isNull()
+            else render_circular_avatar_image(QImage(str(standing_source)), crop)
+        )
         standing_saved_path: str
         avatar_saved_path: str | None
-        try:
-            if self._store is not None:
+        if self._defer_store_writes or self._store is None:
+            # ダイアログキャンセル時のディスク副作用を防ぐためメモリ上へステージングする
+            self._staged_standing_source = standing_source
+            self._staged_avatar_image = resolved_avatar
+            standing_saved_path = str(standing_source)
+            avatar_saved_path = self._settings.custom.avatar_image_path
+        else:
+            try:
                 copied = self._store.import_custom_standing_image(standing_source)
                 standing_saved_path = str(copied)
-                png_bytes = qimage_to_png_bytes(
-                    cropped_avatar
-                    if not cropped_avatar.isNull()
-                    else render_circular_avatar_image(QImage(str(copied)), crop)
-                )
+                png_bytes = qimage_to_png_bytes(resolved_avatar)
                 avatar_saved_path = str(self._store.save_custom_avatar_bytes(png_bytes))
-            else:
-                standing_saved_path = str(standing_source)
-                avatar_saved_path = None
-        except (OSError, ValueError) as exc:
-            self._show_custom_error(f"画像の保存に失敗しました: {exc}")
-            return
+            except (OSError, ValueError) as exc:
+                self._show_custom_error(f"画像の保存に失敗しました: {exc}")
+                return
+            self._staged_standing_source = None
+            self._staged_avatar_image = None
 
         self._asset_loader.clear_cache()
         updated_custom = CustomPersonaConfig(

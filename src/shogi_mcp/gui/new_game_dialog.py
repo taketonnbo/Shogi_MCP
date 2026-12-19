@@ -58,11 +58,13 @@ class NewGameDialog(QDialog):
         persona_heading.setProperty("labelRole", "sectionTitle")
         layout.addWidget(persona_heading)
 
+        self._persona_store = persona_store
         self.persona_selector = PersonaSelectorWidget(
             initial_settings=initial_persona_settings,
             persona_store=persona_store,
             asset_loader=asset_loader,
             compact=True,
+            defer_store_writes=True,
             parent=self,
         )
         layout.addWidget(self.persona_selector)
@@ -91,6 +93,15 @@ class NewGameDialog(QDialog):
         """選択・編集されているキャラクター設定を返す."""
         return self.persona_selector.settings
 
+    def commit_staged_persona_images(
+        self,
+        store: PersonaSettingsStore | None = None,
+    ) -> PersonaSettings:
+        """ダイアログ確定後にステージング済みカスタム画像を永続化ストアへ反映する."""
+        return self.persona_selector.commit_staged_images(
+            store if store is not None else self._persona_store
+        )
+
     @classmethod
     def ask(cls, parent: QWidget | None, *, default_turn: Turn = Turn.SENTE) -> Turn | None:
         """ダイアログを表示し、開始確定時は選択手番・キャンセル時は None を返す."""
@@ -118,5 +129,6 @@ class NewGameDialog(QDialog):
             parent=parent,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            return (dialog.selected_human_turn, dialog.selected_persona_settings)
+            committed = dialog.commit_staged_persona_images(persona_store)
+            return (dialog.selected_human_turn, committed)
         return None
