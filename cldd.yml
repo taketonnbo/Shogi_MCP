@@ -93,6 +93,30 @@ gates:
       when_changed: ["pyproject.toml", "uv.lock", "scripts/check_licenses.py"]
       skip_in_fast: true
       required: true
+    - id: "rust-fmt"
+      name: "Rust Format Check (engine)"
+      command: "cargo fmt --check"
+      working_dir: "engine"
+      timeout_sec: 120
+      when_changed: ["engine/**"]
+      skip_in_fast: false
+      required: true
+    - id: "rust-clippy"
+      name: "Rust Clippy Lint (engine)"
+      command: "cargo clippy --all-targets -- -D warnings"
+      working_dir: "engine"
+      timeout_sec: 240
+      when_changed: ["engine/**"]
+      skip_in_fast: false
+      required: true
+    - id: "rust-test"
+      name: "Rust Test Suite (engine)"
+      command: "cargo test"
+      working_dir: "engine"
+      timeout_sec: 240
+      when_changed: ["engine/**"]
+      skip_in_fast: false
+      required: true
 
 github:
   merge_strategy: "merge"
