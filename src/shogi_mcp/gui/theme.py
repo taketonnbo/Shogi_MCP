@@ -185,6 +185,12 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
     }}
 
+    QFrame[panelRole="fontSizeSegment"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+    }}
+
     QScrollArea[scrollRole="chatList"], QScrollArea[scrollRole="chatList"] > QWidget > QWidget {{
         background-color: transparent;
         border: none;
@@ -229,26 +235,22 @@ def build_app_stylesheet() -> str:
     QLabel[labelRole="bubbleSenderHuman"] {{
         color: {t["status-connected-text"]};
         font-weight: bold;
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleSenderAgent"] {{
         color: {t["text-secondary"]};
         font-weight: bold;
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleTime"] {{
         color: {t["text-secondary"]};
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleBody"] {{
         color: {t["text-primary"]};
-        font-size: 13px;
         background-color: transparent;
     }}
 
@@ -259,7 +261,6 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
         padding: 1px 7px;
         font-weight: bold;
-        font-size: 11px;
     }}
 
     QLabel[badgeRole="gameOver"] {{
@@ -621,6 +622,40 @@ def build_app_stylesheet() -> str:
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
         border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="fontSizeOption"] {{
+        background-color: transparent;
+        color: {t["text-secondary"]};
+        border: none;
+        border-radius: 6px;
+        padding: 2px 7px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="fontSizeOption"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
     }}
 
     QPushButton[btnRole="chatSend"] {{
