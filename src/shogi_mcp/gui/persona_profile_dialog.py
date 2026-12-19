@@ -71,11 +71,13 @@ class PersonaProfileDialog(QDialog):
 
         self.name_label = QLabel("", self)
         self.name_label.setProperty("labelRole", "personaProfileTitle")
+        self.name_label.setTextFormat(Qt.TextFormat.PlainText)
         self.name_label.setWordWrap(True)
         right_col.addWidget(self.name_label)
 
         self.subtitle_label = QLabel("", self)
         self.subtitle_label.setProperty("labelRole", "personaSubtitle")
+        self.subtitle_label.setTextFormat(Qt.TextFormat.PlainText)
         self.subtitle_label.setWordWrap(True)
         right_col.addWidget(self.subtitle_label)
 
@@ -144,3 +146,4 @@ class PersonaProfileDialog(QDialog):
             _STANDING_DISPLAY_SIZE,
         )
         self.standing_label.setPixmap(standing_pixmap)
+        self.profile_scroll.verticalScrollBar().setValue(0)

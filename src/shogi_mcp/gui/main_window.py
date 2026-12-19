@@ -115,6 +115,8 @@ class ShogiMainWindow(QMainWindow):
         self._mcp_info: McpConnectionInfo | None = mcp_info
         self._mcp_dialog: McpConnectionDialog | None = None
         self._persona_profile_dialog: PersonaProfileDialog | None = None
+        self._last_synced_persona: AgentPersona | None = None
+        self._last_synced_agent_turn: Turn | None = None
         self._game_session_started = False
 
         # 中央ウィジェット: QStackedWidget（ホーム画面 ⇄ 対局画面）
@@ -340,21 +342,55 @@ class ShogiMainWindow(QMainWindow):
         dialog.activateWindow()
         return dialog
 
-    def _sync_persona_widgets(self, persona: AgentPersona) -> None:
-        """チャットパネル・相手駒台・表示中プロフィールモーダルのキャラクター表示を同期する."""
-        self.chat_panel.set_persona(persona)
-        agent_turn = (
-            self._current_snapshot.agent_turn if self._current_snapshot is not None else Turn.GOTE
+    def _sync_persona_widgets(
+        self,
+        persona: AgentPersona,
+        *,
+        agent_turn: Turn | None = None,
+        force: bool = False,
+    ) -> None:
+        """キャラクターまたは相手手番に変化があるときのみ対局画面ウィジェットを同期する."""
+        resolved_turn = (
+            agent_turn
+            if agent_turn is not None
+            else (
+                self._current_snapshot.agent_turn
+                if self._current_snapshot is not None
+                else Turn.GOTE
+            )
         )
-        self.agent_captured_widget.set_title(
-            f"{persona.display_name}（{agent_turn.display_ja}）の持ち駒"
-        )
-        self.agent_captured_widget.set_persona_avatar(
-            self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
-            tooltip=f"{persona.display_name} のプロフィールを表示",
-        )
-        if self._persona_profile_dialog is not None:
-            self._persona_profile_dialog.update_persona(persona)
+        persona_changed = force or (persona != self._last_synced_persona)
+        turn_changed = force or (resolved_turn != self._last_synced_agent_turn)
+        if not persona_changed and not turn_changed:
+            return
+
+        if persona_changed:
+            self.chat_panel.set_persona(persona)
+            self.agent_captured_widget.set_persona_avatar(
+                self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
+                tooltip=f"{persona.display_name} のプロフィールを表示",
+            )
+            if (
+                self._persona_profile_dialog is not None
+                and self._persona_profile_dialog.isVisible()
+            ):
+                self._persona_profile_dialog.update_persona(persona)
+
+        if persona_changed or turn_changed:
+            short_name = (
+                persona.display_name
+                if len(persona.display_name) <= 12
+                else f"{persona.display_name[:11]}…"
+            )
+            self.agent_captured_widget.set_title(
+                f"{short_name}（{resolved_turn.display_ja}）の持ち駒"
+            )
+            self.agent_captured_widget.setToolTip(
+                f"{persona.display_name}（{resolved_turn.display_ja}）の持ち駒"
+            )
+
+        self._last_synced_persona = persona
+        self._last_synced_agent_turn = resolved_turn
 
     def _on_persona_settings_changed(
         self,
@@ -378,7 +414,7 @@ class ShogiMainWindow(QMainWindow):
             self._service.set_persona(persona)
         if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
-        self._sync_persona_widgets(persona)
+        self._sync_persona_widgets(persona, force=force_refresh)
 
     def _on_persona_changed(self, persona: object) -> None:
         """`GameSignalBridge.persona_changed` 受信時にホーム画面・対局画面の表示を同期する."""
@@ -560,7 +596,7 @@ class ShogiMainWindow(QMainWindow):
 
         # 盤面および双方持ち駒の更新
         self.board_widget.update_snapshot(snapshot)
-        self._sync_persona_widgets(snapshot.agent_persona)
+        self._sync_persona_widgets(snapshot.agent_persona, agent_turn=snapshot.agent_turn)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
 
         self.agent_captured_widget.update_captured(

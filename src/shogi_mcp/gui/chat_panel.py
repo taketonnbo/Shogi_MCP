@@ -9,12 +9,14 @@ from PySide6.QtGui import (
     QColor,
     QFocusEvent,
     QFont,
+    QFontMetrics,
     QIcon,
     QInputMethodEvent,
     QKeyEvent,
     QPainter,
     QPainterPath,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -375,13 +377,13 @@ class ChatPanel(QFrame):
         self.header_persona_button.setProperty("btnRole", "personaHeaderChip")
         self.header_persona_button.setIconSize(QSize(26, 26))
         self.header_persona_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_persona_button.setMinimumWidth(0)
         self.header_persona_button.setSizePolicy(
-            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Ignored,
             QSizePolicy.Policy.Fixed,
         )
         self.header_persona_button.clicked.connect(self.persona_icon_clicked.emit)
-        header_row.addWidget(self.header_persona_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        header_row.addStretch(1)
+        header_row.addWidget(self.header_persona_button, 1, Qt.AlignmentFlag.AlignVCenter)
 
         # ヘッダー右上の文字サイズ切替セグメント（小・中・大・特大）
         self.font_size_segment = QFrame(self)
@@ -516,13 +518,9 @@ class ChatPanel(QFrame):
 
         header_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=26)
         self.header_persona_button.setIcon(QIcon(header_pix))
-        header_name = (
-            persona.display_name
-            if len(persona.display_name) <= 12
-            else f"{persona.display_name[:11]}…"
-        )
-        self.header_persona_button.setText(header_name)
         self.header_persona_button.setToolTip(tooltip)
+        self.header_persona_button.setAccessibleName(tooltip)
+        self._update_header_persona_text()
 
         bubble_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=32)
         bubble_icon = QIcon(bubble_pix)
@@ -649,6 +647,25 @@ class ChatPanel(QFrame):
         self._list_layout.insertWidget(insert_idx, row_widget)
         self._pending_scroll_to_bottom = True
         QTimer.singleShot(0, self, self._scroll_to_bottom)
+
+    def _update_header_persona_text(self) -> None:
+        """ヘッダーの利用可能幅に合わせてキャラクター名を動的に省略表示する."""
+        panel_w = self.width() if self.width() > 0 else max(300, self.minimumWidth())
+        seg_w = max(self.font_size_segment.sizeHint().width(), self.font_size_segment.width())
+        # 左右マージン(28) + アイコン・チップ内余白(46) + セグメント間余白(10)
+        available_text_w = max(36, panel_w - seg_w - 84)
+        fm = QFontMetrics(self.header_persona_button.font())
+        elided = fm.elidedText(
+            self._persona.display_name,
+            Qt.TextElideMode.ElideRight,
+            available_text_w,
+        )
+        self.header_persona_button.setText(elided)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """パネル幅変更時にヘッダーキャラ名の省略幅を再計算する."""
+        super().resizeEvent(event)
+        self._update_header_persona_text()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """チャット領域リサイズ時に吹き出しの最大幅を追従更新する."""

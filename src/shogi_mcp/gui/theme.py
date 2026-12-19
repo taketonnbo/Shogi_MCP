@@ -902,6 +902,10 @@ def build_app_stylesheet() -> str:
         background-color: {t["accent-primary-soft-hover"]};
         border: 2px solid {t["accent-primary-pressed"]};
     }}
+    QPushButton[btnRole="komadaiAvatar"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        border-color: {t["border-default"]};
+    }}
 
     QSlider::groove:horizontal {{
         background: {t["border-default"]};
