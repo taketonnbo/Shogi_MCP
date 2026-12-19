@@ -149,6 +149,11 @@ impl Position {
     /// Returns [`UsiMoveError`] if the USI syntax is malformed or references an empty origin square.
     pub fn parse_usi_move(&self, usi: &str) -> Result<Move, UsiMoveError> {
         let raw = usi.trim();
+        if !raw.is_ascii() {
+            return Err(UsiMoveError::new(format!(
+                "USI move must be ASCII: {raw:?}"
+            )));
+        }
         let bytes = raw.as_bytes();
         if bytes.len() == 4 && bytes[1] == b'*' {
             let piece_char = bytes[0] as char;
@@ -265,6 +270,11 @@ fn parse_sfen_board(board_str: &str) -> Result<Board, SfenError> {
                 };
                 let file = 9 - col;
                 let sq = Square::from_file_rank(file, rank).unwrap();
+                if pt == PieceType::King && board.king_sq(color).is_some() {
+                    return Err(SfenError::new(format!(
+                        "duplicate king for {color:?} in SFEN rank {rank}"
+                    )));
+                }
                 board.put_piece(sq, Piece::new(color, pt));
                 col += 1;
                 i += 1;
@@ -331,10 +341,27 @@ fn parse_sfen_hands(hand_str: &str) -> Result<[Hand; 2], SfenError> {
         if !pt.is_hand_piece() {
             return Err(SfenError::new(format!("king cannot be in hand: {ch:?}")));
         }
+        let max_allowed = max_hand_count(pt);
+        let new_total = hands[color.index()].count(pt).saturating_add(count);
+        if new_total > max_allowed {
+            return Err(SfenError::new(format!(
+                "hand count for {ch:?} exceeds maximum {max_allowed}: {new_total}"
+            )));
+        }
         hands[color.index()].add_many(pt, count);
     }
 
     Ok(hands)
+}
+
+#[inline]
+const fn max_hand_count(pt: PieceType) -> u8 {
+    match pt {
+        PieceType::Pawn => 18,
+        PieceType::Lance | PieceType::Knight | PieceType::Silver | PieceType::Gold => 4,
+        PieceType::Bishop | PieceType::Rook => 2,
+        _ => 0,
+    }
 }
 
 fn format_sfen_hands(hands: [Hand; 2]) -> String {
@@ -400,5 +427,29 @@ mod tests {
         assert!(Position::from_sfen("9/9/9/9/9/9/9/9/9 b K 1").is_err()); // king in hand
         assert!(Position::from_sfen("9/9/9/9/9/9/9/9/9 b - 0").is_err()); // move num 0
         assert!(Position::from_sfen("+K8/9/9/9/9/9/9/9/9 b - 1").is_err()); // promoted king
+        assert!(Position::from_sfen("K3K4/9/9/9/9/9/9/9/4k4 b - 1").is_err()); // duplicate Black king
+        assert!(Position::from_sfen("k3k4/9/9/9/9/9/9/9/4K4 b - 1").is_err()); // duplicate White king
+        assert!(Position::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b 19P 1").is_err()); // too many pawns in hand
+        assert!(Position::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b 3R 1").is_err()); // too many rooks in hand
+        assert!(Position::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b 10P10P 1").is_err()); // cumulative overflow
+    }
+
+    #[test]
+    fn parse_usi_move_handles_valid_and_malformed_including_non_ascii() {
+        let pos = Position::startpos();
+        let mv = pos.parse_usi_move("7g7f").expect("valid pawn push");
+        assert_eq!(mv.to_usi(), "7g7f");
+
+        let pos_hand = Position::from_sfen("4k4/9/9/9/9/9/9/9/4K4 b P 1").unwrap();
+        let drop_mv = pos_hand.parse_usi_move("P*5e").expect("valid drop");
+        assert_eq!(drop_mv.to_usi(), "P*5e");
+
+        // Non-ASCII UTF-8 strings with byte length 4 or 5 must return Err without panicking.
+        for bad in ["あa", "aあ", "あa+", "p*5e", "K*5e", "7g7g", "5e5d", ""] {
+            assert!(
+                pos.parse_usi_move(bad).is_err(),
+                "expected Err for malformed USI move {bad:?}"
+            );
+        }
     }
 }

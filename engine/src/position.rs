@@ -272,12 +272,37 @@ impl Position {
             }
         }
 
-        if opp_perpetual_check {
-            RepetitionStatus::PerpetualCheckWin
-        } else if self_perpetual_check {
-            RepetitionStatus::PerpetualCheckLose
-        } else {
-            RepetitionStatus::Draw
+        match (opp_perpetual_check, self_perpetual_check) {
+            (true, false) => RepetitionStatus::PerpetualCheckWin,
+            (false, true) => RepetitionStatus::PerpetualCheckLose,
+            _ => RepetitionStatus::Draw,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutual_perpetual_check_is_classified_as_draw() {
+        let mut pos = Position::startpos();
+        let h_a = pos.hash;
+        let h_b = h_a ^ 0x1234_5678_9ABC_DEF0;
+        pos.history.clear();
+        // 4 occurrences of h_a where both sides are continuously in check at every ply.
+        for round in 0..4 {
+            pos.history.push(HistoryEntry {
+                hash: h_a,
+                in_check: true,
+            });
+            if round < 3 {
+                pos.history.push(HistoryEntry {
+                    hash: h_b,
+                    in_check: true,
+                });
+            }
+        }
+        assert_eq!(pos.repetition_status(), RepetitionStatus::Draw);
     }
 }
