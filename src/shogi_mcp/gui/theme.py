@@ -91,7 +91,7 @@ THEME_TOKENS: dict[str, str] = {
     "status-error-text": "#9E2A2B",
     "status-error-dot": "#C0392B",
     "status-human": "#2E7D5B",
-    "status-agent-wait": "#D97706",
+    "status-agent-wait": "#B45309",
     "status-finished": "#4B4453",
     "status-mcp-ok": "#2E7D5B",
     "status-mcp-stopped": "#C0392B",
