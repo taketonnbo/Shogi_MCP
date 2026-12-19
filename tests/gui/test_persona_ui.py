@@ -17,6 +17,7 @@ from shogi_mcp.application import (
     PERSONA_ID_KANADE,
     PERSONA_ID_SEBASTIAN,
     AvatarCropRect,
+    CustomPersonaConfig,
     GameApplicationService,
     PersonaSettings,
     PersonaSettingsStore,
@@ -30,6 +31,7 @@ from shogi_mcp.gui import (
     PersonaAssetLoader,
     PersonaSelectorWidget,
     ShogiMainWindow,
+    qimage_to_png_bytes,
 )
 
 
@@ -268,3 +270,137 @@ def test_new_persona_gui_modules_do_not_hardcode_hex_colors() -> None:
     for name in ("persona_assets.py", "avatar_crop_dialog.py", "persona_selector_widget.py"):
         content = (gui_dir / name).read_text(encoding="utf-8")
         assert hex_pattern.search(content) is None, f"{name} に Hex カラー直書きが見つかりました"
+
+
+def test_custom_text_editing_survives_bridge_echo_and_empty_name_restarts(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """カスタム名空欄化・紹介文の末尾改行が persona_changed エコーで破壊されないこと."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "echo_store")
+    service = GameApplicationService()
+    window = ShogiMainWindow(service, persona_store=store)
+    qtbot.addWidget(window)
+    window.show()
+
+    selector = window.home_view.persona_selector
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+
+    # 名前を入力したあと空欄へ戻してもイベントループ処理後に空欄のまま保たれること
+    selector.custom_name_edit.setText("一時名")
+    qtbot.wait(30)
+    selector.custom_name_edit.clear()
+    qtbot.wait(30)
+    assert selector.custom_name_edit.text() == ""
+
+    # 紹介文へ末尾改行を入力してもエコーバックで改行が消去されないこと
+    selector.custom_profile_edit.setPlainText("1行目\n")
+    qtbot.wait(30)
+    assert selector.custom_profile_edit.toPlainText() == "1行目\n"
+
+    # 空名のまま再起動相当の復元を行っても "カスタムキャラクター" で入力欄が上書きされないこと
+    restarted_service = GameApplicationService(initial_persona=store.resolve_active_persona())
+    restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
+    qtbot.addWidget(restarted_window)
+    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == ""
+    assert (
+        restarted_window.home_view.persona_selector.custom_profile_edit.toPlainText() == "1行目\n"
+    )
+
+
+def test_new_game_dialog_cancel_preserves_disk_images_and_readjust_crop_works(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """NewGameDialog キャンセル時にディスク上の既存立ち絵・アイコンを一切破壊しないこと."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "cancel_store")
+    first_jpg = tmp_path / "first.jpg"
+    img1 = _create_sample_standing_image(tmp_path / "tmp1.png", width=240, height=320)
+    assert img1.save(str(first_jpg))
+    second_png = tmp_path / "second.png"
+    _create_sample_standing_image(second_png, width=200, height=200)
+
+    # 事前にカスタム立ち絵 (.jpg) と丸形アイコン (.png) を保存
+    saved_standing = store.import_custom_standing_image(first_jpg)
+    dlg_init = AvatarCropDialog(QImage(str(saved_standing)), output_size=128)
+    qtbot.addWidget(dlg_init)
+    qtbot.mouseClick(dlg_init.confirm_button, Qt.MouseButton.LeftButton)
+    assert dlg_init.cropped_avatar_image is not None
+    saved_avatar = store.save_custom_avatar_bytes(
+        qimage_to_png_bytes(dlg_init.cropped_avatar_image)
+    )
+    initial_settings = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="既存キャラ",
+            profile_text="元の紹介文",
+            standing_image_path=str(saved_standing),
+            avatar_image_path=str(saved_avatar),
+            crop=AvatarCropRect(0.0, 0.0, 1.0),
+        ),
+    )
+    store.save(initial_settings)
+    orig_standing_bytes = saved_standing.read_bytes()
+    orig_avatar_bytes = saved_avatar.read_bytes()
+
+    # NewGameDialog で別拡張子画像を選択＋トリミング決定したあと「キャンセル」を押す
+    dlg = NewGameDialog(
+        default_turn=Turn.SENTE,
+        initial_persona_settings=initial_settings,
+        persona_store=store,
+        asset_loader=PersonaAssetLoader(),
+    )
+    qtbot.addWidget(dlg)
+
+    def _confirm_crop(
+        _parent: QWidget,
+        src: QImage,
+        _init: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        cd = AvatarCropDialog(src, initial_crop=AvatarCropRect(0.5, 0.5, 2.2), output_size=128)
+        qtbot.addWidget(cd)
+        qtbot.mouseClick(cd.confirm_button, Qt.MouseButton.LeftButton)
+        assert cd.cropped_avatar_image is not None
+        return (cd.current_crop, cd.cropped_avatar_image)
+
+    dlg.persona_selector._image_file_picker = lambda _parent: str(second_png)
+    dlg.persona_selector._crop_dialog_runner = _confirm_crop
+    qtbot.mouseClick(dlg.persona_selector.select_standing_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(dlg.cancel_button, Qt.MouseButton.LeftButton)
+
+    # ディスク上の既存 .jpg / .png が一切上書き・削除されていないこと
+    assert saved_standing.is_file()
+    assert saved_standing.read_bytes() == orig_standing_bytes
+    assert saved_avatar.read_bytes() == orig_avatar_bytes
+    assert not (store.custom_assets_dir / "custom_standing.png").exists()
+
+    # 未対応拡張子はトリミングダイアログを起動せずエラー表示で拒否すること
+    bad_txt = tmp_path / "readme.txt"
+    bad_txt.write_text("hello", encoding="utf-8")
+    crop_called = False
+
+    def _should_not_run(
+        _parent: QWidget,
+        _src: QImage,
+        _init: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        nonlocal crop_called
+        crop_called = True
+        return None
+
+    selector = PersonaSelectorWidget(
+        initial_settings=initial_settings,
+        persona_store=store,
+        image_file_picker=lambda _parent: str(bad_txt),
+        crop_dialog_runner=_should_not_run,
+    )
+    qtbot.addWidget(selector)
+    selector.show()
+    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+    assert not crop_called
+    assert selector.custom_error_label.isVisible()
+
+    # 「アイコン位置を調整」ボタンから既存立ち絵の再トリミングが成功すること
+    selector._crop_dialog_runner = _confirm_crop
+    qtbot.mouseClick(selector.adjust_crop_button, Qt.MouseButton.LeftButton)
+    assert selector.settings.custom.crop == AvatarCropRect(0.5, 0.5, 2.2)
