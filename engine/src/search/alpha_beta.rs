@@ -101,21 +101,26 @@ impl Searcher {
             };
         }
 
-        // 1. Opening book lookup (used directly when single-PV move selection is requested)
-        if limits.use_book && multi_pv_req == 1 {
+        // 1. Opening book lookup (returns up to `multi_pv_req` book candidates when `use_book` is enabled)
+        if limits.use_book {
             let book_entries = book::lookup(&work_pos);
-            if let Some(first) = book_entries.first() {
-                let line = PvLine {
-                    rank: 1,
-                    score: Score::Cp(0),
-                    raw_score: 0,
-                    pv: vec![first.mv],
-                    depth: 0,
-                    nodes: 0,
-                };
+            if !book_entries.is_empty() {
+                let lines: Vec<PvLine> = book_entries
+                    .iter()
+                    .take(multi_pv_req)
+                    .enumerate()
+                    .map(|(idx, entry)| PvLine {
+                        rank: idx + 1,
+                        score: Score::Cp(0),
+                        raw_score: 0,
+                        pv: vec![entry.mv],
+                        depth: 0,
+                        nodes: 0,
+                    })
+                    .collect();
                 let result = SearchResult {
-                    best_move: Some(first.mv),
-                    lines: vec![line],
+                    best_move: lines.first().and_then(|l| l.pv.first().copied()),
+                    lines,
                     depth: 0,
                     nodes: 0,
                     elapsed_ms: control.elapsed_ms(),

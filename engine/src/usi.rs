@@ -26,7 +26,7 @@ pub const MAX_MULTIPV: usize = 10;
 pub struct UsiOptions {
     /// Transposition table memory limit in MiB (`1..=256`).
     pub hash_mb: usize,
-    /// Configured thread count (`1..=4`).
+    /// Configured thread count (`1..=4`; accepted for USI compatibility while current search runs single-threaded).
     pub threads: usize,
     /// Number of MultiPV candidate lines (`1..=10`).
     pub multi_pv: usize,
@@ -470,10 +470,12 @@ impl UsiEngine {
         );
         let requested_multi_pv = options.multi_pv;
         let level = options.strength_level;
+        let is_infinite = go_cmd.infinite;
 
         let handle = thread::spawn(move || {
             let mut emitted_info = false;
-            let result = searcher.search_with_callback(&pos, limits, worker_stop, |iter_res| {
+            let search_stop = Arc::clone(&worker_stop);
+            let result = searcher.search_with_callback(&pos, limits, search_stop, |iter_res| {
                 let info_lines = format_info_lines(iter_res, requested_multi_pv);
                 if !info_lines.is_empty() {
                     emitted_info = true;
@@ -484,6 +486,13 @@ impl UsiEngine {
             if !emitted_info && !result.lines.is_empty() {
                 let info_lines = format_info_lines(&result, requested_multi_pv);
                 let _ = write_lines(&writer, &info_lines);
+            }
+
+            // Per USI specification, `go infinite` must not emit `bestmove` until `stop` (or `quit`) is received.
+            if is_infinite {
+                while !worker_stop.load(Ordering::Acquire) {
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
             }
 
             let best_line = if result.lines.is_empty() {

@@ -226,5 +226,21 @@ fn cli_go_infinite_stops_promptly_and_handles_checkmate_and_malformed_commands()
         Some("bestmove resign")
     );
 
+    // 4. `go infinite` under default Take + OwnBook=true must wait for `stop` before emitting `bestmove`
+    proc.send("setoption name StrengthLevel value take");
+    proc.send("setoption name OwnBook value true");
+    proc.send("position sfen 4k4/4G4/4K4/9/9/9/9/9/9 w - 2");
+    proc.send("go infinite");
+    assert!(
+        proc.rx.recv_timeout(Duration::from_millis(60)).is_err(),
+        "go infinite must not emit bestmove before receiving stop"
+    );
+    proc.send("stop");
+    let inf_stop_lines = proc.read_until(Duration::from_secs(5), |l| l.starts_with("bestmove "));
+    assert_eq!(
+        inf_stop_lines.last().map(String::as_str),
+        Some("bestmove resign")
+    );
+
     proc.quit_and_wait();
 }

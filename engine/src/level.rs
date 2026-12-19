@@ -108,6 +108,7 @@ impl StrengthLevel {
 
         let max_depth = match explicit_depth {
             Some(d) => d.clamp(1, 60),
+            None if infinite => 60,
             None => p.max_depth,
         };
 
@@ -123,18 +124,19 @@ impl StrengthLevel {
             Some(explicit_movetime_ms.unwrap_or(p.default_movetime_ms))
         };
 
-        // Ensure at least `candidate_pool` candidates are evaluated for noisy tiers unless book hits
-        let effective_multi_pv =
-            multi_pv
-                .max(1)
-                .max(if p.noise_cp > 0 { p.candidate_pool } else { 1 });
+        // Ensure at least `candidate_pool` candidates are evaluated for noisy tiers (disabled in infinite analysis)
+        let effective_multi_pv = multi_pv.max(1).max(if !infinite && p.noise_cp > 0 {
+            p.candidate_pool
+        } else {
+            1
+        });
 
         SearchLimits {
             max_depth,
             max_nodes,
             max_time_ms,
             multi_pv: effective_multi_pv,
-            use_book: own_book && p.use_book && multi_pv == 1,
+            use_book: own_book && p.use_book && !infinite && multi_pv == 1,
         }
     }
 
@@ -281,5 +283,39 @@ mod tests {
             }
         }
         assert!(picked_alt, "Ume should occasionally pick alternative moves");
+    }
+
+    #[test]
+    fn take_tier_uses_opening_book_and_infinite_disables_book_and_depth_cap() {
+        use crate::position::Position;
+        use crate::search::Searcher;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        // Take with OwnBook=true & MultiPV=1 should hit the built-in opening book on startpos
+        let take_limits = StrengthLevel::Take.build_limits(None, None, None, false, 1, true);
+        assert!(take_limits.use_book);
+        let mut searcher = Searcher::new(2);
+        let res = searcher.search(
+            &Position::startpos(),
+            take_limits,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(
+            res.from_book,
+            "Take tier should use built-in opening book on startpos"
+        );
+        assert!(res.best_move.is_some());
+
+        // Ume should NOT use book even when OwnBook=true
+        let ume_limits = StrengthLevel::Ume.build_limits(None, None, None, false, 1, true);
+        assert!(!ume_limits.use_book);
+
+        // go infinite removes tier depth cap and disables book shortcut
+        let inf_limits = StrengthLevel::Take.build_limits(None, None, None, true, 1, true);
+        assert!(!inf_limits.use_book);
+        assert_eq!(inf_limits.max_depth, 60);
+        assert_eq!(inf_limits.max_nodes, None);
+        assert_eq!(inf_limits.max_time_ms, None);
     }
 }
