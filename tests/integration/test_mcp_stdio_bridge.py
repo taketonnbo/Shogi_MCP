@@ -136,6 +136,7 @@ async def test_stdio_bridge_e2e_shares_state_and_auto_handoff() -> None:
             assert {t.name for t in tools.tools} == {
                 "get_game_state",
                 "get_legal_moves",
+                "analyze_position",
                 "make_move",
                 "resign",
                 "wait_for_turn",

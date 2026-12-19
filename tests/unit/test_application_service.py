@@ -405,10 +405,10 @@ def test_listener_reentrancy_and_exception_isolation() -> None:
 
 
 def test_application_layer_only_imports_stdlib_and_domain() -> None:
-    """application 層が標準ライブラリ・domain・自層のみに依存すること (レイヤー境界規約)."""
+    """application 層が標準ライブラリ・domain・engine・自層のみに依存すること (レイヤー境界規約)."""
     app_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "application"
     allowed_roots = set(sys.stdlib_module_names)
-    allowed_prefixes = ("shogi_mcp.domain", "shogi_mcp.application")
+    allowed_prefixes = ("shogi_mcp.domain", "shogi_mcp.engine", "shogi_mcp.application")
 
     for py_file in app_dir.rglob("*.py"):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))

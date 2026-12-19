@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 from email.message import Message
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from check_licenses import (
     _extract_license_texts,
     check_installed_distributions,
+    check_rust_engine_license,
     is_license_allowed,
     main,
 )
@@ -88,6 +90,29 @@ def test_extract_license_texts_prefers_expression_and_skips_leading_blank_lines(
 
 
 def test_current_environment_has_no_license_violations() -> None:
-    """現在の仮想環境に禁止ライセンス依存が 0 件であること (CN-APP-004)."""
+    """仮想環境および同梱 Rust エンジンに禁止ライセンス依存が 0 件であること."""
     assert check_installed_distributions() == []
+    assert check_rust_engine_license() == []
     assert main() == 0
+
+
+def test_check_rust_engine_license_rejects_gpl_and_missing(tmp_path: Path) -> None:
+    """Rust エンジンの GPL 指定や license 未記載を確実に検知すること."""
+    eng_dir = tmp_path / "engine"
+    eng_dir.mkdir(parents=True)
+
+    (eng_dir / "Cargo.toml").write_text(
+        '[package]\nname = "shogi-mcp-engine"\nversion = "0.1.0"\nlicense = "GPL-3.0-only"\n',
+        encoding="utf-8",
+    )
+    gpl_violations = check_rust_engine_license(tmp_path)
+    assert len(gpl_violations) == 1
+    assert "GPL" in gpl_violations[0].reason
+
+    (eng_dir / "Cargo.toml").write_text(
+        '[package]\nname = "shogi-mcp-engine"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    missing_violations = check_rust_engine_license(tmp_path)
+    assert len(missing_violations) == 1
+    assert "未記載" in missing_violations[0].reason
