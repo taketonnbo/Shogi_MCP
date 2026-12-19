@@ -384,3 +384,199 @@ async def test_mcp_http_chat_received_during_human_turn_and_continue_wait() -> N
             assert turn_wait["game_state"]["move_number"] == 1
             assert turn_wait["game_state"]["last_move"] == "7g7f"
             assert turn_wait["game_state"]["is_agent_turn"] is True
+
+
+async def test_connection_state_tracks_client_lifecycle_and_disconnect() -> None:
+    """起動前・未接続・initialize/ツール呼出・切断・停止の接続状態遷移を検証する."""
+    import httpx
+    from mcp.types import Implementation
+
+    from shogi_mcp.mcp_server import DEFAULT_CLIENT_NAME, McpClientActivity
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    server = EmbeddedMcpServer(svc, host="127.0.0.1", port=0)
+
+    # 起動前は running=False / agent_connected=False
+    before_start = server.get_connection_state()
+    assert before_start.running is False
+    assert before_start.agent_connected is False
+    assert before_start.connected_client_name is None
+    assert before_start.active_session_count == 0
+    assert before_start.last_activity_at is None
+
+    observed: list[McpClientActivity] = []
+    unsub = server.subscribe_connection_state(observed.append)
+
+    try:
+        url = server.start()
+
+        # 起動直後（クライアント未接続）
+        after_start = server.get_connection_state()
+        assert after_start.running is True
+        assert after_start.agent_connected is False
+        assert after_start.connected_client_name is None
+        assert after_start.active_session_count == 0
+        assert after_start.last_activity_at is None
+
+        # セッション ID なしの非 JSON-RPC GET では誤って接続扱いにならない
+        async with httpx.AsyncClient() as http_client:
+            await http_client.get(url)
+        assert server.get_connection_state().agent_connected is False
+
+        # 公式 ClientSession で clientInfo 付き initialize + ツール呼び出し
+        async with (
+            streamable_http_client(url, terminate_on_close=True) as (read_stream, write_stream),
+            ClientSession(
+                read_stream,
+                write_stream,
+                client_info=Implementation(name="Claude Desktop", version="1.0.0"),
+            ) as session,
+        ):
+            await session.initialize()
+
+            connected = server.get_connection_state()
+            assert connected.running is True
+            assert connected.agent_connected is True
+            assert connected.connected_client_name == "Claude Desktop"
+            assert connected.active_session_count == 1
+            assert connected.last_activity_at is not None
+            first_activity = connected.last_activity_at
+
+            await asyncio.sleep(0.02)
+            state = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state["status"] == "human_turn"
+
+            after_tool = server.get_connection_state()
+            assert after_tool.agent_connected is True
+            assert after_tool.connected_client_name == "Claude Desktop"
+            assert after_tool.last_activity_at is not None
+            assert after_tool.last_activity_at >= first_activity
+
+        # DELETE /mcp による明示的セッション終了後、未接続へ戻る
+        disconnected = server.get_connection_state()
+        assert disconnected.running is True
+        assert disconnected.agent_connected is False
+        assert disconnected.connected_client_name is None
+        assert disconnected.active_session_count == 0
+        assert disconnected.last_activity_at is not None
+
+        assert any(
+            s.agent_connected and s.connected_client_name == "Claude Desktop" for s in observed
+        )
+        assert observed[-1].agent_connected is False
+
+        # 購読解除後は通知されない
+        unsub()
+        count_before_stop = len(observed)
+        server.stop()
+        assert len(observed) == count_before_stop
+
+        stopped = server.get_connection_state()
+        assert stopped.running is False
+        assert stopped.agent_connected is False
+        assert stopped.active_session_count == 0
+        assert DEFAULT_CLIENT_NAME == "MCP クライアント"
+    finally:
+        unsub()
+        server.stop()
+
+
+async def test_connection_state_fallback_name_idle_cleanup_and_inflight_wait() -> None:
+    """クライアント名フォールバック・無通信クリーンアップ・待機中/ステートレス維持を検証する."""
+    import httpx
+
+    from shogi_mcp.mcp_server import DEFAULT_CLIENT_NAME
+    from shogi_mcp.mcp_server.runner import _McpActivityTrackingMiddleware, _McpSessionTracker
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0, session_idle_timeout=0.35) as server:
+        # 1. clientInfo.name 欠落時のフォールバック名確認 + DELETE なし放置の自動クリーンアップ
+        async with httpx.AsyncClient() as client:
+            init_payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "   ", "version": "0.1"},
+                },
+            }
+            resp = await client.post(
+                server.endpoint_url,
+                json=init_payload,
+                headers={"Accept": "application/json, text/event-stream"},
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("mcp-session-id")
+
+            st_init = server.get_connection_state()
+            assert st_init.agent_connected is True
+            assert st_init.connected_client_name == DEFAULT_CLIENT_NAME
+            assert st_init.active_session_count == 1
+
+        # 無通信のまま session_idle_timeout 経過すると自動クリーンアップで未接続へ戻る
+        await asyncio.sleep(0.55)
+        st_expired = server.get_connection_state()
+        assert st_expired.agent_connected is False
+        assert st_expired.connected_client_name is None
+        assert st_expired.active_session_count == 0
+
+        # 2. wait_for_turn の in-flight 待機中は idle timeout を超えても接続中を維持する
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            wait_task = asyncio.create_task(
+                session.call_tool("wait_for_turn", {"timeout_sec": 0.6})
+            )
+            await asyncio.sleep(0.45)
+            during_wait = server.get_connection_state()
+            assert during_wait.agent_connected is True
+            assert during_wait.active_session_count >= 1
+
+            wait_res = _extract_payload(await asyncio.wait_for(wait_task, timeout=2.0))
+            assert wait_res["status"] == "timeout"
+
+    # 3. セッション ID なしのステートレス呼び出し中も in-flight 接続中として扱われること
+    tracker = _McpSessionTracker()
+    tracker.mark_started()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stateless_asgi_app(scope: Any, receive: Any, send: Any) -> None:
+        _ = await receive()
+        entered.set()
+        await release.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    middleware = _McpActivityTrackingMiddleware(stateless_asgi_app, tracker, mcp_path="/mcp")
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}).encode("utf-8")
+    sent_once = False
+
+    async def fake_receive() -> dict[str, Any]:
+        nonlocal sent_once
+        if not sent_once:
+            sent_once = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def fake_send(_msg: Any) -> None:
+        return None
+
+    scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
+    req_task = asyncio.create_task(middleware(scope, fake_receive, fake_send))
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+    mid_state = tracker.get_snapshot()
+    assert mid_state.agent_connected is True
+    assert mid_state.connected_client_name == DEFAULT_CLIENT_NAME
+    assert mid_state.active_session_count == 1
+
+    release.set()
+    await asyncio.wait_for(req_task, timeout=2.0)
+    end_state = tracker.get_snapshot()
+    assert end_state.agent_connected is False
+    assert end_state.active_session_count == 0
