@@ -101,10 +101,9 @@ async def test_mcp_http_tools_state_legal_moves_and_auto_turn_handoff() -> None:
             assert wrong_turn["error_code"] == "not_your_turn"
             assert svc.get_snapshot().position.move_number == 0
 
-            # 4. 待機中に人間がチャット＋着手すると自動引き継ぎされる (CN-MCP-005)
+            # 4. 待機中に人間がコメント付き着手すると自動引き継ぎされる (CN-MCP-005)
             def human_play() -> None:
-                svc.send_chat(Participant.HUMAN, "初手7六歩でお願いします！")
-                svc.apply_move(Participant.HUMAN, "7g7f")
+                svc.apply_move(Participant.HUMAN, "7g7f", comment="初手7六歩でお願いします！")
 
             timer = threading.Timer(0.1, human_play)
             timer.start()
@@ -312,3 +311,76 @@ async def test_embedded_mcp_server_starts_without_console_streams(
             assert state["status"] == "human_turn"
             assert state["move_number"] == 0
     assert not server.is_running
+
+
+async def test_mcp_http_chat_received_during_human_turn_and_continue_wait() -> None:
+    """人間の手番中のチャット送信で chat_received が即時返却され返信後に再待機できること."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            init_res = await session.initialize()
+            assert init_res.instructions is not None
+            assert "chat_received" in init_res.instructions
+            assert "send_chat_message" in init_res.instructions
+
+            tools_res = await session.list_tools()
+            wait_tool = next(t for t in tools_res.tools if t.name == "wait_for_turn")
+            assert wait_tool.description is not None
+            assert "chat_received" in wait_tool.description
+
+            before_sfen = svc.get_snapshot().sfen
+
+            # 1. wait_for_turn 待機中に人間がチャット送信 → 即座に chat_received を返却
+            t_chat = threading.Timer(
+                0.08, lambda: svc.send_chat(Participant.HUMAN, "今日はよろしくお願いします！")
+            )
+            t_chat.start()
+            try:
+                chat_wait = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                )
+            finally:
+                t_chat.cancel()
+
+            assert chat_wait["status"] == "chat_received"
+            assert chat_wait["game_state"]["status"] == "human_turn"
+            assert chat_wait["game_state"]["is_agent_turn"] is False
+            assert chat_wait["game_state"]["move_number"] == 0
+            assert chat_wait["game_state"]["sfen"] == before_sfen
+            assert [m["text"] for m in chat_wait["recent_human_messages"]] == [
+                "今日はよろしくお願いします！"
+            ]
+
+            # 2. 人間の手番のままなので make_move は安全に拒否される (CN-MCP-INV-002)
+            wrong_move = _extract_payload(
+                await session.call_tool("make_move", {"move_usi": "7g7f"})
+            )
+            assert wrong_move["accepted"] is False
+            assert wrong_move["error_code"] == "not_your_turn"
+
+            # 3. エージェントが send_chat_message で返信し、再び wait_for_turn で待機継続
+            reply = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message", {"message": "よろしくお願いします！初手をどうぞ。"}
+                )
+            )
+            assert reply["accepted"] is True
+            assert svc.get_snapshot().sfen == before_sfen
+
+            # 4. 再待機中に人間が着手すると turn_arrived で手番を引き継げる
+            t_move = threading.Timer(0.08, lambda: svc.apply_move(Participant.HUMAN, "7g7f"))
+            t_move.start()
+            try:
+                turn_wait = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                )
+            finally:
+                t_move.cancel()
+
+            assert turn_wait["status"] == "turn_arrived"
+            assert turn_wait["game_state"]["move_number"] == 1
+            assert turn_wait["game_state"]["last_move"] == "7g7f"
+            assert turn_wait["game_state"]["is_agent_turn"] is True
