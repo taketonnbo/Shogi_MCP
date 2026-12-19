@@ -25,7 +25,8 @@ flowchart TD
     MainWin --> McpDialog["McpConnectionDialog<br/>(2段カード付き接続設定モーダル)"]
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
-    MainWin --> Chat["ChatPanel"]
+    MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・未接続案内バー)"]
+    MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> NewGameDlg["NewGameDialog"]
     HomeView --> McpBadge
     Board --> PromoDlg["PromotionDialog"]
@@ -34,6 +35,7 @@ flowchart TD
     Board --> Theme
     Captured --> Theme
     PieceRender --> Theme
+    Overlay --> Theme
 
     Bridge --> AppSvc
     MainWin --> AppSvc
@@ -42,10 +44,11 @@ flowchart TD
     Captured --> Domain
     PieceRender --> Domain
     Chat --> Domain
+    Overlay --> Domain
 ```
 
-- **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`McpConnectionDialog` を一括同期更新する。
-- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
+- **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`ChatPanel` の未接続案内バー・`McpConnectionDialog` を一括同期更新する。
+- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`game_over_overlay.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
 
@@ -100,6 +103,11 @@ sequenceDiagram
   - ホーム画面から新規対局を開始する際も `service.is_game_in_progress()` を確認し、1 手以上進行中かつ未終局の場合は破棄確認ダイアログを経由する（`CN-APP-INV-003`）。
 - **MCP 接続モーダル（`McpConnectionDialog`）のライフサイクルとリアルタイム同期**:
   - `ShogiMainWindow.open_mcp_connection_dialog()` は親ウィンドウ配下の単一 `McpConnectionDialog` インスタンスを遅延生成・再利用し、ネストイベントループをブロックしない `open()`（ウィンドウモーダル）で表示する。これにより、モーダル表示中も `update_mcp_connection_info()` から 2 つのステータスカード（MCP サーバ／AI エージェント）を即座にリアルタイム更新でき、親ウィンドウ破棄時の二重解放・メモリリークも防止する。
+- **対局画面 2 カラムレイアウト・駒台幅整列・終局オーバーレイ管理**:
+  - `game_view` は全幅スリムヘッダー配下に `board_column`（stretch `58`）と `ChatPanel`（stretch `42`）の 2 カラムを配置し、左カラム中央の `ShogiBoardWidget` へ stretch `1` を与えて最大化時も盤面を中央拡大する。`board_widget` のリサイズイベントを `eventFilter` で捕捉し、上下駒台レイアウトの左右マージンを盤面描画幅に合わせて更新する（`setFixedWidth` を使わずウィンドウ縮小を妨げない）。
+  - `GameOverOverlay` は `game_view` の子ウィジェットとして生成し、`WA_DeleteOnClose` を使わず親ライフサイクルへ統合する。`eventFilter` で `game_view` のリサイズに全面追従させ、`ShogiMainWindow._overlay_shown_game_id` によって同一 `game_id` での重複表示および「閉じる」後のチャット受信による意図しない再表示を抑止する（新規対局開始時に自動非表示・リセット）。
+- **吹き出しチャットと未接続案内バー（`ChatPanel` / `ChatBubbleCard`）**:
+  - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、スクロール領域ビューポートのリサイズに合わせてバブル最大幅（約 82%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `QTimer.singleShot(0, self, self._scroll_to_bottom)` で破棄安全に最下部へ自動スクロールする。
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
 - **ネストイベントループ保護**:
   - `PromotionDialog` 復帰後に呼び出し前の `game_id`・`position` 一致および `_can_human_act()` を再検証し、待機中の対局切替を跨いだ誤適用を防ぐ。

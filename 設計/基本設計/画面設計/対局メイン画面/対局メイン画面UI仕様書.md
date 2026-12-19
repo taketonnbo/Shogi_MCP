@@ -1,6 +1,6 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-007`, `CN-PLAY-INV-001`〜`003`）
 
 ## 1. 画面概要・画面遷移
@@ -12,8 +12,13 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィ�
 flowchart LR
     Home["ホーム / スタート画面<br/>(HomeView / 初期表示)"] -->|"「対局を開始する」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
     Game -->|"「← ホーム」"| Home
+    Game -->|"終局時自動表示"| Overlay["終局リザルトオーバーレイ<br/>(GameOverOverlay)"]
+    Overlay -->|"「閉じる」 / Escape"| Game
+    Overlay -->|"「もう一度対局する」"| NewGame["新規対局ダイアログ<br/>(NewGameDialog)"]
+    NewGame -->|"確定"| Game
+    Overlay -->|"「ホームへ戻る」"| Home
     Home -->|"右上ステータスバッジ / バナーボタン"| McpModal["MCP 接続・エージェント状態モーダル<br/>(McpConnectionDialog)"]
-    Game -->|"右上ステータスバッジ"| McpModal
+    Game -->|"右上ステータスバッジ / チャット未接続案内バー"| McpModal
     McpModal -->|"「閉じる」"| Home
     McpModal -->|"「閉じる」"| Game
 ```
@@ -52,34 +57,36 @@ flowchart LR
 +---------------------------------------------------------------------------------+
 ```
 
-### 2.2 対局画面（`game_view`）
+### 2.2 対局画面（`game_view`：スリムヘッダー + 2 カラム約 58%:42% + 終局オーバーレイ）
 
 ```text
 +---------------------------------------------------------------------------------+
-| [← ホーム]                                               [● AI 接続待ち / 接続済み] |
-+---------------------------------------------------+-----------------------------+
-| [あなたの手番(先手)] 0手目 / あなた=先手 [新規対局][投了] | 対話チャット                 |
-+---------------------------------------------------+  +-----------------------+  |
-| [終局バナー: 終局時のみ表示（勝者・終局理由）]      |  | AI エージェント 12:00  |  |
-+---------------------------------------------------+  | 3四歩と角道を開けます |  |
-| [木目調駒台] AI エージェント（後手）の持ち駒: なし  |  +-----------------------+  |
-+---------------------------------------------------+  +-----------------------+  |
-|    9   8   7   6   5   4   3   2   1              |  | あなた         12:01  |  |
-|  +---+---+---+---+---+---+---+---+---+            |  | いい勝負にしましょう  |  |
-|  | 香| 桂| 銀| 金| 王| 金| 銀| 桂| 香| 一 (相手駒: |  +-----------------------+  |
-|  |   | 飛|   |   |   |   |   | 角|   | 二  180°回転|                             |
-|  | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 三  五角形) |                             |
-|  |   |   | ・|   |   | ・|   |   |   | 四 (星4点)  |                             |
-|  |   |   |   |   |   |   |   |   |   | 五          |                             |
-|  |   |   | ・|   |   | ・|   |   |   | 六          |                             |
-|  | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 七 (自分駒: |                             |
-|  |   | 角|   |   |   |   |   | 飛|   | 八  五角形) |                             |
-|  | 香| 桂| 銀| 金| 玉| 金| 銀| 桂| 香| 九 (成駒朱色)| [メッセージを入力...] [送信] |
-|  +---+---+---+---+---+---+---+---+---+            |                             |
-| [木目調駒台] あなた（先手）の持ち駒: [歩×2]        |                             |
-+---------------------------------------------------+-----------------------------+
+| [← ホーム] [☗] Shogi_MCP   [あなたの手番(先手)] 12手目·あなた=先手   [●AI] [新規][投了] |
++---------------------------------------------+-----------------------------------+
+|  [終局バナー: 終局時のみ上部表示]            | 対話チャット                       |
+|  +---------------------------------------+  | +-------------------------------+ |
+|  | [木目調駒台] AI（後手）の持ち駒: なし  |  | | 未接続案内バー(未接続時のみ)  | |
+|  +---------------------------------------+  | |                    [接続設定] | |
+|  |     9   8   7   6   5   4   3   2   1 |  | +-------------------------------+ |
+|  |   +---+---+---+---+---+---+---+---+---+  | +-------------------------+       |
+|  |   | 香| 桂| 銀| 金| 王| 金| 銀| 桂| 香|一| | AI エージェント [指し手:3c3d] 12:00|
+|  |   |   | 飛|   |   |   |   |   | 角|   |二| | 3四歩と角道を開けます。  |       |
+|  |   | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩|三| +-------------------------+       |
+|  |   |   |   | ・|   |   | ・|   |   |   |四|       +-------------------------+ |
+|  |   |   |   |   |   |   |   |   |   |   |五|       | あなた             12:01| |
+|  |   |   |   | ・|   |   | ・|   |   |   |六|       | いい勝負にしましょう！   | |
+|  |   | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩|七|       +-------------------------+ |
+|  |   |   | 角|   |   |   |   |   | 飛|   |八|                                   |
+|  |   | 香| 桂| 銀| 金| 玉| 金| 銀| 桂| 香|九|                                   |
+|  |   +---+---+---+---+---+---+---+---+---+  |                                   |
+|  +---------------------------------------+  | (AI エージェントへ入力...)  [送信] |
+|  | [木目調駒台] あなた（先手）: [歩×2]    |  |                                   |
+|  +---------------------------------------+  |                                   |
++---------------------------------------------+-----------------------------------+
 | ステータスバー（エラー・終局・新規対局通知）                                      |
 +---------------------------------------------------------------------------------+
+  ※ 終局時は `game_view` 全面に半透明バックドロップ＋中央リザルトカード
+     （終局バッジ・勝敗見出し・終局理由・総手数・[もう一度対局する] [閉じる] [ホームへ戻る]）を重ねる
 ```
 
 ---
@@ -89,15 +96,15 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "sectionTitle"`, `btnRole="ghost"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ、対局画面は左上「← ホーム」＋右上バッジ |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は左（`← ホーム`・アプリ名）、中央（手番ピル＋手数・直前手）、右（`McpStatusBadge`・`新規対局`・`投了`）のミニマル構成 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
 | 手番選択カード・開始／復帰ボタン | `HomeView` (`QPushButton`) | `btnRole="turnCard"`（`selected="true" / "false"`）, `btnRole="primary"`（「対局を開始する」）, `btnRole="secondary"`（「進行中の対局に戻る」） | 選択中 × ホバー分離。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
-| 対局ステータスバッジ・終局バナー | `QLabel` / `QFrame` | `statusRole="human_turn" / "agent_wait" / "finished"`, `panelRole="resultBanner"`, `labelRole="bannerText"` | 手番・応答待ち・終局を即時表示。終局バナーは未終局時非表示 |
-| 新規対局 / 投了ボタン | `QPushButton` | `btnRole="secondary"`, `btnRole="danger"`（`accent-secondary*`, `accent-danger*`） | 投了は未終局のみ有効 |
-| レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
-| 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*` | ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側は常時非操作、自分側は自手番のみ有効 |
-| 対話チャットパネル | `ChatPanel` | `panelRole="card"`, `chatRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `btnRole="primary"` | 右カラム全体へ配置。Enter キーまたは「送信」ボタンで送信 |
+| レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
+| レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画（stretch=1）、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
+| 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側は常時非操作、自分側は自手番のみ有効 |
+| 吹き出し対話チャットパネル・未接続案内バー | `ChatPanel` (`ChatBubbleCard`) | `panelRole="chatPanel" / "chatGuideBar"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody"`, `badgeRole="moveTag"`, `btnRole="guideAction" / "chatSend"`, `inputRole="chatInput"` | 右カラム全体へ配置（棋譜タブなし）。ユーザー右寄せ／AI 左寄せ吹き出し、指し手コメント時タグ表示、新規追加時自動スクロール。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示し「接続設定」でモーダル起動 |
+| 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCard" / "overlayMeta"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle"`, `btnRole="primary" / "secondary"` | `game_view` の子ウィジェットとして全面リサイズ追従。終局バッジ・勝敗見出し・終局理由・総手数・3 ボタン（「もう一度対局する」「閉じる」「ホームへ戻る」） |
 
 ---
 
@@ -122,26 +129,27 @@ flowchart LR
 
 ### 5.1 対局状態別（対局画面）
 
-| 画面状態 | ステータスバッジ | 盤面・自分持ち駒 | 投了ボタン | 終局バナー | 対話チャット |
+| 画面状態 | ステータスバッジ | 盤面・自分持ち駒 | 投了ボタン | 終局オーバーレイ / バナー | 対話チャット |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 人間の手番 | `human_turn`（あなたの手番） | 選択・合法手ドット／リングガイド・着手可 | 有効 | 非表示 | 送受信可（選択維持） |
 | エージェント応答待ち | `agent_wait`（エージェント応答待ち...） | 盤面クリック拒否・持ち駒ボタン無効化 | 有効 | 非表示 | 送受信可 |
-| 終局 | `finished`（終局） | 盤面クリック拒否・持ち駒ボタン無効化 | 無効 | 表示（勝者・理由） | 送受信可 |
+| 終局 | `finished`（終局） | 盤面クリック拒否・持ち駒ボタン無効化 | 無効 | リザルトオーバーレイ初回表示＋バナー表示（「閉じる」後のチャット受信で再表示しない） | 送受信可 |
 
-### 5.2 MCP / AI 接続状態別（ホーム・対局ヘッダー・モーダル共通）
+### 5.2 MCP / AI 接続状態別（ホーム・対局ヘッダー・チャット案内バー・モーダル共通）
 
-| 接続状態 | バッジ (`badgeRole`) | ホーム画面バナー (`statusCardRole`) | モーダル左カード（MCP サーバ） | モーダル右カード（AI エージェント） |
-| :--- | :--- | :--- | :--- | :--- |
-| AI 接続済み | `connected` (`● AI 接続済み (<name>)`) | `connected`（接続済み・対局準備 OK ✓） | `connected`（稼働中 `host:port`） | `connected`（クライアント名・セッション数・最終通信時刻） |
-| AI 接続待ち | `waiting` (`● AI 接続待ち`) | `waiting`（接続待ち案内＋「接続設定を開く」） | `connected`（稼働中 `host:port`） | `waiting`（未接続・待機中） |
-| MCP 停止中 | `error` (`● MCP 停止中`) | `error`（停止メッセージ＋エラー確認導線） | `error`（停止中・エラー内容） | `error`（未接続・待機不可） |
+| 接続状態 | バッジ (`badgeRole`) | ホーム画面バナー (`statusCardRole`) | チャット未接続案内バー | モーダル左カード（MCP サーバ） | モーダル右カード（AI エージェント） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| AI 接続済み | `connected` (`● AI 接続済み (<name>)`) | `connected`（接続済み・対局準備 OK ✓） | 非表示（接続時自動消去） | `connected`（稼働中 `host:port`） | `connected`（クライアント名・セッション数・最終通信時刻） |
+| AI 接続待ち | `waiting` (`● AI 接続待ち`) | `waiting`（接続待ち案内＋「接続設定を開く」） | 表示（案内文＋「接続設定」） | `connected`（稼働中 `host:port`） | `waiting`（未接続・待機中） |
+| MCP 停止中 | `error` (`● MCP 停止中`) | `error`（停止メッセージ＋エラー確認導線） | 非表示（ヘッダー赤バッジで案内） | `error`（停止中・エラー内容） | `error`（未接続・待機不可） |
 
 ---
 
 ## 6. インタラクション・画面固有トリガー
 
 - **画面遷移（`HomeView` ⇄ `game_view`）**: ホーム画面で手番カードを選択し「対局を開始する」を押すと新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
-- **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge` またはホームバナーのボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
+- **終局リザルトオーバーレイ操作（`GameOverOverlay`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能、「ホームへ戻る」でオーバーレイを閉じてホーム画面へ遷移する。
+- **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。
-- **チャット送信**: 空文字・空白のみの入力は送信抑止。送信成功時に入力欄をクリアし、最下部へ自動スクロール。
+- **チャット送信**: 空文字・空白のみの入力は送信抑止。送信成功時に入力欄をクリアし、吹き出しカード追記後に最下部へ自動スクロールする。
