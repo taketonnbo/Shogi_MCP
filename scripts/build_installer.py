@@ -1,12 +1,15 @@
-"""Windows 配布バンドルおよび Inno Setup インストーラーの一気通貫ビルドスクリプト (CN-APP-005).
+"""Windows 配布バンドルおよび Inno Setup インストーラーの一気通貫ビルドスクリプト.
 
+対応原典: CN-APP-005, CN-ENG-006
 実行手順:
-1. `scripts/check_licenses.py` による GPL-only 禁止検証
-2. `uv run --with pyinstaller` による `--onedir` ビルド (`Shogi_MCP.exe` + `shogi-mcp-bridge.exe`)
+1. `scripts/check_licenses.py` による Python 依存および Rust エンジンの GPL-only 禁止検証
+2. `cargo build --release --manifest-path engine/Cargo.toml` による `shogi-mcp-engine.exe` ビルド
+3. `uv run --with pyinstaller` による `--onedir` ビルド
+   (`Shogi_MCP.exe` + `shogi-mcp-bridge.exe` + `shogi-mcp-engine.exe`)
    ※ GPL/Bootloader 例外付き PyInstaller を `pyproject.toml` 依存へ混入させないためビルド時のみ実行
-3. `scripts/collect_licenses.py` によるライセンス同梱および除外モジュール未混入検証
-4. `Shogi_MCP.exe --version` および `shogi-mcp-bridge.exe --version` の起動スモーク検証
-5. Inno Setup (`ISCC.exe`) による `Shogi_MCP-Setup-<version>.exe` 生成
+4. `scripts/collect_licenses.py` によるライセンス同梱および除外モジュール未混入検証
+5. `Shogi_MCP.exe`・`shogi-mcp-bridge.exe`・`shogi-mcp-engine.exe` の起動スモーク検証
+6. Inno Setup (`ISCC.exe`) による `Shogi_MCP-Setup-<version>.exe` 生成
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from check_licenses import check_installed_distributions
+from check_licenses import check_installed_distributions, check_rust_engine_license
 from collect_licenses import generate_license_bundle, verify_distribution_dir
 
 
@@ -179,6 +182,36 @@ def _smoke_test_gui_embedded_mcp(
                     proc.wait(timeout=5.0)
 
 
+def _smoke_test_rust_engine(
+    engine_exe: Path,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> None:
+    """同梱された `shogi-mcp-engine.exe` が USI ハンドシェイクに応答し正常終了することを検証する."""
+    proc = subprocess.run(
+        [str(engine_exe)],
+        input="usi\nisready\nquit\n",
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_SMOKE_TEST_TIMEOUT_SEC,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"shogi-mcp-engine.exe の USI スモーク検証が異常終了しました: exit={proc.returncode}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    if "usiok" not in proc.stdout or "readyok" not in proc.stdout:
+        raise RuntimeError(
+            "shogi-mcp-engine.exe が usiok / readyok を返しませんでした:\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+
 def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
     """ビルド済み単体実行ファイルが Python 環境非依存で起動・応答することを検証する."""
     env = {k: v for k, v in os.environ.items() if k not in _CLEAN_ENV_DROP_KEYS}
@@ -227,6 +260,24 @@ def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
     # GUI 本体 (console=False): コンソール非接続起動で内蔵 MCP サーバが応答することを検証
     _smoke_test_gui_embedded_mcp(gui_exe, cwd=dist_dir, env=env)
 
+    # 内蔵将棋エンジン (shogi-mcp-engine.exe): USI ハンドシェイク・終了スモーク検証
+    engine_exe = dist_dir / "shogi-mcp-engine.exe"
+    _smoke_test_rust_engine(engine_exe, cwd=dist_dir, env=env)
+
+
+def build_rust_engine(project_root: Path) -> Path:
+    """同梱用の自作 Rust 将棋エンジン (`shogi-mcp-engine.exe`) を release ビルドしてパスを返す."""
+    manifest_path = project_root / "engine" / "Cargo.toml"
+    _run_checked(
+        ["cargo", "build", "--release", "--manifest-path", str(manifest_path)],
+        cwd=project_root,
+    )
+    exe_name = "shogi-mcp-engine.exe" if sys.platform == "win32" else "shogi-mcp-engine"
+    built_exe = project_root / "engine" / "target" / "release" / exe_name
+    if not built_exe.is_file():
+        raise FileNotFoundError(f"Rust 将棋エンジンビルド成果物が見つかりません: {built_exe}")
+    return built_exe
+
 
 def build_distribution(
     project_root: Path,
@@ -244,14 +295,15 @@ def build_distribution(
     version = read_project_version(project_root)
     dist_dir = project_root / "dist" / "Shogi_MCP"
 
-    # 1. GPL-only 禁止チェック
-    violations = check_installed_distributions()
+    # 1. GPL-only 禁止チェック（Python 依存 + Rust エンジン）
+    violations = check_installed_distributions() + check_rust_engine_license(project_root)
     if violations:
         details = "; ".join(f"{v.package}=={v.version}: {v.reason}" for v in violations)
         raise RuntimeError(f"ライセンス検証失敗: {details}")
 
-    # 2. PyInstaller --onedir ビルド
+    # 2. Rust 将棋エンジン release ビルド + PyInstaller --onedir ビルド
     if not skip_pyinstaller:
+        engine_exe = build_rust_engine(project_root)
         spec_file = project_root / "packaging" / "shogi_mcp.spec"
         _run_checked(
             [
@@ -266,6 +318,10 @@ def build_distribution(
             ],
             cwd=project_root,
         )
+        # spec 側での同梱に加え、万一配置漏れがあっても dist_dir 直下へ確実に配置する
+        bundled_engine = dist_dir / engine_exe.name
+        if not bundled_engine.is_file():
+            shutil.copy2(engine_exe, bundled_engine)
 
     # 3. ライセンス同梱・検証
     generate_license_bundle(dist_dir, project_root=project_root)

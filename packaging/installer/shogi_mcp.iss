@@ -9,7 +9,7 @@
 #define MyAppPublisher "taketonnbo"
 #define MyAppURL "https://github.com/taketonnbo/Shogi_MCP"
 #define MyAppExeName "Shogi_MCP.exe"
-; shogi-mcp-bridge.exe も [Files] の dist\Shogi_MCP\* 経由で {app} 直下へ同梱される
+; shogi-mcp-bridge.exe・shogi-mcp-engine.exe も [Files] の dist\Shogi_MCP\* 経由で {app} 直下へ同梱される
 
 [Setup]
 AppId={{9F2B7C6A-8D1E-4A5F-9B0C-3E4D5F6A7B8C}
@@ -44,7 +44,7 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; PyInstaller --onedir 出力（Shogi_MCP.exe, shogi-mcp-bridge.exe, _internal\, LICENSE, THIRD_PARTY_LICENSES.txt, licenses\）
+; PyInstaller --onedir 出力（Shogi_MCP.exe, shogi-mcp-bridge.exe, shogi-mcp-engine.exe, _internal\, LICENSE, THIRD_PARTY_LICENSES.txt, licenses\）
 Source: "..\..\dist\Shogi_MCP\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

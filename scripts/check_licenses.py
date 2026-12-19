@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
+import subprocess
 import sys
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 # 禁止ライセンス判定パターン（LGPL は前処理で除外したうえで評価する）
 _FORBIDDEN_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -206,20 +209,150 @@ def check_installed_distributions() -> list[LicenseViolation]:
     return sorted(violations, key=lambda v: v.package.lower())
 
 
+def check_rust_engine_license(project_root: Path | None = None) -> list[LicenseViolation]:
+    """同梱 Rust 将棋エンジン (`engine/Cargo.toml`) のライセンス整合性を検証する."""
+    root = project_root if project_root is not None else Path(__file__).resolve().parent.parent
+    cargo_toml = root / "engine" / "Cargo.toml"
+    if not cargo_toml.is_file():
+        return []
+
+    violations: list[LicenseViolation] = []
+    try:
+        manifest = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return [
+            LicenseViolation(
+                package="shogi-mcp-engine",
+                version="unknown",
+                license_text="",
+                reason=f"engine/Cargo.toml の読み込みに失敗しました: {exc}",
+            )
+        ]
+
+    pkg = manifest.get("package", {})
+    pkg_name = str(pkg.get("name") or "shogi-mcp-engine").strip()
+    pkg_version = str(pkg.get("version") or "unknown").strip()
+    pkg_license = str(pkg.get("license") or "").strip()
+
+    if not pkg_license:
+        violations.append(
+            LicenseViolation(
+                package=pkg_name,
+                version=pkg_version,
+                license_text="",
+                reason=(
+                    "engine/Cargo.toml の package.license が未記載です（MIT 互換ライセンス必須）。"
+                ),
+            )
+        )
+    else:
+        allowed, reason = is_license_allowed([pkg_license])
+        if not allowed:
+            violations.append(
+                LicenseViolation(
+                    package=pkg_name,
+                    version=pkg_version,
+                    license_text=pkg_license,
+                    reason=reason,
+                )
+            )
+
+    # 外部クレート依存が存在する場合は Cargo.lock / cargo metadata で全クレートのライセンスを検証
+    cargo_lock = root / "engine" / "Cargo.lock"
+    external_pkgs: list[tuple[str, str]] = []
+    if cargo_lock.is_file():
+        try:
+            lock_data = tomllib.loads(cargo_lock.read_text(encoding="utf-8"))
+            for entry in lock_data.get("package", []):
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name") or "").strip()
+                ver = str(entry.get("version") or "unknown").strip()
+                if name and name != pkg_name:
+                    external_pkgs.append((name, ver))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            violations.append(
+                LicenseViolation(
+                    package=pkg_name,
+                    version=pkg_version,
+                    license_text="",
+                    reason=f"engine/Cargo.lock の読み込みに失敗しました: {exc}",
+                )
+            )
+
+    if external_pkgs:
+        try:
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--manifest-path",
+                    str(cargo_toml),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=True,
+            )
+            import json
+
+            meta = json.loads(proc.stdout)
+            for crate in meta.get("packages", []):
+                cname = str(crate.get("name") or "unknown")
+                cver = str(crate.get("version") or "unknown")
+                clic = str(crate.get("license") or "").strip()
+                if not clic:
+                    violations.append(
+                        LicenseViolation(
+                            package=f"cargo:{cname}",
+                            version=cver,
+                            license_text="",
+                            reason="Rust 依存クレートの license メタデータが未記載です。",
+                        )
+                    )
+                    continue
+                ok, creason = is_license_allowed([clic])
+                if not ok:
+                    violations.append(
+                        LicenseViolation(
+                            package=f"cargo:{cname}",
+                            version=cver,
+                            license_text=clic,
+                            reason=creason,
+                        )
+                    )
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            for ename, ever in external_pkgs:
+                violations.append(
+                    LicenseViolation(
+                        package=f"cargo:{ename}",
+                        version=ever,
+                        license_text="",
+                        reason=f"Rust 外部依存クレートのライセンス検証に失敗しました: {exc}",
+                    )
+                )
+
+    return violations
+
+
 def main() -> int:
     """CLI エントリポイント."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if callable(reconfigure):
         reconfigure(encoding="utf-8", errors="replace")
 
-    violations = check_installed_distributions()
+    violations = check_installed_distributions() + check_rust_engine_license()
     if violations:
         print("[FAIL] 禁止ライセンス (GPL/AGPL/SSPL 等) の依存パッケージを検出しました:")
         for v in violations:
             print(f"  - {v.package}=={v.version}: {v.reason} ({v.license_text})")
         return 1
 
-    print("[PASS] ライセンス整合性検証合格 (CN-APP-004: 禁止ライセンス依存 0 件)")
+    print("[PASS] ライセンス整合性検証合格 (CN-APP-004, CN-ENG-INV-003: 禁止ライセンス依存 0 件)")
     return 0
 
 

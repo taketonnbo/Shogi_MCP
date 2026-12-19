@@ -1,9 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller --onedir 配布ビルド設定 (CN-APP-001, CN-APP-004, CN-APP-005).
+"""PyInstaller --onedir 配布ビルド設定 (CN-APP-001, CN-APP-004, CN-APP-005, CN-ENG-006).
 
-`Shogi_MCP.exe`（デスクトップ GUI）および `shogi-mcp-bridge.exe`（stdio ブリッジ CLI）を
-単一の `--onedir` フォルダ `dist/Shogi_MCP/` へまとめ、PySide6 / Qt 6 の LGPL-3.0 動的リンクを
-維持しつつ不要な `QtWebEngine*` / `QtPdf*` モジュールを明示除外する。
+`Shogi_MCP.exe`（デスクトップ GUI）・`shogi-mcp-bridge.exe`（stdio ブリッジ CLI）・
+`shogi-mcp-engine.exe`（内蔵 Rust 将棋エンジン）を単一の `--onedir` フォルダ
+`dist/Shogi_MCP/` へまとめ、PySide6 / Qt 6 の LGPL-3.0 動的リンクを維持しつつ不要な
+`QtWebEngine*` / `QtPdf*` モジュールを明示除外する。
 """
 
 from pathlib import Path
@@ -14,6 +15,12 @@ PERSONA_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "personas"
 GUI_DATAS = (
     [(str(PERSONA_ASSETS_DIR), "shogi_mcp/assets/personas")]
     if PERSONA_ASSETS_DIR.is_dir()
+    else []
+)
+ENGINE_RELEASE_EXE = PROJECT_ROOT / "engine" / "target" / "release" / "shogi-mcp-engine.exe"
+ENGINE_TOC = (
+    [("shogi-mcp-engine.exe", str(ENGINE_RELEASE_EXE), "BINARY")]
+    if ENGINE_RELEASE_EXE.is_file()
     else []
 )
 
@@ -154,6 +161,7 @@ coll = COLLECT(  # noqa: F821
     bridge_exe,
     bridge_a.binaries,
     bridge_a.datas,
+    ENGINE_TOC,
     strip=False,
     upx=False,
     name="Shogi_MCP",
