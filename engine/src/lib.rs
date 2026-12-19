@@ -1,6 +1,17 @@
 //! Core library for the `shogi-mcp-engine` USI Shogi engine.
 
+pub mod bitboard;
+pub mod board;
+pub mod movegen;
+pub mod position;
+pub mod sfen;
+pub mod types;
+pub mod zobrist;
+
 use std::io::{self, BufRead, Write};
+
+use crate::movegen::generate_legal_moves;
+use crate::position::Position;
 
 /// Display name of the engine reported in USI `id name`.
 pub const ENGINE_NAME: &str = "shogi-mcp-engine";
@@ -79,6 +90,63 @@ pub fn run_usi_loop<R: BufRead, W: Write>(mut reader: R, writer: &mut W) -> io::
     Ok(())
 }
 
+/// Batch mode for cross-checking legal move generation: reads one SFEN per line from `reader`
+/// and writes the sorted, space-separated USI legal moves (or `ERROR <msg>`) to `writer`.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if reading from `reader` or writing/flushing to `writer` fails.
+pub fn run_legal_moves_batch<R: BufRead, W: Write>(
+    mut reader: R,
+    writer: &mut W,
+) -> io::Result<()> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let bytes_read = reader.read_line(&mut line)?;
+        if bytes_read == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match Position::from_sfen(trimmed) {
+            Ok(pos) => {
+                let mut usi_moves: Vec<String> = generate_legal_moves(&pos)
+                    .into_iter()
+                    .map(types::Move::to_usi)
+                    .collect();
+                usi_moves.sort();
+                writeln!(writer, "{}", usi_moves.join(" "))?;
+            }
+            Err(err) => {
+                writeln!(writer, "ERROR {err}")?;
+            }
+        }
+    }
+    writer.flush()
+}
+
+/// Computes the exact number of legal leaf nodes at `depth` plies from `pos` (Perft).
+#[must_use]
+pub fn perft(pos: &mut Position, depth: u32) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+    let moves = generate_legal_moves(pos);
+    if depth == 1 {
+        return moves.len() as u64;
+    }
+    let mut nodes = 0u64;
+    for mv in moves {
+        let undo = pos.make_move(mv);
+        nodes += perft(pos, depth - 1);
+        pos.unmake_move(mv, undo);
+    }
+    nodes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +222,18 @@ mod tests {
                 "readyok".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn run_legal_moves_batch_outputs_sorted_startpos_moves() {
+        let input = Cursor::new(format!("{}\n", sfen::STARTPOS_SFEN));
+        let mut output = Vec::new();
+        run_legal_moves_batch(input, &mut output).expect("batch mode should succeed");
+        let text = String::from_utf8(output).expect("valid utf-8");
+        let moves: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(moves.len(), 30);
+        let mut sorted = moves.clone();
+        sorted.sort_unstable();
+        assert_eq!(moves, sorted);
     }
 }
