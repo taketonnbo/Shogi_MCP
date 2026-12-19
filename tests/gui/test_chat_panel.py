@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtWidgets import QApplication
 
 from shogi_mcp.domain import ChatMessage, Participant
-from shogi_mcp.gui import ChatFontSize, ChatPanel, build_app_stylesheet
+from shogi_mcp.gui import ChatFontSize, ChatInputEdit, ChatPanel, build_app_stylesheet
 from shogi_mcp.gui.chat_panel import CHAT_FONT_SIZE_SETTINGS_KEY
 
 
@@ -182,3 +183,101 @@ def test_theme_stylesheet_defines_font_size_segment_five_states() -> None:
     assert 'QPushButton[btnRole="fontSizeOption"][selected="true"]' in qss
     assert 'QPushButton[btnRole="fontSizeOption"][selected="true"]:hover' in qss
     assert 'QPushButton[btnRole="fontSizeOption"]:disabled' in qss
+
+
+def test_chat_composer_multiline_enter_submit_shift_enter_newline_and_ime_guard(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """Shift+Enter 改行・Enter 送信・空白改行のみ抑止・IME 変換中 Enter 保護を検証する."""
+    panel = ChatPanel(settings=_make_settings(tmp_path, "composer_keys.ini"))
+    qtbot.addWidget(panel)
+    panel.show()
+
+    assert isinstance(panel.input_edit, ChatInputEdit)
+    submitted: list[str] = []
+    panel.message_submitted.connect(submitted.append)
+
+    panel.input_edit.setFocus()
+    QApplication.processEvents()
+
+    # 1. 空白・改行のみは Enter でも送信ボタンでも抑止される
+    panel.input_edit.setPlainText("   \n  \n ")
+    qtbot.keyClick(panel.input_edit, Qt.Key.Key_Return)
+    qtbot.mouseClick(panel.send_button, Qt.MouseButton.LeftButton)
+    assert submitted == []
+
+    # 2. Shift+Enter で改行が入り送信されない
+    panel.input_edit.setPlainText("1行目の感想")
+    cursor = panel.input_edit.textCursor()
+    cursor.movePosition(cursor.MoveOperation.End)
+    panel.input_edit.setTextCursor(cursor)
+    qtbot.keyClick(panel.input_edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert submitted == []
+    assert panel.input_edit.toPlainText() == "1行目の感想\n"
+
+    panel.input_edit.insertPlainText("2行目の質問")
+
+    # 3. IME 変換未確定中の Enter では誤送信しない
+    QApplication.sendEvent(panel.input_edit, QInputMethodEvent("へんかん", []))
+    qtbot.keyClick(panel.input_edit, Qt.Key.Key_Return)
+    assert submitted == []
+
+    # 4. IME 変換終了後の Enter で複数行テキストが送信され、入力欄がクリアされる
+    QApplication.sendEvent(panel.input_edit, QInputMethodEvent("", []))
+    panel.input_edit.setPlainText("1行目の感想\n2行目の質問")
+    qtbot.keyClick(panel.input_edit, Qt.Key.Key_Return)
+    assert submitted == ["1行目の感想\n2行目の質問"]
+    assert panel.input_edit.toPlainText() == ""
+
+
+def test_chat_composer_focus_card_send_button_icon_and_font_height_scaling(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """一体型カード・フォーカス枠線連動・送信ピルボタンアイコン・文字サイズ連動高さを検証する."""
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        app.setStyleSheet(build_app_stylesheet())
+
+    panel = ChatPanel(settings=_make_settings(tmp_path, "composer_ui.ini"))
+    qtbot.addWidget(panel)
+    panel.show()
+
+    assert panel.composer_frame.property("panelRole") == "chatComposer"
+    assert panel.composer_divider.property("panelRole") == "chatComposerDivider"
+    assert panel.composer_hint_label.property("labelRole") == "composerHint"
+    assert "Shift+Enter" in panel.composer_hint_label.text()
+    assert panel.send_button.property("btnRole") == "chatSend"
+    assert panel.send_button.text() == "送信"
+    assert not panel.send_button.icon().isNull()
+
+    # フォーカスイン／アウトでコンポーザーカードの focused プロパティが連動すること
+    panel.activateWindow()
+    panel.input_edit.setFocus()
+    QApplication.processEvents()
+    assert panel.composer_frame.property("focused") == "true"
+
+    panel.send_button.setFocus()
+    QApplication.processEvents()
+    assert panel.composer_frame.property("focused") == "false"
+
+    # 文字サイズ変更に連動して入力欄の高さが 3 行相当で追従すること
+    qtbot.mouseClick(panel.font_size_buttons[ChatFontSize.SMALL], Qt.MouseButton.LeftButton)
+    small_height = panel.input_edit.height()
+    qtbot.mouseClick(panel.font_size_buttons[ChatFontSize.XLARGE], Qt.MouseButton.LeftButton)
+    xlarge_height = panel.input_edit.height()
+    assert small_height >= 55
+    assert xlarge_height > small_height
+
+
+def test_theme_stylesheet_defines_composer_tokens() -> None:
+    """テーマ QSS に一体型コンポーザー用スタイルが定義され旧 QLineEdit 指定が置換されていること."""
+    qss = build_app_stylesheet()
+    assert 'QFrame[panelRole="chatComposer"]' in qss
+    assert 'QFrame[panelRole="chatComposer"][focused="true"]' in qss
+    assert 'QFrame[panelRole="chatComposerDivider"]' in qss
+    assert 'QLabel[labelRole="composerHint"]' in qss
+    assert 'QPlainTextEdit[inputRole="chatInput"]' in qss
+    assert 'QLineEdit[inputRole="chatInput"]' not in qss
+    assert 'QPushButton[btnRole="chatSend"]' in qss
