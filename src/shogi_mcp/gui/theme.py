@@ -240,6 +240,18 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
     }}
 
+    QFrame[panelRole="personaProfileStanding"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 12px;
+    }}
+
+    QScrollArea[scrollRole="personaProfileScroll"],
+    QScrollArea[scrollRole="personaProfileScroll"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
+    }}
+
     QFrame[panelRole="boardFrame"] {{
         background-color: transparent;
         border: none;
@@ -818,6 +830,77 @@ def build_app_stylesheet() -> str:
         color: {t["text-primary"]};
         font-size: 12px;
         background-color: transparent;
+    }}
+
+    QLabel[labelRole="personaProfileTitle"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 20px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="personaProfileBody"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    /* チャット・駒台用クリック可能丸形アバターボタン（Default / Hover / Pressed / Disabled） */
+    QPushButton[btnRole="personaAvatar"] {{
+        background-color: transparent;
+        border: 2px solid {t["persona-avatar-ring"]};
+        border-radius: 18px;
+        padding: 0px;
+    }}
+    QPushButton[btnRole="personaAvatar"]:hover {{
+        background-color: {t["accent-primary-soft"]};
+        border: 2px solid {t["persona-avatar-ring-hover"]};
+    }}
+    QPushButton[btnRole="personaAvatar"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        border: 2px solid {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="personaAvatar"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="personaHeaderChip"] {{
+        background-color: transparent;
+        color: {t["text-primary"]};
+        border: 1px solid transparent;
+        border-radius: 15px;
+        padding: 2px 8px 2px 3px;
+        font-weight: bold;
+        font-size: 13px;
+        text-align: left;
+    }}
+    QPushButton[btnRole="personaHeaderChip"]:hover {{
+        background-color: {t["accent-primary-soft"]};
+        border: 1px solid {t["persona-avatar-ring-hover"]};
+        color: {t["status-connected-text"]};
+    }}
+    QPushButton[btnRole="personaHeaderChip"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        border: 1px solid {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="personaHeaderChip"]:disabled {{
+        color: {t["text-disabled"]};
+    }}
+
+    QPushButton[btnRole="komadaiAvatar"] {{
+        background-color: transparent;
+        border: 1px solid {t["komadai-border"]};
+        border-radius: 12px;
+        padding: 0px;
+    }}
+    QPushButton[btnRole="komadaiAvatar"]:hover {{
+        background-color: {t["accent-primary-soft"]};
+        border: 2px solid {t["persona-avatar-ring-hover"]};
+    }}
+    QPushButton[btnRole="komadaiAvatar"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        border: 2px solid {t["accent-primary-pressed"]};
     }}
 
     QSlider::groove:horizontal {{
