@@ -16,7 +16,7 @@ GUI メインスレッドを一切ブロックしない専用バックグラウ�
 ```mermaid
 flowchart LR
     Bridge["stdio_bridge (CLI 透過プロキシ)"] --> HttpRunner["EmbeddedMcpServer (uvicorn スレッド)"]
-    HttpRunner --> Tracker["ASGI 接続追跡ミドルウェア / _McpSessionTracker"]
+    HttpRunner --> Tracker["activity_tracker (ASGI 接続追跡 / _McpSessionTracker)"]
     Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 7ツール)"]
     McpSrv --> Schemas["schemas (JSON シリアライザ)"]
     McpSrv --> AppSvc["GameApplicationService (Application)"]
@@ -28,7 +28,7 @@ flowchart LR
 | コンポーネント名 | レイヤー | 責務（1〜2行） |
 | :--- | :--- | :--- |
 | `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働・安全な終了回収に加え、`get_connection_state()` / `subscribe_connection_state()` で接続状態スナップショット取得・購読を提供する |
-| `McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware` | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
+| `activity_tracker`（`McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware`） | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
 | `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 7 公開ツールを登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
 | `schemas` | MCP Server | 対局スナップショット・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
 | `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
@@ -83,7 +83,7 @@ sequenceDiagram
 - **AI エージェント接続状態・セッション追跡ライフサイクル**:
   - `_McpActivityTrackingMiddleware` は `POST /mcp` のリクエストボディを上限（64 KiB）内で非破壊バッファリング＋リプレイ透過しつつ JSON-RPC `initialize` から `params.clientInfo.name` を抽出する（未指定・空白時は `DEFAULT_CLIENT_NAME = "MCP クライアント"` へフォールバック）。
   - レスポンス開始ヘッダ（`2xx` の `Mcp-Session-Id`）およびリクエストヘッダの `Mcp-Session-Id` に基づき `_McpSessionTracker` がアクティブセッション・最終通信時刻（UTC `last_activity_at`）・`in_flight_count` を `RLock` 下で管理し、状態差分がある場合のみ FIFO キュー経由でロック外直列配信する。
-  - `wait_for_turn` 待機中や SSE ストリーム維持中は `in_flight_count > 0` として無通信タイムアウト回収から保護し、セッション ID を伴わないステートレス JSON-RPC 呼び出しも処理中は接続中（`agent_connected=True`）として扱う。
+  - `wait_for_turn` 待機中や SSE ストリーム維持中は `in_flight_count > 0` として無通信タイムアウト回収から保護する。また、`Mcp-Session-Id` を伴わないステートレス JSON-RPC `POST` 呼び出しのみ処理中を接続中（`agent_connected=True`）として扱い、未知・失効済みの `Mcp-Session-Id` 付き `POST`（`404` 応答）による一時的な誤接続通知を防止する。
   - `DELETE /mcp` 受信時・`404` 応答によるセッション失効検知時・またはバックグラウンド定期クリーンアップタスクによる無通信タイムアウト（既定 `1800` 秒、MCP SDK の `session_idle_timeout` と一致）超過時にセッションを除去して接続状態を更新する。
 
 ---
