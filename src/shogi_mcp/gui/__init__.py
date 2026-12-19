@@ -8,7 +8,8 @@ from shogi_mcp.gui.bridge import (
     McpConnectionSignalBridge,
 )
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
-from shogi_mcp.gui.chat_panel import ChatPanel
+from shogi_mcp.gui.chat_panel import ChatBubbleCard, ChatPanel
+from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
 from shogi_mcp.gui.home_view import HomeView
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
@@ -30,11 +31,13 @@ from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
 
 __all__ = [
     "CapturedPiecesWidget",
+    "ChatBubbleCard",
     "ChatPanel",
     "ConfirmCallback",
     "ConnectionBadgeState",
     "ConnectionInfoListener",
     "ConnectionInfoSubscriber",
+    "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
     "HomeView",
@@ -54,5 +57,6 @@ __all__ = [
     "build_piece_polygon",
     "draw_shogi_piece",
     "format_game_result_ja",
+    "format_overlay_headline_ja",
     "token_color",
 ]
