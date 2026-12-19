@@ -93,6 +93,11 @@ class NewGameDialog(QDialog):
         """選択・編集されているキャラクター設定を返す."""
         return self.persona_selector.settings
 
+    @property
+    def has_staged_persona_images(self) -> bool:
+        """未コミットのカスタム立ち絵・アイコン変更がある場合は True を返す."""
+        return self.persona_selector.has_staged_images
+
     def commit_staged_persona_images(
         self,
         store: PersonaSettingsStore | None = None,

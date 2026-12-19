@@ -307,20 +307,27 @@ class ShogiMainWindow(QMainWindow):
         """現在適用中のキャラクター設定を返す."""
         return self._persona_settings
 
-    def _on_persona_settings_changed(self, settings: object) -> None:
+    def _on_persona_settings_changed(
+        self,
+        settings: object,
+        *,
+        force_refresh: bool = False,
+    ) -> None:
         """ホーム画面・新規対局ダイアログでのキャラクター変更をサービスとストアへ反映する."""
         if not isinstance(settings, PersonaSettings):
             return
         self._persona_settings = settings
+        if force_refresh:
+            self._persona_asset_loader.clear_cache()
         if self._persona_store is not None:
             try:
                 self._persona_store.save(settings)
             except OSError:
                 logger.exception("キャラクター設定の保存に失敗しました。")
         persona = settings.resolve_active_persona()
-        if self._service.get_persona() != persona:
+        if force_refresh or self._service.get_persona() != persona:
             self._service.set_persona(persona)
-        if self.home_view.persona_settings != settings:
+        if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
 
     def _on_persona_changed(self, persona: object) -> None:
@@ -656,13 +663,14 @@ class ShogiMainWindow(QMainWindow):
                 return
 
         if pending_dialog is not None:
+            had_staged = pending_dialog.has_staged_persona_images
             try:
                 chosen_persona = pending_dialog.commit_staged_persona_images(self._persona_store)
             except (OSError, ValueError) as exc:
                 self.statusBar().showMessage(f"キャラクター画像の保存に失敗しました: {exc}", 5000)
                 return
-            if chosen_persona != self._persona_settings:
-                self._on_persona_settings_changed(chosen_persona)
+            if had_staged or chosen_persona != self._persona_settings:
+                self._on_persona_settings_changed(chosen_persona, force_refresh=had_staged)
 
         try:
             snapshot = self._service.start_new_game(

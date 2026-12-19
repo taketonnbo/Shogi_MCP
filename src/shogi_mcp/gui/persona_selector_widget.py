@@ -278,6 +278,11 @@ class PersonaSelectorWidget(QWidget):
         """現在選択中の有効な `AgentPersona` を返す."""
         return self._settings.resolve_active_persona()
 
+    @property
+    def has_staged_images(self) -> bool:
+        """遅延書き込みモードで未コミットの立ち絵・アイコン変更が存在すれば True を返す."""
+        return self._staged_standing_source is not None or self._staged_avatar_image is not None
+
     def set_settings(self, settings: PersonaSettings, *, emit: bool = False) -> None:
         """外部から `PersonaSettings` を反映し、全カード・詳細表示を同期する."""
         self._syncing = True
