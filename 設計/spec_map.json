@@ -120,14 +120,18 @@
     {
       "name": "rust-shogi-engine",
       "code_patterns": [
-        "engine/**"
+        "engine/**",
+        "src/shogi_mcp/engine/**"
       ],
       "primary_specs": [
         "設計/基本設計/機能仕様/自作将棋エンジン.md",
         "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md",
         "設計/詳細設計/機能別/自作将棋エンジン.md"
       ],
-      "related_specs": []
+      "related_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md",
+        "設計/基本設計/機能仕様/MCP連携・自動応答対局.md"
+      ]
     }
   ]
 }
