@@ -10,7 +10,7 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QAbstractSlider, QApplication, QWidget
 
 from shogi_mcp.application import GameApplicationService
 from shogi_mcp.domain import GameEndReason, GameResult, Participant, Square, Turn
@@ -672,6 +672,18 @@ def test_chat_bubbles_alignment_move_tag_and_disconnected_guide_bar(qtbot: Any) 
             ),
             timeout=3000,
         )
+
+        # ユーザー手動スクロール後は自動追従が解除され、最下部へ強制移動しないこと
+        scrollbar = window.chat_panel._scroll.verticalScrollBar()
+        max_before = scrollbar.maximum()
+        scrollbar.triggerAction(QAbstractSlider.SliderAction.SliderPageStepSub)
+        scrolled_up_pos = scrollbar.value()
+        assert scrolled_up_pos < max_before
+        assert window.chat_panel._pending_scroll_to_bottom is False
+
+        window.chat_panel._scroll_to_bottom()
+        window.chat_panel._on_scroll_range_changed(0, max_before + 40)
+        assert scrollbar.value() == scrolled_up_pos
         assert not window.chat_panel.grab().isNull()
     finally:
         window.close()
@@ -762,18 +774,42 @@ def test_game_over_overlay_actions_dismiss_guard_and_resize_follow(qtbot: Any) -
         assert service.get_snapshot().human_turn is Turn.GOTE
         assert not service.get_snapshot().is_finished
 
-        # 4. 終局オーバーレイは Escape キーでも閉じられ、再表示後の「ホームへ戻る」でホーム遷移する
+        # 4. チャット入力欄へフォーカス中に終局しても、オーバーレイへフォーカスが移り
+        #    QApplication.focusWidget() への Escape で閉じ、背面入力欄へキーが漏れないこと
+        window.activateWindow()
+        window.chat_panel.input_edit.clear()
+        window.chat_panel.input_edit.setFocus()
+        QApplication.processEvents()
+        assert QApplication.focusWidget() is window.chat_panel.input_edit
+
         service.resign(Participant.HUMAN)
         qtbot.waitUntil(lambda: overlay.isVisible(), timeout=3000)
-        qtbot.keyClick(overlay, Qt.Key.Key_Escape)
+        QApplication.processEvents()
+        focused = QApplication.focusWidget()
+        assert focused is overlay
+
+        # オーバーレイ表示中の文字キー入力は背面のチャット入力欄へ漏れないこと
+        qtbot.keyClick(focused, Qt.Key.Key_A)
+        assert window.chat_panel.input_edit.text() == ""
+
+        # QApplication.focusWidget() への Escape 送出でオーバーレイが閉じること
+        qtbot.keyClick(focused, Qt.Key.Key_Escape)
         assert not overlay.isVisible()
 
+        # ホーム画面表示中に終局→対局画面へ切り替えたときもオーバーレイへフォーカスが移ること
         overlay.show_result(
             GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),
             human_turn=Turn.GOTE,
             move_count=0,
         )
+        window.show_home_view()
+        window.home_view.start_game_button.setFocus()
+        QApplication.processEvents()
+        window.show_game_view()
+        QApplication.processEvents()
         assert overlay.isVisible()
+        assert QApplication.focusWidget() is overlay
+
         qtbot.mouseClick(overlay.home_button, Qt.MouseButton.LeftButton)
         assert not overlay.isVisible()
         assert window.is_home_view_active
