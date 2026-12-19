@@ -346,6 +346,8 @@ async def test_mcp_http_chat_received_during_human_turn_and_continue_wait() -> N
                 t_chat.cancel()
 
             assert chat_wait["status"] == "chat_received"
+            assert "send_chat_message" in chat_wait["next_action"]
+            assert "wait_for_turn" in chat_wait["next_action"]
             assert chat_wait["game_state"]["status"] == "human_turn"
             assert chat_wait["game_state"]["is_agent_turn"] is False
             assert chat_wait["game_state"]["move_number"] == 0
@@ -782,3 +784,21 @@ async def test_mcp_instructions_tool_descriptions_and_next_action_guidance() -> 
             assert finished_wait["status"] == "game_finished"
             assert "終了" in finished_wait["next_action"]
             assert "wait_for_turn" not in finished_wait["next_action"]
+
+            # 11. 古い expected_game_id で新対局が既に終局済みの場合も終了案内となる
+            stale_finished = _extract_payload(
+                await session.call_tool(
+                    "wait_for_turn", {"timeout_sec": 1.0, "expected_game_id": 1}
+                )
+            )
+            assert stale_finished["status"] == "game_restarted"
+            assert "終了" in stale_finished["reason"]
+            assert "終了" in stale_finished["next_action"]
+            assert "wait_for_turn" not in stale_finished["next_action"]
+
+            # 12. invalid_parameter 時も next_action で再呼び出しを案内する
+            invalid_wait = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": -1.0})
+            )
+            assert invalid_wait["status"] == "invalid_parameter"
+            assert "wait_for_turn" in invalid_wait["next_action"]
