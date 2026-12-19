@@ -281,3 +281,34 @@ def test_theme_stylesheet_defines_composer_tokens() -> None:
     assert 'QPlainTextEdit[inputRole="chatInput"]' in qss
     assert 'QLineEdit[inputRole="chatInput"]' not in qss
     assert 'QPushButton[btnRole="chatSend"]' in qss
+
+
+def test_chat_input_hides_placeholder_during_ime_preedit(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """IME 変換未確定中（preedit）にプレースホルダーが重なって二重表示されないことを検証する."""
+    panel = ChatPanel(settings=_make_settings(tmp_path, "ime_placeholder.ini"))
+    qtbot.addWidget(panel)
+    panel.show()
+
+    expected_placeholder = "AI エージェントへメッセージを入力..."
+    assert panel.input_edit.placeholderText() == expected_placeholder
+
+    # IME 未確定文字列の入力中はプレースホルダーを一時非表示にする
+    QApplication.sendEvent(panel.input_edit, QInputMethodEvent("こん", []))
+    assert panel.input_edit.placeholderText() == ""
+
+    # 変換終了（またはキャンセル）でプレースホルダーを復元する
+    QApplication.sendEvent(panel.input_edit, QInputMethodEvent("", []))
+    assert panel.input_edit.placeholderText() == expected_placeholder
+
+    # 変換中にフォーカス喪失した場合もプレースホルダーが復元されること
+    panel.activateWindow()
+    panel.input_edit.setFocus()
+    QApplication.processEvents()
+    QApplication.sendEvent(panel.input_edit, QInputMethodEvent("テスト", []))
+    assert panel.input_edit.placeholderText() == ""
+    panel.send_button.setFocus()
+    QApplication.processEvents()
+    assert panel.input_edit.placeholderText() == expected_placeholder

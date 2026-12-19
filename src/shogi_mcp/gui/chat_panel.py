@@ -151,14 +151,26 @@ class ChatInputEdit(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._is_composing = False
+        self._placeholder_text = "AI エージェントへメッセージを入力..."
         self.setProperty("inputRole", "chatInput")
-        self.setPlaceholderText("AI エージェントへメッセージを入力...")
+        super().setPlaceholderText(self._placeholder_text)
         self.setTabChangesFocus(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def setPlaceholderText(self, placeholderText: str) -> None:
+        """プレースホルダー文言を更新し、IME 未確定中でなければ即時反映する."""
+        self._placeholder_text = placeholderText
+        self._sync_placeholder_visibility()
+
+    def _sync_placeholder_visibility(self) -> None:
+        """IME 変換未確定中（preedit）はプレースホルダーを隠し文字の二重表示を防ぐ."""
+        expected = "" if self._is_composing else self._placeholder_text
+        if self.placeholderText() != expected:
+            super().setPlaceholderText(expected)
 
     def text(self) -> str:
         """入力中のプレーンテキストを返す（単一行 API 互換ヘルパー）."""
@@ -177,8 +189,9 @@ class ChatInputEdit(QPlainTextEdit):
         self.setFixedHeight(target_height)
 
     def inputMethodEvent(self, e: QInputMethodEvent) -> None:
-        """IME 変換未確定中かどうかを追跡し変換確定 Enter での誤送信を防ぐ."""
+        """IME 変換未確定中を追跡し、誤送信とプレースホルダー重複表示を防ぐ."""
         self._is_composing = bool(e.preeditString())
+        self._sync_placeholder_visibility()
         super().inputMethodEvent(e)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
@@ -207,7 +220,10 @@ class ChatInputEdit(QPlainTextEdit):
         self.focus_changed.emit(True)
 
     def focusOutEvent(self, e: QFocusEvent) -> None:
-        """フォーカス喪失時に親コンポーザーカードへ通知する."""
+        """フォーカス喪失時に IME 状態を初期化し親コンポーザーカードへ通知する."""
+        if self._is_composing:
+            self._is_composing = False
+            self._sync_placeholder_visibility()
         super().focusOutEvent(e)
         self.focus_changed.emit(False)
 
