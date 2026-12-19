@@ -51,6 +51,14 @@ _SERVER_INSTRUCTIONS = (
     "- `game_finished` / `server_shutdown` / `cancelled`: ここで待機ループを終了する"
     "（`game_finished` 時は必要に応じて `send_chat_message` で"
     "感想メッセージを送ってから終了してよい）。"
+    "【キャラクター対話ロールプレイ指針】"
+    "`get_game_state` や `wait_for_turn` の `game_state.agent_persona` が `null` でない場合は、"
+    "`send_chat_message` や `make_move` の `comment` で `agent_persona.name` および "
+    "`agent_persona.roleplay_instruction` に従い、そのキャラクターの性格・口調になりきって"
+    "自然なテンポで人間と対話してください。"
+    "`agent_persona` が `null` の場合はキャラクター指定なしとして自然な口調で対話してください。"
+    "ただし、いかなるキャラクター設定であっても将棋ルール厳守・合法手選択および "
+    "`wait_for_turn` 待機継続プロトコルを最優先とします。"
 )
 
 _MAX_WAIT_TIMEOUT_SEC = 3600.0
