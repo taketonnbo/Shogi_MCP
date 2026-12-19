@@ -514,6 +514,7 @@ def test_persona_profile_dialog_is_read_only_and_hides_internal_terms(qtbot: Any
 
 def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
     qtbot: Any,
+    monkeypatch: Any,
 ) -> None:
     """ChatPanel のヘッダー・AI吹き出し横の丸形アイコン表示とクリック通知を検証する."""
     from datetime import UTC, datetime
@@ -559,13 +560,54 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
     qtbot.mouseClick(panel.agent_avatar_buttons[0], Qt.MouseButton.LeftButton)
     assert clicked_count == 2
 
-    # 長すぎるカスタム名でもヘッダーチップが省略され文字サイズセグメントと競合しないこと
-    from shogi_mcp.application import build_custom_persona
+    # 長すぎるカスタム名でも幅 300px で動的省略され最小幅を超過しないこと
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.gui import PersonaProfileDialog, build_app_stylesheet
 
+    panel.setStyleSheet(build_app_stylesheet())
     long_custom = build_custom_persona(
         CustomPersonaConfig(display_name="とてもとても長いカスタムキャラクター名テスト")
     )
+    panel.resize(300, 500)
     panel.set_persona(long_custom)
-    assert len(panel.header_persona_button.text()) <= 12
+    assert panel.minimumSizeHint().width() <= 300
     assert panel.header_persona_button.text().endswith("…")
+    assert panel.header_persona_button.accessibleName() == (
+        "とてもとても長いカスタムキャラクター名テスト のプロフィールを表示"
+    )
     assert panel.bubbles[1].sender_label.text() == "とてもとても長いカスタムキャラクター名テスト"
+
+    # 標準キャラ・空紹介文カスタムでのプロフィールモーダル表示および PlainText 保護を検証
+    default_dlg = PersonaProfileDialog(get_default_persona())
+    qtbot.addWidget(default_dlg)
+    assert default_dlg.name_label.textFormat() == Qt.TextFormat.PlainText
+    assert default_dlg.subtitle_label.textFormat() == Qt.TextFormat.PlainText
+    assert not default_dlg.subtitle_label.isVisible()
+
+    empty_custom = build_custom_persona(
+        CustomPersonaConfig(display_name="<b>タグ名</b>", profile_text="")
+    )
+    default_dlg.update_persona(empty_custom)
+    assert default_dlg.name_label.text() == "<b>タグ名</b>"
+    assert "設定されていません" in default_dlg.profile_label.text()
+    assert default_dlg.profile_scroll.verticalScrollBar().value() == 0
+
+    # 長大カスタム名でも相手駒台タイトルが省略され、通常着手時に set_persona が重複しないこと
+    svc = GameApplicationService(initial_persona=long_custom)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    assert win.agent_captured_widget.title_text.startswith("とてもとても長いカスタ…")
+    assert "とてもとても長いカスタムキャラクター名テスト" in win.agent_captured_widget.toolTip()
+
+    call_count = 0
+    orig_set_persona = win.chat_panel.set_persona
+
+    def _counting_set_persona(p: Any) -> None:
+        nonlocal call_count
+        call_count += 1
+        orig_set_persona(p)
+
+    monkeypatch.setattr(win.chat_panel, "set_persona", _counting_set_persona)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+    qtbot.wait(30)
+    assert call_count == 0
