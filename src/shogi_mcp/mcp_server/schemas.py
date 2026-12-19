@@ -13,52 +13,73 @@ from shogi_mcp.application import (
 from shogi_mcp.domain import CapturedPieces, ChatMessage, Participant, format_captured_ja
 
 
+def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
+    """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
+    persona = snapshot.agent_persona
+    if not persona.has_roleplay_instruction:
+        return base_action
+    return (
+        f"【キャラクター厳守】あなたは「{persona.display_name}」です。"
+        "通常の AI 口調は使わず、`send_chat_message` や `make_move` / `resign` の "
+        "`comment` は必ず次のキャラクター設定・口調になりきって作成してください: "
+        f"{persona.instruction_prompt} "
+        f"【次に実行すべき操作】{base_action}"
+    )
+
+
 def build_game_state_next_action(snapshot: GameSnapshot) -> str:
     """現在局面に応じたエージェントの次アクション案内を生成する."""
     if snapshot.is_finished:
-        return (
+        base = (
             "対局は終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
             "待機ループを終了してください。"
         )
-    if snapshot.current_participant is Participant.AGENT:
-        return (
+    elif snapshot.current_participant is Participant.AGENT:
+        base = (
             "現在エージェントの手番です。合法手から選んで `make_move`（または `resign`）を"
             "実行し、未終局であれば直後に `wait_for_turn` を呼び出して待機を継続してください。"
         )
-    return (
-        "現在人間の手番です。MCP クライアント側へ返答して終了せず、必要なら "
-        "`send_chat_message` で挨拶・会話した直後に即座に `wait_for_turn` を呼び出して"
-        "待機を継続してください。"
-    )
+    else:
+        base = (
+            "現在人間の手番です。MCP クライアント側へ返答して終了せず、必要なら "
+            "`send_chat_message` で挨拶・会話した直後に即座に `wait_for_turn` を呼び出して"
+            "待機を継続してください。"
+        )
+    return _with_persona_directive(snapshot, base)
 
 
 def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
     """待機結果ステータスに応じたエージェントの次アクション案内を生成する."""
     status = outcome.status
     if status is TurnWaitStatus.TURN_ARRIVED:
-        return (
+        return _with_persona_directive(
+            outcome.snapshot,
             "合法手から選択して `make_move`（または `resign`）を実行し、未終局であれば"
-            "ユーザーへ応答終了せず直後に `wait_for_turn` を再呼び出ししてください。"
+            "ユーザーへ応答終了せず直後に `wait_for_turn` を再呼び出ししてください。",
         )
     if status is TurnWaitStatus.CHAT_RECEIVED:
-        return (
+        return _with_persona_directive(
+            outcome.snapshot,
             "`make_move` は呼ばず、MCP クライアント側へ返答終了せずに `send_chat_message` で"
-            "アプリ内へ返信した直後に即座に `wait_for_turn` を再呼び出ししてください。"
+            "アプリ内へ返信した直後に即座に `wait_for_turn` を再呼び出ししてください。",
         )
     if status is TurnWaitStatus.GAME_RESTARTED:
         if outcome.snapshot.is_finished:
-            return (
+            return _with_persona_directive(
+                outcome.snapshot,
                 "新規対局は既に終局しています。必要に応じて `send_chat_message` で感想を送った"
-                "あと待機ループを終了してください。"
+                "あと待機ループを終了してください。",
             )
         if outcome.snapshot.current_participant is Participant.AGENT:
-            return (
+            return _with_persona_directive(
+                outcome.snapshot,
                 "MCP クライアント側へ返答して終了せず、初手を `make_move` で着手した直後に "
-                "`wait_for_turn` を呼び出して待機を継続してください。"
+                "`wait_for_turn` を呼び出して待機を継続してください。",
             )
-        return (
+        return _with_persona_directive(
+            outcome.snapshot,
             "MCP クライアント側へ返答して終了せず、必要なら `send_chat_message` で挨拶した"
-            "直後に即座に `wait_for_turn` を再呼び出しして人間の初手を待機してください。"
+            "直後に即座に `wait_for_turn` を再呼び出しして人間の初手を待機してください。",
         )
     if status is TurnWaitStatus.TIMEOUT:
         return (
@@ -66,9 +87,10 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
             "`wait_for_turn` を再呼び出しして待機を継続してください。"
         )
     if status is TurnWaitStatus.GAME_FINISHED:
-        return (
+        return _with_persona_directive(
+            outcome.snapshot,
             "対局が終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
-            "待機ループを終了してください。"
+            "待機ループを終了してください。",
         )
     return "待機ループを終了してください。"
 
@@ -210,6 +232,7 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
     return {
         "status": outcome.status.value,
         "reason": outcome.reason,
+        "agent_persona": serialize_agent_persona(outcome.snapshot.agent_persona),
         "next_action": _build_wait_outcome_next_action(outcome),
         "game_state": serialize_game_state(outcome.snapshot),
         "legal_moves": legal,
