@@ -291,9 +291,7 @@ class _McpSessionTracker:
                 rec.in_flight_count += 1
                 rec.last_activity_at = now_utc
                 rec.last_activity_monotonic = now_mono
-                if client_name and (
-                    rec.client_name == DEFAULT_CLIENT_NAME or client_name != DEFAULT_CLIENT_NAME
-                ):
+                if client_name and client_name != DEFAULT_CLIENT_NAME:
                     rec.client_name = client_name
                 self._last_activity_at = now_utc
                 tracked_sid = session_id
@@ -350,10 +348,7 @@ class _McpSessionTracker:
                     else:
                         rec.last_activity_at = now_utc
                         rec.last_activity_monotonic = now_mono
-                        if client_name and (
-                            rec.client_name == DEFAULT_CLIENT_NAME
-                            or client_name != DEFAULT_CLIENT_NAME
-                        ):
+                        if client_name and client_name != DEFAULT_CLIENT_NAME:
                             rec.client_name = client_name
 
                     if new_tracked_sid != effective_sid:
@@ -514,7 +509,7 @@ class _McpActivityTrackingMiddleware:
         tracked_sid, tracked_stateless = self._tracker.begin_request(
             session_id=req_session_id,
             client_name=extracted_client_name,
-            track_stateless=(method == "POST" and is_jsonrpc),
+            track_stateless=(method == "POST" and is_jsonrpc and req_session_id is None),
         )
 
         async def _tracked_send(message: Message) -> None:
