@@ -1,6 +1,6 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-007`, `CN-PLAY-INV-001`〜`003`）
 
 ## 1. 画面概要・画面遷移
@@ -48,6 +48,14 @@ flowchart LR
 |                 | | ☗ 先手（あなた）  | | ☖ 後手（あなた）  | |                 |
 |                 | | 初手を指します    | | AI が初手を指す   | |                 |
 |                 | +-------------------+ +-------------------+ |                 |
+|                 | 対局相手を選択                              |                 |
+|                 | [アリス][セバスチャン][かなで][カスタム][標準]|                 |
+|                 | +-----------------------------------------+ |                 |
+|                 | | [立ち絵] キャラクター名・肩書き         | |                 |
+|                 | |          確定キャラクター紹介文         | |                 |
+|                 | |  ※カスタム時は立ち絵選択・トリミング・  | |                 |
+|                 | |    名前／設定テキスト入力欄へ切替       | |                 |
+|                 | +-----------------------------------------+ |                 |
 |                 | [             対局を開始する              ] |                 |
 |                 | [  進行中の対局に戻る（未終局時のみ表示） ] |                 |
 |                 +---------------------------------------------+                 |
@@ -99,7 +107,8 @@ flowchart LR
 | スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は左（`← ホーム`・アプリ名）、中央（手番ピル＋手数・直前手）、右（`McpStatusBadge`・`新規対局`・`投了`）のミニマル構成 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
-| 手番選択カード・開始／復帰ボタン | `HomeView` (`QPushButton`) | `btnRole="turnCard"`（`selected="true" / "false"`）, `btnRole="primary"`（「対局を開始する」）, `btnRole="secondary"`（「進行中の対局に戻る」） | 選択中 × ホバー分離。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
+| 手番選択カード・開始／復帰ボタン | `HomeView` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="turnCard"`（`selected="true" / "false"`）, `btnRole="primary"`（「対局を開始する」）, `btnRole="secondary"`（「進行中の対局に戻る」） | 選択中 × ホバー分離。縦スクロール対応。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
+| キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`) | `btnRole="personaCard"`（`selected="true" / "false"`）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（アリス／セバスチャン／かなで／カスタム／標準）＋詳細パネル。内部プロンプトや「プリセット」文言は非表示。カスタム時は立ち絵選択→自動トリミング起動＋名前／紹介文入力 |
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画（stretch=1）、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側は常時非操作、自分側は自手番のみ有効 |
@@ -118,8 +127,10 @@ flowchart LR
   - 下部カード（`panelRole="card"`, `labelRole="guideStep"`）: 3 ステップの接続クイックガイド。フッターに `btnRole="primary"`「閉じる」ボタン。表示中もリアルタイム同期更新される。
 - **成り選択ダイアログ（`PromotionDialog`）**:
   - 成り・不成の双方を選択可能な移動時のみ表示。`btnRole="primary"`「成る（成駒名）」、`btnRole="secondary"`「成らない（生駒名）」・「キャンセル」を配置。
-- **新規対局ダイアログ（`NewGameDialog`）**:
-  - 対局画面の「新規対局」ボタン押下時に表示。人間の担当手番を選択するラジオボタン（先手／後手）、`btnRole="primary"`「対局開始」、`btnRole="secondary"`「キャンセル」を配置。
+- **新規対局ダイアログ（`NewGameDialog`, `dialogRole="modal"`）**:
+  - 対局画面の「新規対局」ボタン押下時に表示。人間の担当手番を選択するラジオボタン（先手／後手）、コンパクト構成のキャラクター選択ウィジェット（`PersonaSelectorWidget(compact=True)`）、`btnRole="primary"`「対局開始」、`btnRole="secondary"`「キャンセル」を配置。
+- **丸形アイコントリミングダイアログ（`AvatarCropDialog`, `dialogRole="modal"`）**:
+  - カスタムキャラクターの「立ち絵画像を選択…」直後または「アイコン位置を調整」押下時に表示。左カラムに `AvatarCropCanvas`（`crop-canvas-bg`, `surface-overlay` 半透明マスク, `crop-guide-ring` 円枠）と拡大率スライダー（`1.00x〜3.00x`）・「リセット」ボタン、右カラムに `panelRole="personaPreviewBox"`（ホーム 64px / チャット 36px のリアルタイム仕上がり丸形プレビュー）、フッターに「キャンセル」「この位置で決定」を配置。
 - **確認ダイアログ（`QMessageBox.question`）**:
   - 対局途中での新規対局破棄確認（ホーム画面・対局画面共通）および投了確認に使用（既定フォーカスは `No`）。
 
@@ -147,7 +158,7 @@ flowchart LR
 
 ## 6. インタラクション・画面固有トリガー
 
-- **画面遷移（`HomeView` ⇄ `game_view`）**: ホーム画面で手番カードを選択し「対局を開始する」を押すと新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
+- **画面遷移・キャラクター選択・カスタム丸形トリミング（`HomeView` / `PersonaSelectorWidget` / `AvatarCropDialog` ⇄ `game_view`）**: ホーム画面で手番カードと対局相手キャラクターを選択し「対局を開始する」を押すと、選択内容・カスタム設定をローカルへ永続化・サービス反映したうえで新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。カスタム選択時に立ち絵画像を選ぶと `AvatarCropDialog` が自動起動し、マウスドラッグ（円内空白防止クランプ付き）と拡大率スライダーで丸形アイコン位置を決定できる（キャンセル時は既存設定を非破壊）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
 - **終局リザルトオーバーレイ操作（`GameOverOverlay`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能、「ホームへ戻る」でオーバーレイを閉じてホーム画面へ遷移する。
 - **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
