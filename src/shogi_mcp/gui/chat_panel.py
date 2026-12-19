@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from enum import StrEnum
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QFont,
+    QIcon,
+    QInputMethodEvent,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -17,12 +30,215 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.domain import ChatMessage, Participant
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
+from shogi_mcp.gui.theme import token_color
+
+CHAT_FONT_SIZE_SETTINGS_KEY = "chat/font_size"
+_SETTINGS_ORGANIZATION = "Shogi_MCP"
+_SETTINGS_APPLICATION = "Shogi_MCP"
+
+
+class ChatFontSize(StrEnum):
+    """対話チャットの 4 段階文字サイズプリセット."""
+
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+    XLARGE = "xlarge"
+
+    @property
+    def label(self) -> str:
+        """UI ボタン表示用の短縮日本語ラベルを返す."""
+        return _FONT_SIZE_SPECS[self][0]
+
+    @property
+    def body_px(self) -> int:
+        """吹き出し本文および入力欄のフォントサイズ（px）を返す."""
+        return _FONT_SIZE_SPECS[self][1]
+
+    @property
+    def meta_px(self) -> int:
+        """送信者・時刻・指し手タグのフォントサイズ（px）を返す."""
+        return max(11, round(self.body_px * 0.78))
+
+    @classmethod
+    def from_value(cls, value: object) -> ChatFontSize:
+        """保存値からプリセットを復元し、不正値・未保存時は MEDIUM へフォールバックする."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return cls.MEDIUM
+
+
+_FONT_SIZE_SPECS: dict[ChatFontSize, tuple[str, int]] = {
+    ChatFontSize.SMALL: ("小", 13),
+    ChatFontSize.MEDIUM: ("中", 15),
+    ChatFontSize.LARGE: ("大", 17),
+    ChatFontSize.XLARGE: ("特大", 20),
+}
+
+
+def _apply_pixel_font(widget: QWidget, pixel_size: int, *, bold: bool = False) -> None:
+    """ウィジェットへピクセル指定フォントを適用する."""
+    font = QFont(widget.font())
+    font.setPixelSize(pixel_size)
+    if bold:
+        font.setBold(True)
+    widget.setFont(font)
+
+
+def _repolish(widget: QWidget) -> None:
+    """動的プロパティ変更後に QSS スタイルを再適用する."""
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
+    widget.update()
+
+
+def _render_paper_plane_pixmap(color: QColor, size: int = 16, dpr: float = 2.0) -> QPixmap:
+    """高 DPI 対応の紙飛行機アイコンを QPainter で描画する."""
+    px = max(1, int(round(size * dpr)))
+    pixmap = QPixmap(px, px)
+    pixmap.setDevicePixelRatio(dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+
+    # 右上向きの紙飛行機シルエット（中心スリット付き）
+    s = float(size)
+    path = QPainterPath()
+    path.moveTo(QPointF(s * 0.12, s * 0.46))
+    path.lineTo(QPointF(s * 0.90, s * 0.14))
+    path.lineTo(QPointF(s * 0.64, s * 0.88))
+    path.lineTo(QPointF(s * 0.45, s * 0.59))
+    path.lineTo(QPointF(s * 0.78, s * 0.27))
+    path.lineTo(QPointF(s * 0.38, s * 0.54))
+    path.closeSubpath()
+    painter.drawPath(path)
+    painter.end()
+    return pixmap
+
+
+def _build_send_icon() -> QIcon:
+    """送信ピルボタン用の紙飛行機 QIcon（通常・無効状態）を生成する."""
+    icon = QIcon()
+    icon.addPixmap(
+        _render_paper_plane_pixmap(token_color("text-on-accent")),
+        QIcon.Mode.Normal,
+        QIcon.State.Off,
+    )
+    icon.addPixmap(
+        _render_paper_plane_pixmap(token_color("text-disabled")),
+        QIcon.Mode.Disabled,
+        QIcon.State.Off,
+    )
+    return icon
+
+
+class ChatInputEdit(QPlainTextEdit):
+    """Enter 送信・Shift+Enter 改行・IME 変換保護・フォーカス通知を備えた複数行入力欄."""
+
+    submit_requested = Signal()
+    focus_changed = Signal(bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._is_composing = False
+        self._placeholder_text = "AI エージェントへメッセージを入力..."
+        self.setProperty("inputRole", "chatInput")
+        super().setPlaceholderText(self._placeholder_text)
+        self.setTabChangesFocus(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def setPlaceholderText(self, placeholderText: str) -> None:
+        """プレースホルダー文言を更新し、IME 未確定中でなければ即時反映する."""
+        self._placeholder_text = placeholderText
+        self._sync_placeholder_visibility()
+
+    def _sync_placeholder_visibility(self) -> None:
+        """IME 変換未確定中（preedit）はプレースホルダーを隠し文字の二重表示を防ぐ."""
+        expected = "" if self._is_composing else self._placeholder_text
+        if self.placeholderText() != expected:
+            super().setPlaceholderText(expected)
+
+    def text(self) -> str:
+        """入力中のプレーンテキストを返す（単一行 API 互換ヘルパー）."""
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        """入力テキストを設定する（単一行 API 互換ヘルパー）."""
+        self.setPlainText(text)
+
+    def update_height_for_font(self, body_px: int) -> None:
+        """現在の文字サイズに応じて 3 行相当の入力欄高さを再計算する."""
+        line_height = max(self.fontMetrics().lineSpacing(), int(round(body_px * 1.45)))
+        margins = self.contentsMargins()
+        doc_margin = int(round(self.document().documentMargin() * 2))
+        target_height = line_height * 3 + margins.top() + margins.bottom() + doc_margin + 8
+        self.setFixedHeight(target_height)
+
+    def inputMethodEvent(self, e: QInputMethodEvent) -> None:
+        """IME 変換未確定中を追跡し、誤送信とプレースホルダー重複表示を防ぐ."""
+        self._is_composing = bool(e.preeditString())
+        self._sync_placeholder_visibility()
+        super().inputMethodEvent(e)
+
+    def keyPressEvent(self, e: QKeyEvent) -> None:
+        """Enter で送信、Shift+Enter で改行、IME 変換中は通常処理を優先する."""
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._is_composing:
+                super().keyPressEvent(e)
+                return
+            modifiers = e.modifiers()
+            if modifiers & Qt.KeyboardModifier.ShiftModifier:
+                self.insertPlainText("\n")
+                e.accept()
+                return
+            if modifiers in (
+                Qt.KeyboardModifier.NoModifier,
+                Qt.KeyboardModifier.KeypadModifier,
+            ):
+                e.accept()
+                self.submit_requested.emit()
+                return
+        super().keyPressEvent(e)
+
+    def focusInEvent(self, e: QFocusEvent) -> None:
+        """フォーカス取得時に親コンポーザーカードへ通知する."""
+        super().focusInEvent(e)
+        self.focus_changed.emit(True)
+
+    def focusOutEvent(self, e: QFocusEvent) -> None:
+        """フォーカス喪失時に IME 状態を初期化し親コンポーザーカードへ通知する."""
+        if self._is_composing:
+            self._is_composing = False
+            self._sync_placeholder_visibility()
+        super().focusOutEvent(e)
+        self.focus_changed.emit(False)
 
 
 class ChatBubbleCard(QFrame):
     """1 件の対話メッセージを吹き出しカードとして描画するウィジェット."""
 
-    def __init__(self, message: ChatMessage, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        message: ChatMessage,
+        parent: QWidget | None = None,
+        *,
+        body_px: int = ChatFontSize.MEDIUM.body_px,
+        meta_px: int = ChatFontSize.MEDIUM.meta_px,
+    ) -> None:
         super().__init__(parent)
         self._message = message
         self._role = "human" if message.sender is Participant.HUMAN else "agent"
@@ -68,6 +284,17 @@ class ChatBubbleCard(QFrame):
         self.body_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.body_label)
 
+        self.apply_font_size(body_px, meta_px)
+
+    def apply_font_size(self, body_px: int, meta_px: int) -> None:
+        """吹き出し本文およびメタ情報ラベルの文字サイズを更新する."""
+        _apply_pixel_font(self.body_label, body_px)
+        _apply_pixel_font(self.sender_label, meta_px, bold=True)
+        _apply_pixel_font(self.time_label, meta_px)
+        if self.move_tag_label is not None:
+            _apply_pixel_font(self.move_tag_label, meta_px, bold=True)
+        self.updateGeometry()
+
     @property
     def message(self) -> ChatMessage:
         """このバブルが表す対話メッセージを返す."""
@@ -91,12 +318,14 @@ class ChatPanel(QFrame):
 
     message_submitted = Signal(str)
     open_mcp_settings_requested = Signal()
+    font_size_changed = Signal(str)
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
         mcp_info: McpConnectionInfo | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.setProperty("panelRole", "chatPanel")
@@ -106,6 +335,14 @@ class ChatPanel(QFrame):
         self._bubble_rows: list[QWidget] = []
         self._mcp_info: McpConnectionInfo | None = None
         self._pending_scroll_to_bottom = False
+        self._settings = (
+            settings
+            if settings is not None
+            else QSettings(_SETTINGS_ORGANIZATION, _SETTINGS_APPLICATION)
+        )
+        self._font_size = ChatFontSize.from_value(
+            self._settings.value(CHAT_FONT_SIZE_SETTINGS_KEY, ChatFontSize.MEDIUM.value)
+        )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -113,10 +350,31 @@ class ChatPanel(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(2, 0, 2, 0)
+        header_row.setSpacing(8)
         self.title_label = QLabel("対話チャット", self)
         self.title_label.setProperty("labelRole", "sectionTitle")
         header_row.addWidget(self.title_label)
         header_row.addStretch(1)
+
+        # ヘッダー右上の文字サイズ切替セグメント（小・中・大・特大）
+        self.font_size_segment = QFrame(self)
+        self.font_size_segment.setProperty("panelRole", "fontSizeSegment")
+        segment_layout = QHBoxLayout(self.font_size_segment)
+        segment_layout.setContentsMargins(3, 2, 3, 2)
+        segment_layout.setSpacing(2)
+        self.font_size_buttons: dict[ChatFontSize, QPushButton] = {}
+        for size_option in ChatFontSize:
+            btn = QPushButton(size_option.label, self.font_size_segment)
+            btn.setProperty("btnRole", "fontSizeOption")
+            btn.setProperty("selected", "true" if size_option is self._font_size else "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"文字サイズ: {size_option.label} ({size_option.body_px}px)")
+            btn.clicked.connect(
+                lambda _checked=False, target=size_option: self.set_font_size(target)
+            )
+            segment_layout.addWidget(btn)
+            self.font_size_buttons[size_option] = btn
+        header_row.addWidget(self.font_size_segment, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header_row)
 
         # AI エージェント未接続時（running=True, agent_connected=False）のみ表示する案内バー
@@ -171,25 +429,83 @@ class ChatPanel(QFrame):
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._list_layout.insertWidget(0, self._empty_label)
 
-        # 下部モダン入力バー＋送信ボタン
-        input_row = QHBoxLayout()
-        input_row.setContentsMargins(0, 2, 0, 0)
-        input_row.setSpacing(8)
-        self.input_edit = QLineEdit(self)
-        self.input_edit.setProperty("inputRole", "chatInput")
-        self.input_edit.setPlaceholderText("AI エージェントへメッセージを入力...")
-        self.input_edit.returnPressed.connect(self._on_submit)
-        input_row.addWidget(self.input_edit, 1)
+        # 下部複数行一体型コンポーザーカード＆アイコン付き送信ピルボタン（案 B）
+        self.composer_frame = QFrame(self)
+        self.composer_frame.setProperty("panelRole", "chatComposer")
+        self.composer_frame.setProperty("focused", "false")
+        composer_layout = QVBoxLayout(self.composer_frame)
+        composer_layout.setContentsMargins(10, 8, 10, 8)
+        composer_layout.setSpacing(6)
 
-        self.send_button = QPushButton("送信", self)
+        self.input_edit = ChatInputEdit(self.composer_frame)
+        self.input_edit.submit_requested.connect(self._on_submit)
+        self.input_edit.focus_changed.connect(self._on_input_focus_changed)
+        composer_layout.addWidget(self.input_edit)
+
+        self.composer_divider = QFrame(self.composer_frame)
+        self.composer_divider.setProperty("panelRole", "chatComposerDivider")
+        self.composer_divider.setFrameShape(QFrame.Shape.HLine)
+        self.composer_divider.setFixedHeight(1)
+        composer_layout.addWidget(self.composer_divider)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(2, 2, 0, 0)
+        action_row.setSpacing(8)
+
+        self.composer_hint_label = QLabel("Shift+Enter で改行", self.composer_frame)
+        self.composer_hint_label.setProperty("labelRole", "composerHint")
+        action_row.addWidget(self.composer_hint_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        action_row.addStretch(1)
+
+        self.send_button = QPushButton("送信", self.composer_frame)
         self.send_button.setProperty("btnRole", "chatSend")
+        self.send_button.setIcon(_build_send_icon())
+        self.send_button.setIconSize(QSize(15, 15))
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_button.clicked.connect(self._on_submit)
-        input_row.addWidget(self.send_button)
+        action_row.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        root.addLayout(input_row)
+        composer_layout.addLayout(action_row)
+        root.addWidget(self.composer_frame)
 
+        self._apply_font_size_to_widgets()
         self.update_mcp_connection_info(mcp_info)
+
+    @property
+    def font_size(self) -> ChatFontSize:
+        """現在選択中の文字サイズプリセットを返す."""
+        return self._font_size
+
+    def set_font_size(self, size: ChatFontSize) -> None:
+        """文字サイズを切り替え、全吹き出し・入力欄へ即時反映し設定を永続化する."""
+        changed = size is not self._font_size
+        self._font_size = size
+        self._settings.setValue(CHAT_FONT_SIZE_SETTINGS_KEY, size.value)
+        self._settings.sync()
+        for option, btn in self.font_size_buttons.items():
+            btn.setProperty("selected", "true" if option is size else "false")
+            _repolish(btn)
+        self._apply_font_size_to_widgets()
+        if changed:
+            self.font_size_changed.emit(size.value)
+
+    def _apply_font_size_to_widgets(self) -> None:
+        """現在の文字サイズを既存吹き出し・入力欄へ適用しレイアウトを再計算する."""
+        body_px = self._font_size.body_px
+        meta_px = self._font_size.meta_px
+        for bubble in self._bubbles:
+            bubble.apply_font_size(body_px, meta_px)
+        _apply_pixel_font(self.input_edit, body_px)
+        self.input_edit.update_height_for_font(body_px)
+        self.input_edit.updateGeometry()
+        self._list_layout.activate()
+        self._list_container.adjustSize()
+        self.updateGeometry()
+
+    def _on_input_focus_changed(self, focused: bool) -> None:
+        """入力欄のフォーカス状態を一体型コンポーザーカードの枠線強調へ連動させる."""
+        self.composer_frame.setProperty("focused", "true" if focused else "false")
+        _repolish(self.composer_frame)
 
     @property
     def messages(self) -> tuple[ChatMessage, ...]:
@@ -236,7 +552,12 @@ class ChatPanel(QFrame):
         row_layout = QHBoxLayout(row_widget)
         row_layout.setSpacing(0)
 
-        bubble = ChatBubbleCard(message, row_widget)
+        bubble = ChatBubbleCard(
+            message,
+            row_widget,
+            body_px=self._font_size.body_px,
+            meta_px=self._font_size.meta_px,
+        )
         bubble.setMaximumWidth(self._max_bubble_width())
 
         if message.sender is Participant.HUMAN:
@@ -304,7 +625,7 @@ class ChatPanel(QFrame):
                 widget.deleteLater()
 
     def _on_submit(self) -> None:
-        text = self.input_edit.text().strip()
+        text = self.input_edit.toPlainText().strip()
         if not text:
             return
         self.input_edit.clear()

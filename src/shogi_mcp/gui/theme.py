@@ -185,6 +185,27 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
     }}
 
+    QFrame[panelRole="fontSizeSegment"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+    }}
+
+    QFrame[panelRole="chatComposer"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 16px;
+    }}
+    QFrame[panelRole="chatComposer"][focused="true"] {{
+        border: 1px solid {t["accent-primary"]};
+    }}
+
+    QFrame[panelRole="chatComposerDivider"] {{
+        background-color: {t["border-subtle"]};
+        border: none;
+        max-height: 1px;
+    }}
+
     QScrollArea[scrollRole="chatList"], QScrollArea[scrollRole="chatList"] > QWidget > QWidget {{
         background-color: transparent;
         border: none;
@@ -229,26 +250,22 @@ def build_app_stylesheet() -> str:
     QLabel[labelRole="bubbleSenderHuman"] {{
         color: {t["status-connected-text"]};
         font-weight: bold;
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleSenderAgent"] {{
         color: {t["text-secondary"]};
         font-weight: bold;
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleTime"] {{
         color: {t["text-secondary"]};
-        font-size: 11px;
         background-color: transparent;
     }}
 
     QLabel[labelRole="bubbleBody"] {{
         color: {t["text-primary"]};
-        font-size: 13px;
         background-color: transparent;
     }}
 
@@ -259,7 +276,6 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
         padding: 1px 7px;
         font-weight: bold;
-        font-size: 11px;
     }}
 
     QLabel[badgeRole="gameOver"] {{
@@ -317,6 +333,12 @@ def build_app_stylesheet() -> str:
     QLabel[labelRole="muted"] {{
         color: {t["text-secondary"]};
         font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="composerHint"] {{
+        color: {t["text-muted"]};
+        font-size: 11px;
         background-color: transparent;
     }}
 
@@ -623,12 +645,46 @@ def build_app_stylesheet() -> str:
         border-color: {t["border-default"]};
     }}
 
+    QPushButton[btnRole="fontSizeOption"] {{
+        background-color: transparent;
+        color: {t["text-secondary"]};
+        border: none;
+        border-radius: 6px;
+        padding: 2px 7px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="fontSizeOption"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="fontSizeOption"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+    }}
+
     QPushButton[btnRole="chatSend"] {{
         background-color: {t["accent-primary"]};
         color: {t["text-on-accent"]};
         border: none;
         border-radius: 16px;
-        padding: 7px 18px;
+        padding: 6px 16px;
         font-weight: bold;
     }}
     QPushButton[btnRole="chatSend"]:hover {{
@@ -723,14 +779,14 @@ def build_app_stylesheet() -> str:
     QLineEdit:focus, QPlainTextEdit:focus {{
         border-color: {t["accent-primary"]};
     }}
-    QLineEdit[inputRole="chatInput"] {{
-        background-color: {t["surface-panel"]};
+    QPlainTextEdit[inputRole="chatInput"] {{
+        background-color: transparent;
         color: {t["text-primary"]};
-        border: 1px solid {t["border-default"]};
-        border-radius: 18px;
-        padding: 7px 14px;
+        border: none;
+        border-radius: 0px;
+        padding: 2px 4px;
     }}
-    QLineEdit[inputRole="chatInput"]:focus {{
-        border-color: {t["accent-primary"]};
+    QPlainTextEdit[inputRole="chatInput"]:focus {{
+        border: none;
     }}
     """

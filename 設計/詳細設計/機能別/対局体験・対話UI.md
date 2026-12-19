@@ -36,6 +36,7 @@ flowchart TD
     Captured --> Theme
     PieceRender --> Theme
     Overlay --> Theme
+    Chat --> Theme
 
     Bridge --> AppSvc
     MainWin --> AppSvc
@@ -106,8 +107,10 @@ sequenceDiagram
 - **対局画面 2 カラムレイアウト・駒台幅整列・終局オーバーレイ管理**:
   - `game_view` は全幅スリムヘッダー配下に `board_column`（stretch `58`）と `ChatPanel`（stretch `42`）の 2 カラムを配置し、左カラム中央の `ShogiBoardWidget` へ stretch `1` を与えて最大化時も盤面を中央拡大する。`board_widget` のリサイズイベントを `eventFilter` で捕捉し、上下駒台レイアウトの左右マージンを盤面描画幅に合わせて更新する（`setFixedWidth` を使わずウィンドウ縮小を妨げない）。
   - `GameOverOverlay` は `game_view` の子ウィジェットとして生成し、`WA_DeleteOnClose` を使わず親ライフサイクルへ統合する。`eventFilter` で `game_view` のリサイズに全面追従させ、可視状態での表示時および `show_game_view()` 復帰時に `setFocus(PopupFocusReason)` でキーボードフォーカスを取得して `Escape` クローズと背面入力遮断を担保する。`ShogiMainWindow._overlay_shown_game_id` によって同一 `game_id` での重複表示および「閉じる」後のチャット受信による意図しない再表示を抑止する（新規対局開始時に自動非表示・リセット）。
-- **吹き出しチャットと未接続案内バー（`ChatPanel` / `ChatBubbleCard`）**:
+- **吹き出しチャット・文字サイズ切替・複数行一体型コンポーザーおよび未接続案内バー（`ChatPanel` / `ChatBubbleCard` / `ChatFontSize` / `ChatInputEdit`）**:
   - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、スクロール領域ビューポートのリサイズに合わせてバブル最大幅（約 82%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `_pending_scroll_to_bottom` フラグ配下で `rangeChanged` および `QTimer.singleShot(0, self, self._scroll_to_bottom)` により破棄安全に最下部へ自動スクロールする（ユーザー手動スクロール時は追従解除、履歴クリア時は `hide()` 後に `deleteLater()` で残像防止）。
+  - `ChatFontSize`（`SMALL`=13px / `MEDIUM`=15px（既定） / `LARGE`=17px / `XLARGE`=20px、メタ情報 `max(11, round(body_px * 0.78))`）をヘッダー右上のセグメント切替 UI（`panelRole="fontSizeSegment"`, `btnRole="fontSizeOption"`）から切り替え可能とし、`ChatPanel.set_font_size()` で既存 `ChatBubbleCard.apply_font_size()`・入力欄 `QFont` ピクセルサイズおよび 3 行相当高さ再計算・レイアウト再計算および `QSettings`（キー `chat/font_size`、テスト注入可能）への永続化を行う（未保存・不正値時は `MEDIUM` へフォールバック）。
+  - 下部入力領域は `QFrame[panelRole="chatComposer"]` 内に `ChatInputEdit`（`QPlainTextEdit` 派生、`inputMethodEvent` で IME 変換未確定中を追跡し `Enter` 送信・`Shift+Enter` 改行・フォーカス通知を実装）・水平区切り線（`panelRole="chatComposerDivider"`）・ヒントラベル（`labelRole="composerHint"`）・`QPainter` 高 DPI 紙飛行機アイコン付き「送信」ピルボタン（`btnRole="chatSend"`, `token_color("text-on-accent")` / `token_color("text-disabled")` 使用）を一体配置し、フォーカス連動で `composer_frame` の `focused` プロパティを切り替えて枠線を強調する。
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
 - **ネストイベントループ保護**:
   - `PromotionDialog` 復帰後に呼び出し前の `game_id`・`position` 一致および `_can_human_act()` を再検証し、待機中の対局切替を跨いだ誤適用を防ぐ。
