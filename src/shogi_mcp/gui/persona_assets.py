@@ -109,6 +109,15 @@ def _make_circular_pixmap(source: QPixmap, diameter: int, *, dpr: float = 2.0) -
     return out
 
 
+def _fallback_glyph(persona: AgentPersona) -> str:
+    if persona.persona_id == PERSONA_ID_DEFAULT:
+        return "☖"
+    name = persona.display_name.strip()
+    if persona.persona_id == PERSONA_ID_CUSTOM:
+        return name[0] if name else "自"
+    return name[0] if name else "棋"
+
+
 def _draw_fallback_avatar(persona: AgentPersona, diameter: int, *, dpr: float = 2.0) -> QPixmap:
     """画像未設定・欠落時の和モダン調フォールバック丸形アイコンを描画する."""
     px = max(1, int(round(diameter * dpr)))
@@ -135,14 +144,7 @@ def _draw_fallback_avatar(persona: AgentPersona, diameter: int, *, dpr: float = 
     painter.setPen(QPen(token_color("persona-avatar-ring"), 1.2))
     painter.drawEllipse(rect)
 
-    if persona.persona_id == PERSONA_ID_DEFAULT:
-        glyph = "☖"
-    elif persona.persona_id == PERSONA_ID_CUSTOM:
-        name = persona.display_name.strip()
-        glyph = name[0] if name else "自"
-    else:
-        name = persona.display_name.strip()
-        glyph = name[0] if name else "棋"
+    glyph = _fallback_glyph(persona)
 
     font = QFont("Yu Gothic UI")
     font.setBold(True)
@@ -214,27 +216,30 @@ class PersonaAssetLoader:
         """指定キャラクターのアンチエイリアス丸形アイコン `QPixmap` を返す."""
         path_candidate = persona.avatar_image_path or persona.standing_image_path
         sig = _file_cache_signature(path_candidate)
-        key: tuple[object, ...] = (
-            persona.persona_id,
-            persona.display_name,
-            sig,
-            diameter,
-            dpr,
-        )
-        cached = self._avatar_cache.get(key)
-        if cached is not None:
-            return cached
-
-        pixmap: QPixmap | None = None
         if sig is not None and path_candidate is not None:
+            file_key: tuple[object, ...] = ("file", sig, diameter, dpr)
+            cached = self._avatar_cache.get(file_key)
+            if cached is not None:
+                return cached
             loaded = QPixmap(path_candidate)
             if not loaded.isNull():
                 pixmap = _make_circular_pixmap(loaded, diameter, dpr=dpr)
+                self._avatar_cache[file_key] = pixmap
+                return pixmap
 
-        if pixmap is None:
-            pixmap = _draw_fallback_avatar(persona, diameter, dpr=dpr)
+        fallback_key: tuple[object, ...] = (
+            "fallback",
+            persona.persona_id,
+            _fallback_glyph(persona),
+            diameter,
+            dpr,
+        )
+        cached_fb = self._avatar_cache.get(fallback_key)
+        if cached_fb is not None:
+            return cached_fb
 
-        self._avatar_cache[key] = pixmap
+        pixmap = _draw_fallback_avatar(persona, diameter, dpr=dpr)
+        self._avatar_cache[fallback_key] = pixmap
         return pixmap
 
     def load_standing_pixmap(
