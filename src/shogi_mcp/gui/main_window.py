@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QCursor, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -118,6 +118,7 @@ class ShogiMainWindow(QMainWindow):
         self._last_synced_persona: AgentPersona | None = None
         self._last_synced_agent_turn: Turn | None = None
         self._game_session_started = False
+        self._initial_position_applied = False
 
         # 中央ウィジェット: QStackedWidget（ホーム画面 ⇄ 対局画面）
         self.view_stack = QStackedWidget(self)
@@ -788,6 +789,75 @@ class ShogiMainWindow(QMainWindow):
             self._apply_snapshot(snapshot)
         except ShogiError as exc:
             self.statusBar().showMessage(str(exc), 5000)
+
+    def ensure_visible_on_screen(
+        self,
+        *,
+        center: bool = False,
+        resize_to_fit: bool = True,
+        available_geometry: QRect | None = None,
+    ) -> None:
+        """ウィンドウ外枠（タイトルバー含む）が表示先スクリーンの利用可能領域内へ収まるよう補正する."""
+        avail = available_geometry
+        if avail is None:
+            screen = (
+                self.screen()
+                or QGuiApplication.screenAt(QCursor.pos())
+                or QGuiApplication.primaryScreen()
+            )
+            if screen is None:
+                return
+            avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            return
+
+        frame = self.frameGeometry()
+        client = self.geometry()
+        frame_extra_w = max(0, frame.width() - client.width())
+        frame_extra_h = max(0, frame.height() - client.height())
+
+        if resize_to_fit:
+            max_client_w = max(320, avail.width() - frame_extra_w)
+            max_client_h = max(240, avail.height() - frame_extra_h)
+            if self.width() > max_client_w or self.height() > max_client_h:
+                self.resize(min(self.width(), max_client_w), min(self.height(), max_client_h))
+                frame = self.frameGeometry()
+                client = self.geometry()
+
+        fw = max(self.width() + frame_extra_w, frame.width())
+        fh = max(self.height() + frame_extra_h, frame.height())
+
+        if center:
+            target_x = avail.left() + max(0, (avail.width() - fw) // 2)
+            target_y = avail.top() + max(0, (avail.height() - fh) // 2)
+            self.move(target_x, target_y)
+            return
+
+        if (
+            frame.left() < avail.left()
+            or frame.top() < avail.top()
+            or frame.right() > avail.right()
+            or frame.bottom() > avail.bottom()
+        ):
+            max_x = max(avail.left(), avail.right() - fw + 1)
+            max_y = max(avail.top(), avail.bottom() - fh + 1)
+            target_x = max(avail.left(), min(frame.left(), max_x))
+            target_y = max(avail.top(), min(frame.top(), max_y))
+            self.move(target_x, target_y)
+
+    def _clamp_initial_frame_on_screen(self) -> None:
+        """表示直後のフレーム確定・異種 DPI 適用後にタイトルバー見切れを最終補正する."""
+        if not self.isVisible() or self.isMaximized() or self.isFullScreen():
+            return
+        self.ensure_visible_on_screen(center=False, resize_to_fit=False)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """初回表示時に画面中央かつ利用可能領域内へ収まる位置へ安全配置する."""
+        super().showEvent(event)
+        if not self._initial_position_applied and not event.spontaneous():
+            self._initial_position_applied = True
+            self.ensure_visible_on_screen(center=True, resize_to_fit=True)
+            QTimer.singleShot(0, self, self._clamp_initial_frame_on_screen)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """ウィンドウ終了時にシグナル購読解除と外部リソース停止を安全に実行する (CN-APP-003)."""
