@@ -73,7 +73,8 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [← ホーム] [☗] Shogi_MCP  [あなたの手番(先手)] 2手目·直前手 △3四歩(3三)  [強さ:梅|竹|松] [●AI] [新規][投了] |
+| [← ホーム] [☗] Shogi_MCP       [あなたの手番(先手)]        [●AI 接続済み] [新規][投了] |
+| 2手目 · あなた=先手 · 直前手 △3四歩(3三)                       [強さ 梅|竹|松]  |
 +---------------------------------------------+-----------------------------------+
 |  [終局バナー: 終局時のみ上部表示]            | [●] キャラクター名  [小|中|大|特大] |
 |  +---------------------------------------+  | +-------------------------------+ |
@@ -108,7 +109,7 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は左（`← ホーム`・アプリ名）、中央（手番ピル＋手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕）、右（`StrengthSelectorWidget(compact=True)`・`McpStatusBadge`・`新規対局`・`投了`）のミニマル構成 |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／中央 手番ピル／右 `McpStatusBadge`・`新規対局`・`投了`、下段: 左 経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で狭小画面でも全要素を見切れなく表示 |
 | AI 強さレベル選択（ホーム＆対局ヘッダー） | `StrengthSelectorWidget` (`QFrame` + `QPushButton` + `QLabel`) | `panelRole="strengthSegment"`, `labelRole="strengthPrefix"`, `btnRole="strengthCard" / "strengthSeg"`（`selected="true" / "false"`、`accent-primary*`, `surface-elevated`, `surface-subtle`） | ホーム画面は特徴説明付き 3 枚カード（梅・竹・松）、対局ヘッダーは `強さ: [ 梅 | 竹 | 松 ]` の常時視認コンパクトセグメント。対局中でも 1 クリック非破壊切替・双方向同期・永続化 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
