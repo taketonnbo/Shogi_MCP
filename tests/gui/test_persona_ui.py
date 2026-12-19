@@ -267,7 +267,12 @@ def test_new_persona_gui_modules_do_not_hardcode_hex_colors() -> None:
     """theme.py 以外のキャラクター UI モジュールに Hex カラー直書きがないこと."""
     gui_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "gui"
     hex_pattern = re.compile(r"#[0-9A-Fa-f]{6}\b")
-    for name in ("persona_assets.py", "avatar_crop_dialog.py", "persona_selector_widget.py"):
+    for name in (
+        "persona_assets.py",
+        "avatar_crop_dialog.py",
+        "persona_selector_widget.py",
+        "persona_profile_dialog.py",
+    ):
         content = (gui_dir / name).read_text(encoding="utf-8")
         assert hex_pattern.search(content) is None, f"{name} に Hex カラー直書きが見つかりました"
 
@@ -478,3 +483,131 @@ def test_same_extension_image_replacement_in_new_game_dialog_refreshes_home_view
     )
     assert standing_center.red() > 200 and standing_center.blue() < 50
     assert len(received_persona_events) == 1
+
+
+def test_persona_profile_dialog_is_read_only_and_hides_internal_terms(qtbot: Any) -> None:
+    """PersonaProfileDialog が立ち絵・名前・紹介文のみ表示し編集UIや内部文言を持たないこと."""
+    from shogi_mcp.gui import PersonaProfileDialog
+
+    for preset in list_preset_personas():
+        dlg = PersonaProfileDialog(preset)
+        qtbot.addWidget(dlg)
+        dlg.show()
+
+        assert dlg.name_label.text() == preset.display_name
+        assert dlg.subtitle_label.text() == preset.subtitle
+        assert dlg.profile_label.text() == preset.profile_text
+        assert not dlg.standing_label.pixmap().isNull()
+
+        # 編集・切替コントロールが存在しないこと（ボタンは「閉じる」1 個のみ）
+        assert dlg.findChildren(QLineEdit) == []
+        assert dlg.findChildren(QPlainTextEdit) == []
+        buttons = dlg.findChildren(QPushButton)
+        assert [b.text() for b in buttons] == ["閉じる"]
+
+        # 「プリセット」文言・内部プロンプトが一切露出しないこと
+        all_text = _collect_all_visible_text(dlg)
+        assert "プリセット" not in all_text
+        assert preset.instruction_prompt not in all_text
+        assert "わたくし" not in all_text
+
+
+def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
+    qtbot: Any,
+    monkeypatch: Any,
+) -> None:
+    """ChatPanel のヘッダー・AI吹き出し横の丸形アイコン表示とクリック通知を検証する."""
+    from datetime import UTC, datetime
+
+    from shogi_mcp.domain import ChatMessage, Participant
+    from shogi_mcp.gui import ChatPanel
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    panel = ChatPanel(initial_persona=alice)
+    qtbot.addWidget(panel)
+    panel.show()
+
+    clicked_count = 0
+
+    def _on_clicked() -> None:
+        nonlocal clicked_count
+        clicked_count += 1
+
+    panel.persona_icon_clicked.connect(_on_clicked)
+
+    # AI 発言 0 件の段階でもヘッダーからクリック可能
+    assert panel.header_persona_button.text() == "アリス"
+    assert not panel.header_persona_button.icon().isNull()
+    qtbot.mouseClick(panel.header_persona_button, Qt.MouseButton.LeftButton)
+    assert clicked_count == 1
+
+    # 人間・AI の発言追加後、AI 吹き出しのみ左横丸形アイコンとキャラ名が付く
+    panel.append_message(
+        ChatMessage(
+            sender=Participant.HUMAN, text="よろしくお願いします", timestamp=datetime.now(UTC)
+        )
+    )
+    panel.append_message(
+        ChatMessage(
+            sender=Participant.AGENT,
+            text="お手柔らかにお願いいたしますわ。",
+            timestamp=datetime.now(UTC),
+        )
+    )
+    assert len(panel.agent_avatar_buttons) == 1
+    assert panel.bubbles[1].sender_label.text() == "アリス"
+    assert not panel.agent_avatar_buttons[0].icon().isNull()
+    qtbot.mouseClick(panel.agent_avatar_buttons[0], Qt.MouseButton.LeftButton)
+    assert clicked_count == 2
+
+    # 長すぎるカスタム名でも幅 300px で動的省略され最小幅を超過しないこと
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.gui import PersonaProfileDialog, build_app_stylesheet
+
+    panel.setStyleSheet(build_app_stylesheet())
+    long_custom = build_custom_persona(
+        CustomPersonaConfig(display_name="とてもとても長いカスタムキャラクター名テスト")
+    )
+    panel.resize(300, 500)
+    panel.set_persona(long_custom)
+    assert panel.minimumSizeHint().width() <= 300
+    assert panel.header_persona_button.text().endswith("…")
+    assert panel.header_persona_button.accessibleName() == (
+        "とてもとても長いカスタムキャラクター名テスト のプロフィールを表示"
+    )
+    assert panel.bubbles[1].sender_label.text() == "とてもとても長いカスタムキャラクター名テスト"
+
+    # 標準キャラ・空紹介文カスタムでのプロフィールモーダル表示および PlainText 保護を検証
+    default_dlg = PersonaProfileDialog(get_default_persona())
+    qtbot.addWidget(default_dlg)
+    assert default_dlg.name_label.textFormat() == Qt.TextFormat.PlainText
+    assert default_dlg.subtitle_label.textFormat() == Qt.TextFormat.PlainText
+    assert not default_dlg.subtitle_label.isVisible()
+
+    empty_custom = build_custom_persona(
+        CustomPersonaConfig(display_name="<b>タグ名</b>", profile_text="")
+    )
+    default_dlg.update_persona(empty_custom)
+    assert default_dlg.name_label.text() == "<b>タグ名</b>"
+    assert "設定されていません" in default_dlg.profile_label.text()
+    assert default_dlg.profile_scroll.verticalScrollBar().value() == 0
+
+    # 長大カスタム名でも相手駒台タイトルが省略され、通常着手時に set_persona が重複しないこと
+    svc = GameApplicationService(initial_persona=long_custom)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    assert win.agent_captured_widget.title_text.startswith("とてもとても長いカスタ…")
+    assert "とてもとても長いカスタムキャラクター名テスト" in win.agent_captured_widget.toolTip()
+
+    call_count = 0
+    orig_set_persona = win.chat_panel.set_persona
+
+    def _counting_set_persona(p: Any) -> None:
+        nonlocal call_count
+        call_count += 1
+        orig_set_persona(p)
+
+    monkeypatch.setattr(win.chat_panel, "set_persona", _counting_set_persona)
+    svc.apply_move(Participant.HUMAN, "7g7f")
+    qtbot.wait(30)
+    assert call_count == 0

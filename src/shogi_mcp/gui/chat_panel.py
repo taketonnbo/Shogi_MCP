@@ -9,12 +9,14 @@ from PySide6.QtGui import (
     QColor,
     QFocusEvent,
     QFont,
+    QFontMetrics,
     QIcon,
     QInputMethodEvent,
     QKeyEvent,
     QPainter,
     QPainterPath,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -28,8 +30,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shogi_mcp.application import AgentPersona, get_default_persona
 from shogi_mcp.domain import ChatMessage, Participant
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
+from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
 
 CHAT_FONT_SIZE_SETTINGS_KEY = "chat/font_size"
@@ -238,6 +242,7 @@ class ChatBubbleCard(QFrame):
         *,
         body_px: int = ChatFontSize.MEDIUM.body_px,
         meta_px: int = ChatFontSize.MEDIUM.meta_px,
+        agent_display_name: str = "AI エージェント",
     ) -> None:
         super().__init__(parent)
         self._message = message
@@ -254,7 +259,7 @@ class ChatBubbleCard(QFrame):
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(6)
 
-        sender_name = "あなた" if message.sender is Participant.HUMAN else "AI エージェント"
+        sender_name = "あなた" if message.sender is Participant.HUMAN else agent_display_name
         self.sender_label = QLabel(sender_name, self)
         self.sender_label.setProperty(
             "labelRole",
@@ -295,6 +300,11 @@ class ChatBubbleCard(QFrame):
             _apply_pixel_font(self.move_tag_label, meta_px, bold=True)
         self.updateGeometry()
 
+    def set_agent_display_name(self, name: str) -> None:
+        """AI 発言バブルの送信者表示名を更新する."""
+        if self._role == "agent":
+            self.sender_label.setText(name)
+
     @property
     def message(self) -> ChatMessage:
         """このバブルが表す対話メッセージを返す."""
@@ -319,6 +329,7 @@ class ChatPanel(QFrame):
     message_submitted = Signal(str)
     open_mcp_settings_requested = Signal()
     font_size_changed = Signal(str)
+    persona_icon_clicked = Signal()
 
     def __init__(
         self,
@@ -326,6 +337,8 @@ class ChatPanel(QFrame):
         *,
         mcp_info: McpConnectionInfo | None = None,
         settings: QSettings | None = None,
+        initial_persona: AgentPersona | None = None,
+        asset_loader: PersonaAssetLoader | None = None,
     ) -> None:
         super().__init__(parent)
         self.setProperty("panelRole", "chatPanel")
@@ -333,7 +346,14 @@ class ChatPanel(QFrame):
         self._messages: list[ChatMessage] = []
         self._bubbles: list[ChatBubbleCard] = []
         self._bubble_rows: list[QWidget] = []
+        self._agent_avatar_buttons: list[QPushButton] = []
         self._mcp_info: McpConnectionInfo | None = None
+        self._persona: AgentPersona = (
+            initial_persona if initial_persona is not None else get_default_persona()
+        )
+        self._asset_loader: PersonaAssetLoader = (
+            asset_loader if asset_loader is not None else PersonaAssetLoader()
+        )
         self._pending_scroll_to_bottom = False
         self._settings = (
             settings
@@ -350,11 +370,20 @@ class ChatPanel(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(2, 0, 2, 0)
-        header_row.setSpacing(8)
-        self.title_label = QLabel("対話チャット", self)
-        self.title_label.setProperty("labelRole", "sectionTitle")
-        header_row.addWidget(self.title_label)
-        header_row.addStretch(1)
+        header_row.setSpacing(6)
+
+        # ヘッダー左上: クリック可能な現在キャラ丸形アイコン＋キャラクター名（0件時でも閲覧可能）
+        self.header_persona_button = QPushButton("", self)
+        self.header_persona_button.setProperty("btnRole", "personaHeaderChip")
+        self.header_persona_button.setIconSize(QSize(26, 26))
+        self.header_persona_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_persona_button.setMinimumWidth(0)
+        self.header_persona_button.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.header_persona_button.clicked.connect(self.persona_icon_clicked.emit)
+        header_row.addWidget(self.header_persona_button, 1, Qt.AlignmentFlag.AlignVCenter)
 
         # ヘッダー右上の文字サイズ切替セグメント（小・中・大・特大）
         self.font_size_segment = QFrame(self)
@@ -469,7 +498,41 @@ class ChatPanel(QFrame):
         root.addWidget(self.composer_frame)
 
         self._apply_font_size_to_widgets()
+        self.set_persona(self._persona)
         self.update_mcp_connection_info(mcp_info)
+
+    @property
+    def persona(self) -> AgentPersona:
+        """現在チャットパネルへ適用されている AI キャラクターを返す."""
+        return self._persona
+
+    @property
+    def agent_avatar_buttons(self) -> tuple[QPushButton, ...]:
+        """各 AI 吹き出し左横に配置されたクリック可能丸形アイコンボタン一覧を返す."""
+        return tuple(self._agent_avatar_buttons)
+
+    def set_persona(self, persona: AgentPersona) -> None:
+        """チャットヘッダー・全 AI 発言吹き出し・プレースホルダーのキャラクター表示を同期する."""
+        self._persona = persona
+        tooltip = f"{persona.display_name} のプロフィールを表示"
+
+        header_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=26)
+        self.header_persona_button.setIcon(QIcon(header_pix))
+        self.header_persona_button.setToolTip(tooltip)
+        self.header_persona_button.setAccessibleName(tooltip)
+        self._update_header_persona_text()
+
+        bubble_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=32)
+        bubble_icon = QIcon(bubble_pix)
+        for avatar_btn in self._agent_avatar_buttons:
+            avatar_btn.setIcon(bubble_icon)
+            avatar_btn.setToolTip(tooltip)
+            avatar_btn.setAccessibleName(tooltip)
+
+        for bubble in self._bubbles:
+            bubble.set_agent_display_name(persona.display_name)
+
+        self.input_edit.setPlaceholderText(f"{persona.display_name}へメッセージを入力...")
 
     @property
     def font_size(self) -> ChatFontSize:
@@ -557,6 +620,7 @@ class ChatPanel(QFrame):
             row_widget,
             body_px=self._font_size.body_px,
             meta_px=self._font_size.meta_px,
+            agent_display_name=self._persona.display_name,
         )
         bubble.setMaximumWidth(self._max_bubble_width())
 
@@ -567,9 +631,13 @@ class ChatPanel(QFrame):
             row_layout.addWidget(bubble)
         else:
             row_widget.setProperty("bubbleAlign", "left")
-            row_layout.setContentsMargins(0, 0, 36, 0)
+            row_layout.setContentsMargins(0, 0, 20, 0)
+            row_layout.setSpacing(8)
+            avatar_btn = self._create_bubble_avatar_button(row_widget)
+            row_layout.addWidget(avatar_btn, 0, Qt.AlignmentFlag.AlignTop)
             row_layout.addWidget(bubble)
             row_layout.addStretch(1)
+            self._agent_avatar_buttons.append(avatar_btn)
 
         self._bubbles.append(bubble)
         self._bubble_rows.append(row_widget)
@@ -580,6 +648,25 @@ class ChatPanel(QFrame):
         self._pending_scroll_to_bottom = True
         QTimer.singleShot(0, self, self._scroll_to_bottom)
 
+    def _update_header_persona_text(self) -> None:
+        """ヘッダーの利用可能幅に合わせてキャラクター名を動的に省略表示する."""
+        panel_w = self.width() if self.width() > 0 else max(300, self.minimumWidth())
+        seg_w = max(self.font_size_segment.sizeHint().width(), self.font_size_segment.width())
+        # 左右マージン(28) + アイコン・チップ内余白(46) + セグメント間余白(10)
+        available_text_w = max(36, panel_w - seg_w - 84)
+        fm = QFontMetrics(self.header_persona_button.font())
+        elided = fm.elidedText(
+            self._persona.display_name,
+            Qt.TextElideMode.ElideRight,
+            available_text_w,
+        )
+        self.header_persona_button.setText(elided)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """パネル幅変更時にヘッダーキャラ名の省略幅を再計算する."""
+        super().resizeEvent(event)
+        self._update_header_persona_text()
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """チャット領域リサイズ時に吹き出しの最大幅を追従更新する."""
         if watched is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
@@ -588,11 +675,26 @@ class ChatPanel(QFrame):
                 bubble.setMaximumWidth(max_w)
         return super().eventFilter(watched, event)
 
+    def _create_bubble_avatar_button(self, parent: QWidget) -> QPushButton:
+        """AI 発言吹き出しの左横に配置する小さめ丸形アイコンボタンを生成する."""
+        btn = QPushButton("", parent)
+        btn.setProperty("btnRole", "personaAvatar")
+        btn.setFixedSize(36, 36)
+        btn.setIconSize(QSize(32, 32))
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=32)
+        btn.setIcon(QIcon(pix))
+        tooltip = f"{self._persona.display_name} のプロフィールを表示"
+        btn.setToolTip(tooltip)
+        btn.setAccessibleName(tooltip)
+        btn.clicked.connect(self.persona_icon_clicked.emit)
+        return btn
+
     def _max_bubble_width(self) -> int:
         viewport_w = self._scroll.viewport().width()
         if viewport_w <= 0:
             viewport_w = max(280, self.width() - 32)
-        return max(180, int(viewport_w * 0.82))
+        return max(160, int((viewport_w - 44) * 0.84))
 
     def _scroll_to_bottom(self) -> None:
         if not self._pending_scroll_to_bottom:
@@ -613,6 +715,7 @@ class ChatPanel(QFrame):
     def _clear_cards(self) -> None:
         self._bubbles.clear()
         self._bubble_rows.clear()
+        self._agent_avatar_buttons.clear()
         # _empty_label と末尾 stretch 以外の行ウィジェットを破棄
         for idx in range(self._list_layout.count() - 1, -1, -1):
             item = self._list_layout.itemAt(idx)
