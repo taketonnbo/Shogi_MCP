@@ -84,13 +84,19 @@ def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_
     assert token_color("accent-primary").isValid()
     assert token_color("accent-primary", alpha=128).alpha() == 128
 
-    # 主要ステータスバッジの WCAG AA コントラスト基準（4.5:1 以上）を検証
+    # 主要ステータスバッジ・チャット・選択カードの WCAG AA コントラスト基準（4.5:1 以上）を検証
     for fg_key, bg_key in (
         ("text-on-accent", "status-human"),
         ("text-on-accent", "status-agent-wait"),
         ("text-on-accent", "status-finished"),
         ("status-connected-text", "status-connected-bg"),
+        ("status-connected-text", "accent-primary-soft"),
+        ("status-connected-text", "chat-human-bg"),
+        ("text-primary", "chat-human-bg"),
+        ("text-primary", "chat-agent-bg"),
+        ("text-secondary", "chat-agent-bg"),
         ("status-waiting-text", "status-waiting-bg"),
+        ("status-waiting-text", "surface-panel"),
         ("status-error-text", "status-error-bg"),
     ):
         ratio = _contrast_ratio(THEME_TOKENS[fg_key], THEME_TOKENS[bg_key])
@@ -100,12 +106,21 @@ def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_
         'QFrame[panelRole="homeCard"]',
         'QFrame[panelRole="slimHeader"]',
         'QFrame[panelRole="modalCard"]',
+        'QFrame[panelRole="overlayCard"]',
+        'QFrame[panelRole="overlayMeta"]',
+        'QFrame[panelRole="chatPanel"]',
+        'QFrame[panelRole="chatGuideBar"]',
         'QFrame[panelRole="komadai"]',
         'QFrame[bubbleRole="human"]',
         'QFrame[bubbleRole="agent"]',
+        'QLabel[badgeRole="moveTag"]',
+        'QLabel[badgeRole="gameOver"]',
         'QPushButton[badgeRole="connected"]',
         'QPushButton[badgeRole="waiting"]',
         'QPushButton[badgeRole="error"]',
+        'QPushButton[btnRole="guideAction"]',
+        'QPushButton[btnRole="chatSend"]',
+        'QLineEdit[inputRole="chatInput"]',
         'QFrame[statusCardRole="connected"]',
         'QFrame[statusCardRole="waiting"]',
         'QFrame[statusCardRole="error"]',

@@ -13,8 +13,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
 from shogi_mcp.application import GameApplicationService
-from shogi_mcp.domain import Participant, Square, Turn
+from shogi_mcp.domain import GameEndReason, GameResult, Participant, Square, Turn
 from shogi_mcp.gui import (
+    GameOverOverlay,
     McpConnectionDialog,
     McpConnectionInfo,
     McpStatusBadge,
@@ -22,6 +23,7 @@ from shogi_mcp.gui import (
     NewGameDialog,
     ShogiMainWindow,
     build_app_stylesheet,
+    format_overlay_headline_ja,
 )
 from shogi_mcp.mcp_server import EmbeddedMcpServer
 
@@ -562,5 +564,261 @@ def test_mcp_three_state_realtime_sync_across_home_header_and_open_dialog(qtbot:
         qtbot.addWidget(badge)
         assert badge.badge_state == "waiting"
         assert badge.property("badgeRole") == "waiting"
+    finally:
+        window.close()
+
+
+def test_chat_bubbles_alignment_move_tag_and_disconnected_guide_bar(qtbot: Any) -> None:
+    """吹き出しチャットの左右配置・指し手タグ・未接続ガイドバー連動と設定モーダル起動を検証する."""
+    service = GameApplicationService()
+    waiting_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=False,
+    )
+    window = ShogiMainWindow(service, mcp_info=waiting_info)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 1. running=True & agent_connected=False のときは未接続ガイドバーが表示される
+        assert window.chat_panel.disconnected_guide_bar.isVisible()
+        assert "AI エージェントが未接続です" in window.chat_panel.guide_label.text()
+
+        # ガイドバーの「接続設定」ボタンで McpConnectionDialog が開く
+        qtbot.mouseClick(window.chat_panel.guide_settings_button, Qt.MouseButton.LeftButton)
+        dialog = window.active_mcp_dialog
+        assert isinstance(dialog, McpConnectionDialog)
+        assert dialog.isVisible()
+        qtbot.mouseClick(dialog.close_button, Qt.MouseButton.LeftButton)
+        assert window.active_mcp_dialog is None
+
+        # 2. AI エージェント接続と同時にガイドバーは自動非表示
+        connected_info = McpConnectionInfo(
+            running=True,
+            host="127.0.0.1",
+            port=8765,
+            endpoint_url="http://127.0.0.1:8765/mcp",
+            agent_connected=True,
+            connected_client_name="Claude Desktop",
+            active_session_count=1,
+        )
+        window.update_mcp_connection_info(connected_info)
+        assert not window.chat_panel.disconnected_guide_bar.isVisible()
+
+        # 3. サーバ停止中（running=False）もガイドバーは非表示（赤バッジ側で案内）
+        stopped_info = McpConnectionInfo(
+            running=False,
+            host="127.0.0.1",
+            port=8765,
+            endpoint_url="http://127.0.0.1:8765/mcp",
+            error_message="ポート使用中",
+        )
+        window.update_mcp_connection_info(stopped_info)
+        assert not window.chat_panel.disconnected_guide_bar.isVisible()
+
+        # 4. ユーザー発言（右寄せ）・AI 指し手コメント（左寄せ＋タグ）・AI 通常発言（タグなし）
+        window.chat_panel.input_edit.setText("よろしくお願いします！")
+        qtbot.mouseClick(window.chat_panel.send_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(window.chat_panel.bubbles) == 1, timeout=3000)
+
+        service.apply_move(Participant.HUMAN, "7g7f")
+        service.apply_move(Participant.AGENT, "3c3d", comment="角道を開けて受けて立ちます。")
+        service.send_chat(Participant.AGENT, "じっくり指しましょう。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.bubbles) == 3, timeout=3000)
+
+        bubbles = window.chat_panel.bubbles
+        rows = window.chat_panel.bubble_rows
+
+        # ユーザー発言: 右寄せ・bubbleRole="human"・指し手タグなし
+        assert bubbles[0].bubble_role == "human"
+        assert bubbles[0].property("bubbleRole") == "human"
+        assert rows[0].property("bubbleAlign") == "right"
+        assert bubbles[0].sender_label.text() == "あなた"
+        assert bubbles[0].body_label.text() == "よろしくお願いします！"
+        assert bubbles[0].move_tag_label is None
+
+        # AI 指し手コメント: 左寄せ・bubbleRole="agent"・指し手タグ表示
+        assert bubbles[1].bubble_role == "agent"
+        assert bubbles[1].property("bubbleRole") == "agent"
+        assert rows[1].property("bubbleAlign") == "left"
+        assert bubbles[1].sender_label.text() == "AI エージェント"
+        assert bubbles[1].move_tag_label is not None
+        assert "3c3d" in bubbles[1].move_tag_label.text()
+        assert bubbles[1].body_label.text() == "角道を開けて受けて立ちます。"
+
+        # AI 通常チャット: 左寄せ・指し手タグなし
+        assert bubbles[2].bubble_role == "agent"
+        assert rows[2].property("bubbleAlign") == "left"
+        assert bubbles[2].move_tag_label is None
+        assert bubbles[2].body_label.text() == "じっくり指しましょう。"
+
+        # 実際の幾何配置でも右寄せバブルが左寄せバブルより右側に寄っていること
+        QApplication.processEvents()
+        assert bubbles[0].geometry().left() > bubbles[1].geometry().left()
+
+        # 複数件追加時に最下部へ自動スクロールすること
+        for idx in range(15):
+            service.send_chat(Participant.AGENT, f"自動スクロール確認メッセージ {idx}")
+        qtbot.waitUntil(lambda: len(window.chat_panel.bubbles) == 18, timeout=3000)
+        qtbot.waitUntil(
+            lambda: (
+                window.chat_panel._scroll.verticalScrollBar().maximum() > 0
+                and window.chat_panel._scroll.verticalScrollBar().value()
+                == window.chat_panel._scroll.verticalScrollBar().maximum()
+            ),
+            timeout=3000,
+        )
+        assert not window.chat_panel.grab().isNull()
+    finally:
+        window.close()
+
+
+def test_game_over_overlay_actions_dismiss_guard_and_resize_follow(qtbot: Any) -> None:
+    """終局リザルトオーバーレイの表示・3ボタン動作・閉じた後の再表示抑止・リサイズ追従を検証する."""
+    service = GameApplicationService()
+    chosen_turns: list[Turn | None] = []
+
+    def fake_new_game_chooser(_parent: QWidget | None, _default: Turn) -> Turn | None:
+        return chosen_turns.pop(0) if chosen_turns else Turn.SENTE
+
+    window = ShogiMainWindow(
+        service,
+        confirm_callback=lambda *_args: True,
+        new_game_chooser=fake_new_game_chooser,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    assert window.is_game_view_active
+
+    try:
+        # 引き分け・人間勝利・AI 勝利の見出し整形単体検証
+        assert "あなたの勝ち！" in format_overlay_headline_ja(
+            GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE),
+            human_turn=Turn.SENTE,
+        )
+        assert "AI エージェントの勝ち" in format_overlay_headline_ja(
+            GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION),
+            human_turn=Turn.SENTE,
+        )
+        assert "引き分け" in format_overlay_headline_ja(
+            GameResult(winner=None, reason=GameEndReason.REPETITION),
+            human_turn=Turn.SENTE,
+        )
+
+        # 1. 2 手進めて AI 投了（人間の勝ち）で終局 → オーバーレイが表示される
+        service.apply_move(Participant.HUMAN, "7g7f")
+        service.apply_move(Participant.AGENT, "3c3d")
+        service.resign(Participant.AGENT, comment="参りました。")
+
+        qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+        overlay: GameOverOverlay = window.game_over_overlay
+        assert "あなたの勝ち！" in overlay.headline_label.text()
+        assert "先手勝利" in overlay.headline_label.text()
+        assert "投了" in overlay.reason_label.text()
+        assert "2手" in overlay.move_count_label.text()
+        assert overlay.geometry() == window.game_view.rect()
+
+        # 親リサイズ（最大化相当）へオーバーレイが全面追従すること
+        window.resize(1600, 960)
+        QApplication.processEvents()
+        assert overlay.geometry() == window.game_view.rect()
+        assert not overlay.grab().isNull()
+
+        # 2. 「閉じる」押下でオーバーレイ非表示 → 終局後にチャットを受信しても再表示されないこと
+        qtbot.mouseClick(overlay.close_button, Qt.MouseButton.LeftButton)
+        assert not overlay.isVisible()
+        assert window.result_banner.isVisible()
+
+        service.send_chat(Participant.AGENT, "対局ありがとうございました！")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=3000)
+        QApplication.processEvents()
+        assert not overlay.isVisible()
+
+        # 3. 再度新規対局 → 終局時にオーバーレイ再表示、「もう一度対局する」で再戦開始
+        chosen_turns.append(Turn.SENTE)
+        qtbot.mouseClick(window.new_game_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: not window.result_banner.isVisible(), timeout=3000)
+        assert not overlay.isVisible()
+
+        service.resign(Participant.HUMAN)
+        qtbot.waitUntil(lambda: overlay.isVisible(), timeout=3000)
+        assert "AI エージェントの勝ち" in overlay.headline_label.text()
+        assert "後手勝利" in overlay.headline_label.text()
+
+        # 新規対局ダイアログをキャンセルした場合はオーバーレイが残る
+        chosen_turns.append(None)
+        qtbot.mouseClick(overlay.rematch_button, Qt.MouseButton.LeftButton)
+        assert overlay.isVisible()
+
+        # 新規対局を確定すると再戦が始まりオーバーレイが自動で閉じる
+        chosen_turns.append(Turn.GOTE)
+        qtbot.mouseClick(overlay.rematch_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: not overlay.isVisible(), timeout=3000)
+        assert service.get_snapshot().human_turn is Turn.GOTE
+        assert not service.get_snapshot().is_finished
+
+        # 4. 終局オーバーレイは Escape キーでも閉じられ、再表示後の「ホームへ戻る」でホーム遷移する
+        service.resign(Participant.HUMAN)
+        qtbot.waitUntil(lambda: overlay.isVisible(), timeout=3000)
+        qtbot.keyClick(overlay, Qt.Key.Key_Escape)
+        assert not overlay.isVisible()
+
+        overlay.show_result(
+            GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),
+            human_turn=Turn.GOTE,
+            move_count=0,
+        )
+        assert overlay.isVisible()
+        qtbot.mouseClick(overlay.home_button, Qt.MouseButton.LeftButton)
+        assert not overlay.isVisible()
+        assert window.is_home_view_active
+        assert not window.home_view.resume_game_button.isVisible()
+    finally:
+        window.close()
+
+
+def test_game_view_responsive_two_column_ratio_and_maximized_board_scaling(qtbot: Any) -> None:
+    """通常サイズ〜最大化（1920×1080）で 2 カラム比率（約 58:42）と盤面拡大・駒台整列を検証する."""
+    service = GameApplicationService()
+    window = ShogiMainWindow(service)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+    QApplication.processEvents()
+
+    try:
+        # 1. 標準サイズ（1120×760）の盤面サイズを記録
+        window.resize(1120, 760)
+        QApplication.processEvents()
+        normal_board_w = window.board_widget.board_rect().width()
+        assert normal_board_w > 300
+
+        # 2. 最大化相当（1920×1080）へリサイズ
+        window.resize(1920, 1080)
+        QApplication.processEvents()
+
+        left_w = window.board_column.width()
+        right_w = window.chat_panel.width()
+        total_w = left_w + right_w
+        assert total_w > 0
+        left_ratio = left_w / total_w
+        assert 0.54 <= left_ratio <= 0.62, f"Expected ~58% left column, got {left_ratio:.3f}"
+
+        # 将棋盤が stretch=1 で通常サイズより大きく拡大されていること
+        max_board_rect = window.board_widget.board_rect()
+        assert max_board_rect.width() > normal_board_w * 1.25
+        assert window.board_widget.height() > 700
+
+        # 上下駒台が盤面描画幅に合わせて整列していること（許容誤差 ±8px）
+        assert abs(window.agent_captured_widget.width() - round(max_board_rect.width())) <= 8
+        assert abs(window.human_captured_widget.width() - round(max_board_rect.width())) <= 8
+
+        # 描画クラッシュなくキャプチャできること
+        assert not window.grab().isNull()
     finally:
         window.close()
