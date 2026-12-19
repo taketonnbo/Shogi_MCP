@@ -1,0 +1,9 @@
+[package]
+name = "shogi-mcp-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Shogi_MCP Contributors"]
+description = "MIT-licensed USI-compliant Shogi engine for Shogi_MCP"
+
+[dependencies]
