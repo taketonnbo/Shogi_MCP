@@ -580,3 +580,74 @@ async def test_connection_state_fallback_name_idle_cleanup_and_inflight_wait() -
     end_state = tracker.get_snapshot()
     assert end_state.agent_connected is False
     assert end_state.active_session_count == 0
+
+
+async def test_unknown_and_expired_session_id_post_never_notifies_connected() -> None:
+    """未知・失効済み Mcp-Session-Id 付き POST /mcp (404) で誤接続通知されないこと."""
+    import httpx
+
+    from shogi_mcp.mcp_server import McpClientActivity
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0, session_idle_timeout=0.3) as server:
+        observed: list[McpClientActivity] = []
+        unsub = server.subscribe_connection_state(observed.append)
+        try:
+            async with httpx.AsyncClient() as client:
+                # 1. 未知の Mcp-Session-Id 付き POST /mcp -> 404 で一度も接続中通知されない
+                tool_payload = {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "get_game_state", "arguments": {}},
+                }
+                resp_unknown = await client.post(
+                    server.endpoint_url,
+                    json=tool_payload,
+                    headers={
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": "unknown-session-id-9999",
+                    },
+                )
+                assert resp_unknown.status_code == 404
+                assert server.get_connection_state().agent_connected is False
+                assert not any(ev.agent_connected for ev in observed)
+
+                # 2. タイムアウト失効後のセッション ID による POST でも誤通知されない
+                init_payload = {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "ExpiredClient", "version": "1.0"},
+                    },
+                }
+                resp_init = await client.post(
+                    server.endpoint_url,
+                    json=init_payload,
+                    headers={"Accept": "application/json, text/event-stream"},
+                )
+                assert resp_init.status_code == 200
+                expired_sid = resp_init.headers.get("mcp-session-id")
+                assert expired_sid
+
+                # タイムアウト失効を待つ
+                await asyncio.sleep(0.5)
+                assert server.get_connection_state().agent_connected is False
+
+                observed.clear()
+                resp_expired = await client.post(
+                    server.endpoint_url,
+                    json=tool_payload,
+                    headers={
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": expired_sid,
+                    },
+                )
+                assert resp_expired.status_code == 404
+                assert server.get_connection_state().agent_connected is False
+                assert not any(ev.agent_connected for ev in observed)
+        finally:
+            unsub()
