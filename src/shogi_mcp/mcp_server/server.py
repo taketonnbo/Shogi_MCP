@@ -22,8 +22,12 @@ from shogi_mcp.mcp_server.schemas import (
 
 _SERVER_INSTRUCTIONS = (
     "Shogi_MCP は人間と対話しながら本将棋を対局するためのローカル MCP サーバです。"
-    "自分の手番を待つには `wait_for_turn` を呼び出し、手番が来たら返却された `legal_moves` "
-    "の中から USI 形式の合法手を選んで `make_move` で着手（任意で `comment` を添付）してください。"
+    "自分の手番を待つには `wait_for_turn` を呼び出してください。"
+    "`status == 'turn_arrived'` で手番が来たら、返却された `legal_moves` の中から USI 形式の"
+    "合法手を選んで `make_move` で着手（任意で `comment` を添付）します。"
+    "人間の手番中に人間からチャットが届いた場合は `status == 'chat_received'` と新規メッセージ"
+    "（`recent_human_messages`）が返却されます。このときは人間の手番のままなので `make_move` は"
+    "呼ばず、`send_chat_message` で返信したあと再び `wait_for_turn` を呼び出して待機に戻ります。"
     "対局中の会話のみ送りたい場合は `send_chat_message`、投了する場合は `resign` を使用します。"
 )
 
@@ -120,6 +124,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "人間の着手またはエージェント先手での新規対局開始により、エージェントの手番が到来するまで"
             "非ブロッキング待機し、最新局面・合法手一覧・人間の直前コメントを自動返却します。"
+            "人間の手番中に人間から新しい対話メッセージが届いた場合は `status == 'chat_received'` "
+            "と新規メッセージ（`recent_human_messages`）を即時返却するため、`make_move` は呼ばずに"
+            "`send_chat_message` で返信したあと再び `wait_for_turn` を呼び出して待機に戻ります。"
             "待機中に終局・新規対局開始・アプリ終了が発生した場合は終了理由とともに安全に解除されます。"
         ),
     )
