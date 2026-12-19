@@ -32,6 +32,7 @@ from shogi_mcp.gui.persona_assets import (
     qimage_to_png_bytes,
     render_circular_avatar_image,
 )
+from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
 from shogi_mcp.gui.persona_selector_widget import (
     CropDialogRunner,
     ImageFilePicker,
@@ -67,6 +68,7 @@ __all__ = [
     "NewGameChooser",
     "NewGameDialog",
     "PersonaAssetLoader",
+    "PersonaProfileDialog",
     "PersonaSelectorWidget",
     "PromotionChooser",
     "PromotionDialog",

@@ -52,6 +52,7 @@ from shogi_mcp.gui.mcp_status_widget import (
 )
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
+from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class ShogiMainWindow(QMainWindow):
         self._current_snapshot: GameSnapshot | None = None
         self._mcp_info: McpConnectionInfo | None = mcp_info
         self._mcp_dialog: McpConnectionDialog | None = None
+        self._persona_profile_dialog: PersonaProfileDialog | None = None
         self._game_session_started = False
 
         # 中央ウィジェット: QStackedWidget（ホーム画面 ⇄ 対局画面）
@@ -248,7 +250,12 @@ class ShogiMainWindow(QMainWindow):
         main_layout.addWidget(self.board_column, 58)
 
         # 右カラム（約 42%）: フルハイト吹き出し対話チャット（棋譜タブなし）
-        self.chat_panel = ChatPanel(self.game_body, mcp_info=mcp_info)
+        self.chat_panel = ChatPanel(
+            self.game_body,
+            mcp_info=mcp_info,
+            initial_persona=service.get_persona(),
+            asset_loader=self._persona_asset_loader,
+        )
         self.chat_panel.setMinimumWidth(300)
         main_layout.addWidget(self.chat_panel, 42)
 
@@ -268,6 +275,8 @@ class ShogiMainWindow(QMainWindow):
         self.board_widget.move_requested.connect(self._on_human_move)
         self.chat_panel.message_submitted.connect(self._on_human_chat)
         self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
+        self.chat_panel.persona_icon_clicked.connect(self.open_persona_profile_dialog)
+        self.agent_captured_widget.persona_icon_clicked.connect(self.open_persona_profile_dialog)
 
         # アプリケーションサービス -> メインスレッド Qt シグナルブリッジ
         self._bridge = GameSignalBridge(service, parent=self)
@@ -307,6 +316,46 @@ class ShogiMainWindow(QMainWindow):
         """現在適用中のキャラクター設定を返す."""
         return self._persona_settings
 
+    @property
+    def active_persona_profile_dialog(self) -> PersonaProfileDialog | None:
+        """現在表示中のキャラクタープロフィールモーダルを返す（未表示時は None）."""
+        if self._persona_profile_dialog is not None and self._persona_profile_dialog.isVisible():
+            return self._persona_profile_dialog
+        return None
+
+    def open_persona_profile_dialog(self) -> PersonaProfileDialog:
+        """閲覧専用キャラクタープロフィールモーダルを開く（非ブロッキングウィンドウモーダル）."""
+        persona = self._service.get_persona()
+        if self._persona_profile_dialog is None:
+            self._persona_profile_dialog = PersonaProfileDialog(
+                persona,
+                asset_loader=self._persona_asset_loader,
+                parent=self,
+            )
+        dialog = self._persona_profile_dialog
+        dialog.update_persona(persona)
+        if not dialog.isVisible():
+            dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _sync_persona_widgets(self, persona: AgentPersona) -> None:
+        """チャットパネル・相手駒台・表示中プロフィールモーダルのキャラクター表示を同期する."""
+        self.chat_panel.set_persona(persona)
+        agent_turn = (
+            self._current_snapshot.agent_turn if self._current_snapshot is not None else Turn.GOTE
+        )
+        self.agent_captured_widget.set_title(
+            f"{persona.display_name}（{agent_turn.display_ja}）の持ち駒"
+        )
+        self.agent_captured_widget.set_persona_avatar(
+            self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
+            tooltip=f"{persona.display_name} のプロフィールを表示",
+        )
+        if self._persona_profile_dialog is not None:
+            self._persona_profile_dialog.update_persona(persona)
+
     def _on_persona_settings_changed(
         self,
         settings: object,
@@ -329,14 +378,17 @@ class ShogiMainWindow(QMainWindow):
             self._service.set_persona(persona)
         if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
+        self._sync_persona_widgets(persona)
 
     def _on_persona_changed(self, persona: object) -> None:
-        """`GameSignalBridge.persona_changed` 受信時にホーム画面のキャラクター表示を同期する."""
+        """`GameSignalBridge.persona_changed` 受信時にホーム画面・対局画面の表示を同期する."""
         if not isinstance(persona, AgentPersona):
             return
-        # 古い遅延イベントや、ローカル編集中テキストの自己エコーバックによる上書きを防止する
+        # 古い遅延イベントを無視する
         if persona != self._service.get_persona():
             return
+        self._sync_persona_widgets(persona)
+        # ローカル編集中テキストの自己エコーバックによる入力欄上書きを防止する
         if self._persona_settings.resolve_active_persona() == persona:
             return
         updated_custom = self._persona_settings.custom
@@ -508,9 +560,7 @@ class ShogiMainWindow(QMainWindow):
 
         # 盤面および双方持ち駒の更新
         self.board_widget.update_snapshot(snapshot)
-        self.agent_captured_widget.set_title(
-            f"AI エージェント（{snapshot.agent_turn.display_ja}）の持ち駒"
-        )
+        self._sync_persona_widgets(snapshot.agent_persona)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
 
         self.agent_captured_widget.update_captured(
@@ -706,6 +756,8 @@ class ShogiMainWindow(QMainWindow):
         """ウィンドウ終了時にシグナル購読解除と外部リソース停止を安全に実行する (CN-APP-003)."""
         if self._mcp_dialog is not None and self._mcp_dialog.isVisible():
             self._mcp_dialog.reject()
+        if self._persona_profile_dialog is not None and self._persona_profile_dialog.isVisible():
+            self._persona_profile_dialog.reject()
         self._bridge.dispose()
         if not self._closed_once:
             self._closed_once = True
