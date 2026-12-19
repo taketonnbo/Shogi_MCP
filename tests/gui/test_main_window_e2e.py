@@ -166,7 +166,8 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
 
         qtbot.waitUntil(
             lambda: (
-                "3c3d" in window.move_info_label.text()
+                "△3四歩(3三)" in window.move_info_label.text()
+                and "3c3d" not in window.move_info_label.text()
                 and window.turn_status_label.property("statusRole") == "human_turn"
                 and len(window.chat_panel.messages) == 1
             ),
@@ -277,7 +278,8 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
 
         qtbot.waitUntil(
             lambda: (
-                "2g2f" in window.move_info_label.text()
+                "▲2六歩(2七)" in window.move_info_label.text()
+                and "2g2f" not in window.move_info_label.text()
                 and window.turn_status_label.property("statusRole") == "human_turn"
                 and len(window.chat_panel.messages) == 1
             ),
@@ -648,7 +650,8 @@ def test_chat_bubbles_alignment_move_tag_and_disconnected_guide_bar(qtbot: Any) 
         assert rows[1].property("bubbleAlign") == "left"
         assert bubbles[1].sender_label.text() == "AI エージェント"
         assert bubbles[1].move_tag_label is not None
-        assert "3c3d" in bubbles[1].move_tag_label.text()
+        assert bubbles[1].move_tag_label.text() == "指し手: △3四歩(3三)"
+        assert "3c3d" not in bubbles[1].move_tag_label.text()
         assert bubbles[1].body_label.text() == "角道を開けて受けて立ちます。"
 
         # AI 通常チャット: 左寄せ・指し手タグなし
@@ -1064,5 +1067,55 @@ def test_main_window_ensure_visible_on_screen_prevents_offscreen_titlebar(qtbot:
         assert window.height() <= small_avail.height()
         assert window.frameGeometry().left() >= small_avail.left()
         assert window.frameGeometry().top() >= small_avail.top()
+    finally:
+        window.close()
+
+
+def test_main_window_last_move_japanese_display_and_resign_preservation(qtbot: Any) -> None:
+    """0 手目・通常手・成り手・投了終局後を通じてヘッダー直前手が日本語表記で表示されること."""
+    service = GameApplicationService()
+    window = ShogiMainWindow(
+        service,
+        confirm_callback=lambda *_args: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 0 手目（直前手なし）は「直前手」を含まない
+        assert window.move_info_label.text() == "0手目 · あなた=先手"
+        assert "直前手" not in window.move_info_label.text()
+
+        # 1 手目: 先手 7g7f -> ▲7六歩(7七)
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: window.move_info_label.text() == "1手目 · あなた=先手 · 直前手 ▲7六歩(7七)",
+            timeout=3000,
+        )
+
+        # 2 手目: 後手 3c3d -> △3四歩(3三)
+        service.apply_move(Participant.AGENT, "3c3d", comment="角道を開けます。")
+        qtbot.waitUntil(
+            lambda: (
+                window.move_info_label.text() == "2手目 · あなた=先手 · 直前手 △3四歩(3三)"
+                and len(window.chat_panel.bubbles) == 1
+            ),
+            timeout=3000,
+        )
+        assert window.chat_panel.bubbles[0].move_tag_label is not None
+        assert window.chat_panel.bubbles[0].move_tag_label.text() == "指し手: △3四歩(3三)"
+
+        # 3 手目: 先手 8h2b+ -> ▲2二角成(8八)
+        service.apply_move(Participant.HUMAN, "8h2b+")
+        qtbot.waitUntil(
+            lambda: window.move_info_label.text() == "3手目 · あなた=先手 · 直前手 ▲2二角成(8八)",
+            timeout=3000,
+        )
+
+        # 投了後も直前手 ▲2二角成(8八) が崩れず維持されること
+        service.resign(Participant.AGENT)
+        qtbot.waitUntil(lambda: window.result_banner.isVisible(), timeout=3000)
+        assert window.move_info_label.text() == "3手目 · あなた=先手 · 直前手 ▲2二角成(8八)"
     finally:
         window.close()

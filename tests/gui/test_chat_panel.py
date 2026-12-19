@@ -25,12 +25,14 @@ def _sample_message(
     sender: Participant = Participant.AGENT,
     text: str = "よろしくお願いします。",
     move_usi: str | None = None,
+    move_ja: str | None = None,
 ) -> ChatMessage:
     return ChatMessage(
         sender=sender,
         text=text,
         timestamp=datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC),
         move_usi=move_usi,
+        move_ja=move_ja,
     )
 
 
@@ -312,3 +314,36 @@ def test_chat_input_hides_placeholder_during_ime_preedit(
     panel.send_button.setFocus()
     QApplication.processEvents()
     assert panel.input_edit.placeholderText() == expected_placeholder
+
+
+def test_chat_bubble_move_tag_prefers_japanese_notation_and_falls_back_to_usi(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """吹き出しの指し手タグは move_ja を優先表示し、未設定時は move_usi へフォールバックすること."""
+    panel = ChatPanel(settings=_make_settings(tmp_path, "move_tag_ja.ini"))
+    qtbot.addWidget(panel)
+    panel.show()
+
+    panel.append_message(
+        _sample_message(
+            sender=Participant.AGENT,
+            text="角道を開けます。",
+            move_usi="3c3d",
+            move_ja="△3四歩(3三)",
+        )
+    )
+    panel.append_message(
+        _sample_message(
+            sender=Participant.AGENT,
+            text="後方互換フォールバック確認",
+            move_usi="7g7f",
+            move_ja=None,
+        )
+    )
+
+    assert len(panel.bubbles) == 2
+    assert panel.bubbles[0].move_tag_label is not None
+    assert panel.bubbles[0].move_tag_label.text() == "指し手: △3四歩(3三)"
+    assert panel.bubbles[1].move_tag_label is not None
+    assert panel.bubbles[1].move_tag_label.text() == "指し手: 7g7f"
