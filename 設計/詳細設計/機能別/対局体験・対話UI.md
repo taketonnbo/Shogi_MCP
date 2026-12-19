@@ -100,8 +100,8 @@ sequenceDiagram
   - `draw_shogi_piece()` が駒種ごとのサイズ序列（玉・飛・角〜歩）を反映した五角形ポリゴン（`build_piece_polygon()`）、左上固定光源の微細な落ち影、上下グラデーション、縁取り、明朝系太字漢字を描画する。
   - 相手側の駒は記号接頭辞を付与せず `painter.rotate(180.0)` で 180 度回転描画し、成駒は `piece-promoted`（朱色）で識別性を高める。
 - **木目調駒台とミニ駒ボタン（`CapturedPiecesWidget` / `HandPieceButton`）**:
-  - `CapturedPiecesWidget` は `panelRole="komadai"` の木目調背景を持ち、持ち駒ごとに `HandPieceButton`（`QPushButton` 派生）を `HAND_PIECE_ORDER` 順で配置する。
-  - `HandPieceButton.paintEvent()` は 5 状態タイル背景・`draw_shogi_piece()` によるミニ五角形駒・2 枚以上時の右下ピル型枚数バッジ（例: `×2`）を描画する。
+  - `CapturedPiecesWidget` は `panelRole="komadai"` の木目調背景を持ち、持ち駒ごとに `HandPieceButton`（`QPushButton` 派生、`WA_Hover` 有効）を `HAND_PIECE_ORDER` 順で配置する。
+  - `HandPieceButton.paintEvent()` は 5 状態（`Default` / `Hover` / `Selected` / `Pressed` / `Disabled`：`Disabled` 時は `surface-disabled`・`border-default` 背景枠および控えめな透過）＋キーボードフォーカスリング（`accent-primary`）を描画し、`draw_shogi_piece()` によるミニ五角形駒と 2 枚以上時の右下ピル型枚数バッジ（例: `×2`）を描画する。
 
 ---
 
