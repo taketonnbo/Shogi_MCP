@@ -105,7 +105,15 @@ def test_bundled_preset_assets_exist_and_meipass_resolution(
     (frozen_assets / "alice_standing.png").write_bytes(b"png")
     monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
     assert resolve_persona_assets_dir() == frozen_assets
-    assert resolve_persona_asset_path("alice_standing.png") == frozen_assets / "alice_standing.png"
+    assert (
+        resolve_persona_asset_path("alice_standing.png")
+        == (frozen_assets / "alice_standing.png").resolve()
+    )
+
+    # パストラバーサル・絶対パス・空文字入力を拒否すること
+    for bad_name in ("", ".", "..", "../secret.txt", "sub/a.png", r"sub\a.png", "C:/Windows/a.ini"):
+        with pytest.raises(ValueError):
+            resolve_persona_asset_path(bad_name)
 
 
 def test_custom_persona_builder_and_crop_clamping() -> None:
@@ -216,6 +224,83 @@ def test_persona_settings_store_safe_fallbacks_on_corruption_and_missing_files(
     assert recovered.custom.avatar_image_path is None
     assert recovered.custom.crop == AvatarCropRect(offset_x=1.0, offset_y=-1.0, zoom=1.0)
 
-    # 4. 既定ストレージディレクトリの APPDATA 解決
+    # 4. 非 UTF-8 バイト列破損と crop 内ブール値フォールバック
+    store.settings_path.write_bytes(b"\xff\xfe\x00invalid-utf8")
+    assert store.load() == PersonaSettings()
+
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "custom", '
+            '"custom": {"crop": {"offset_x": true, "offset_y": false, "zoom": true}}}'
+        ),
+        encoding="utf-8",
+    )
+    bool_recovered = store.load()
+    assert bool_recovered.custom.crop == AvatarCropRect(offset_x=0.0, offset_y=0.0, zoom=1.0)
+
+    # 5. 管理ディレクトリ外・相対パス・UNC パスの参照を除外すること
+    outside_img = tmp_path / "outside.png"
+    outside_img.write_bytes(b"\x89PNG\r\n\x1a\noutside")
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "custom", '
+            f'"custom": {{"standing_image_path": "{outside_img.as_posix()}", '
+            '"avatar_image_path": "\\\\\\\\server\\\\share\\\\avatar.png"}}'
+        ),
+        encoding="utf-8",
+    )
+    isolated = store.load()
+    assert isolated.custom.standing_image_path is None
+    assert isolated.custom.avatar_image_path is None
+
+    # 6. 既定ストレージディレクトリの APPDATA 解決
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
     assert default_persona_storage_dir() == tmp_path / "Roaming" / "Shogi_MCP"
+
+
+def test_import_custom_standing_image_atomic_replace_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """拡張子変更時の旧ファイル削除・未許可拡張子拒否・失敗時の既存画像保全を検証する."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "store")
+
+    # 不存在ファイル・未許可拡張子・空アイコンバイト列を拒否
+    with pytest.raises(FileNotFoundError):
+        store.import_custom_standing_image(tmp_path / "missing.png")
+
+    bad_ext = tmp_path / "note.txt"
+    bad_ext.write_text("not an image", encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.import_custom_standing_image(bad_ext)
+
+    with pytest.raises(ValueError):
+        store.save_custom_avatar_bytes(b"")
+
+    # 1. 初回 JPG 取り込み
+    jpg_src = tmp_path / "first.jpg"
+    jpg_src.write_bytes(b"first-jpeg")
+    first_dest = store.import_custom_standing_image(jpg_src)
+    assert first_dest.name == "custom_standing.jpg"
+    assert first_dest.read_bytes() == b"first-jpeg"
+
+    # 2. コピー途中失敗時も既存の custom_standing.jpg が失われないこと
+    png_src = tmp_path / "second.png"
+    png_src.write_bytes(b"second-png")
+
+    def _boom(_src: Path, _dst: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("shogi_mcp.application.persona_store.shutil.copy2", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        store.import_custom_standing_image(png_src)
+    assert first_dest.is_file()
+    assert first_dest.read_bytes() == b"first-jpeg"
+    assert list(store.custom_assets_dir.glob(".custom_standing_*")) == []
+
+    # 3. 正常な拡張子変更取り込み後は旧 .jpg が削除され .png へ切り替わること
+    monkeypatch.undo()
+    second_dest = store.import_custom_standing_image(png_src)
+    assert second_dest.name == "custom_standing.png"
+    assert second_dest.read_bytes() == b"second-png"
+    assert not first_dest.exists()

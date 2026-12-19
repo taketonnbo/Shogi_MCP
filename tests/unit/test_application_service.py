@@ -459,6 +459,11 @@ def test_set_persona_emits_event_without_modifying_game_state() -> None:
     assert events[0].kind is GameEventKind.PERSONA_CHANGED
     assert events[0].snapshot.agent_persona == sebastian
 
+    # 新規対局を開始しても設定済みキャラクターが維持されること
+    restarted = svc.start_new_game(human_turn=Turn.GOTE, force=True)
+    assert restarted.agent_persona == sebastian
+    assert svc.get_persona() == sebastian
+
     # 初期指定なし時は標準 (default) になる
     default_svc = GameApplicationService()
     assert default_svc.get_persona().persona_id == PERSONA_ID_DEFAULT
