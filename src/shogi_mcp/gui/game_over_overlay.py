@@ -145,6 +145,8 @@ class GameOverOverlay(QWidget):
         self.sync_to_parent()
         self.setVisible(True)
         self.raise_()
+        if self.isVisible():
+            self.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def dismiss(self) -> None:
         """オーバーレイを非表示にする."""

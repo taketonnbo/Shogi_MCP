@@ -274,6 +274,8 @@ class ChatPanel(QFrame):
         return max(180, int(viewport_w * 0.82))
 
     def _scroll_to_bottom(self) -> None:
+        if not self._pending_scroll_to_bottom:
+            return
         scrollbar = self._scroll.verticalScrollBar()
         if scrollbar is not None:
             scrollbar.setValue(scrollbar.maximum())
@@ -298,6 +300,7 @@ class ChatPanel(QFrame):
             widget = item.widget()
             if widget is not None and widget is not self._empty_label:
                 self._list_layout.removeWidget(widget)
+                widget.hide()
                 widget.deleteLater()
 
     def _on_submit(self) -> None:

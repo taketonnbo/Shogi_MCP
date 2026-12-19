@@ -295,6 +295,7 @@ class ShogiMainWindow(QMainWindow):
         if self.game_over_overlay.isVisible():
             self.game_over_overlay.sync_to_parent()
             self.game_over_overlay.raise_()
+            self.game_over_overlay.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """盤面リサイズ時に上下駒台の幅を将棋盤の幅へ整列させる."""
