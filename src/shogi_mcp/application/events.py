@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
+from shogi_mcp.application.persona import AgentPersona, get_default_persona
 from shogi_mcp.domain import (
     ChatMessage,
     GameResult,
@@ -22,6 +23,7 @@ class GameEventKind(StrEnum):
     MOVE_APPLIED = "move_applied"
     GAME_FINISHED = "game_finished"
     CHAT_ADDED = "chat_added"
+    PERSONA_CHANGED = "persona_changed"
     SHUTDOWN = "shutdown"
 
 
@@ -54,6 +56,7 @@ class GameSnapshot:
     legal_moves: tuple[Move, ...]
     result: GameResult | None
     chat_messages: tuple[ChatMessage, ...]
+    agent_persona: AgentPersona = field(default_factory=get_default_persona)
 
     @property
     def is_finished(self) -> bool:
