@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller --onedir 配布ビルド設定 (CN-APP-001, CN-APP-004, CN-APP-005, CN-ENG-006).
+"""PyInstaller --onedir 配布ビルド設定 (CN-APP-001, CN-APP-004, CN-APP-005, CN-ENG-001).
 
 `Shogi_MCP.exe`（デスクトップ GUI）・`shogi-mcp-bridge.exe`（stdio ブリッジ CLI）・
 `shogi-mcp-engine.exe`（内蔵 Rust 将棋エンジン）を単一の `--onedir` フォルダ
@@ -7,6 +7,7 @@
 `QtWebEngine*` / `QtPdf*` モジュールを明示除外する。
 """
 
+import shutil
 from pathlib import Path
 
 PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
@@ -18,11 +19,6 @@ GUI_DATAS = (
     else []
 )
 ENGINE_RELEASE_EXE = PROJECT_ROOT / "engine" / "target" / "release" / "shogi-mcp-engine.exe"
-ENGINE_TOC = (
-    [("shogi-mcp-engine.exe", str(ENGINE_RELEASE_EXE), "BINARY")]
-    if ENGINE_RELEASE_EXE.is_file()
-    else []
-)
 
 EXCLUDED_MODULES = [
     "PySide6.QtWebEngineCore",
@@ -161,8 +157,13 @@ coll = COLLECT(  # noqa: F821
     bridge_exe,
     bridge_a.binaries,
     bridge_a.datas,
-    ENGINE_TOC,
     strip=False,
     upx=False,
     name="Shogi_MCP",
 )
+
+# PyInstaller 6 (--onedir) では COLLECT 内の BINARY が `_internal/` 配下へ入るため、
+# 二重同梱を避けつつ `{app}` 直下（dist/Shogi_MCP/shogi-mcp-engine.exe）1 箇所へ統一配置する
+if ENGINE_RELEASE_EXE.is_file():
+    dist_bundle_dir = Path(DISTPATH) / "Shogi_MCP"  # noqa: F821
+    shutil.copy2(ENGINE_RELEASE_EXE, dist_bundle_dir / "shogi-mcp-engine.exe")

@@ -1,6 +1,6 @@
 """Windows 配布バンドルおよび Inno Setup インストーラーの一気通貫ビルドスクリプト.
 
-対応原典: CN-APP-005, CN-ENG-006
+対応原典: CN-APP-005, CN-ENG-001
 実行手順:
 1. `scripts/check_licenses.py` による Python 依存および Rust エンジンの GPL-only 禁止検証
 2. `cargo build --release --manifest-path engine/Cargo.toml` による `shogi-mcp-engine.exe` ビルド
@@ -318,10 +318,14 @@ def build_distribution(
             ],
             cwd=project_root,
         )
-        # spec 側での同梱に加え、万一配置漏れがあっても dist_dir 直下へ確実に配置する
+        # PyInstaller spec 末尾の配置と統一し、dist_dir 直下 1 箇所のみへ最新ビルドを同期する
         bundled_engine = dist_dir / engine_exe.name
         if not bundled_engine.is_file():
             shutil.copy2(engine_exe, bundled_engine)
+        # `_internal/` 側への誤った二重同梱を防止
+        duplicate_internal = dist_dir / "_internal" / engine_exe.name
+        if duplicate_internal.is_file():
+            duplicate_internal.unlink()
 
     # 3. ライセンス同梱・検証
     generate_license_bundle(dist_dir, project_root=project_root)

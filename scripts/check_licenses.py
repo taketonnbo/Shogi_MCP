@@ -257,9 +257,26 @@ def check_rust_engine_license(project_root: Path | None = None) -> list[LicenseV
                 )
             )
 
-    # 外部クレート依存が存在する場合は Cargo.lock / cargo metadata で全クレートのライセンスを検証
-    cargo_lock = root / "engine" / "Cargo.lock"
+    # Cargo.toml の各 dependencies セクションまたは Cargo.lock に外部クレートがあるか検出
     external_pkgs: list[tuple[str, str]] = []
+    seen_external: set[str] = set()
+
+    for dep_section in ("dependencies", "build-dependencies", "dev-dependencies"):
+        deps = manifest.get(dep_section)
+        if isinstance(deps, dict):
+            for dep_name, dep_spec in deps.items():
+                name_str = str(dep_name).strip()
+                if not name_str or name_str == pkg_name or name_str in seen_external:
+                    continue
+                seen_external.add(name_str)
+                ver_str = (
+                    str(dep_spec.get("version") or "declared")
+                    if isinstance(dep_spec, dict)
+                    else str(dep_spec)
+                )
+                external_pkgs.append((name_str, ver_str))
+
+    cargo_lock = root / "engine" / "Cargo.lock"
     if cargo_lock.is_file():
         try:
             lock_data = tomllib.loads(cargo_lock.read_text(encoding="utf-8"))
@@ -268,7 +285,8 @@ def check_rust_engine_license(project_root: Path | None = None) -> list[LicenseV
                     continue
                 name = str(entry.get("name") or "").strip()
                 ver = str(entry.get("version") or "unknown").strip()
-                if name and name != pkg_name:
+                if name and name != pkg_name and name not in seen_external:
+                    seen_external.add(name)
                     external_pkgs.append((name, ver))
         except (OSError, tomllib.TOMLDecodeError) as exc:
             violations.append(

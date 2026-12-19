@@ -116,3 +116,12 @@ def test_check_rust_engine_license_rejects_gpl_and_missing(tmp_path: Path) -> No
     missing_violations = check_rust_engine_license(tmp_path)
     assert len(missing_violations) == 1
     assert "未記載" in missing_violations[0].reason
+
+    # Cargo.lock が未生成でも Cargo.toml の [dependencies] 追加を検知して検証経路へ回すこと
+    (eng_dir / "Cargo.toml").write_text(
+        '[package]\nname = "shogi-mcp-engine"\nversion = "0.1.0"\nlicense = "MIT"\n'
+        '[dependencies]\nnonexistent_gpl_crate = "99.0.0"\n',
+        encoding="utf-8",
+    )
+    dep_violations = check_rust_engine_license(tmp_path)
+    assert any("nonexistent_gpl_crate" in v.package for v in dep_violations)

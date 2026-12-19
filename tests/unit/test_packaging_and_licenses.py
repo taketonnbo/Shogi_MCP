@@ -161,7 +161,7 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         'name="Shogi_MCP"',
         'name="shogi-mcp-bridge"',
         "shogi-mcp-engine.exe",
-        "ENGINE_TOC",
+        "ENGINE_RELEASE_EXE",
         "COLLECT(",
     ):
         assert token in spec_text, f"shogi_mcp.spec に {token} が見当たりません"
