@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession
@@ -856,5 +857,136 @@ def test_game_view_responsive_two_column_ratio_and_maximized_board_scaling(qtbot
 
         # 描画クラッシュなくキャプチャできること
         assert not window.grab().isNull()
+    finally:
+        window.close()
+
+
+def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """カスタム立ち絵設定後のチャット丸形アイコン・駒台連動・閲覧専用モーダル・対局非干渉を検証する."""
+    from PySide6.QtGui import QColor, QImage
+
+    from shogi_mcp.application import (
+        PERSONA_ID_ALICE,
+        PERSONA_ID_CUSTOM,
+        AvatarCropRect,
+        PersonaSettingsStore,
+        get_preset_persona,
+    )
+    from shogi_mcp.gui import AvatarCropDialog
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "e2e_persona_store")
+    # 上半分が青（顔領域）、下半分が緑（胴体領域）の立ち絵を生成
+    standing_src = tmp_path / "custom_standing.png"
+    img = QImage(300, 400, QImage.Format.Format_ARGB32)
+    for y in range(200):
+        for x in range(300):
+            img.setPixelColor(x, y, QColor(40, 120, 230))
+    for y in range(200, 400):
+        for x in range(300):
+            img.setPixelColor(x, y, QColor(50, 180, 90))
+    assert img.save(str(standing_src))
+
+    service = GameApplicationService()
+    window = ShogiMainWindow(service, persona_store=store)
+    qtbot.addWidget(window)
+    window.show()
+
+    try:
+        selector = window.home_view.persona_selector
+        selector._image_file_picker = lambda _parent: str(standing_src)
+
+        def _crop_top_blue(
+            _parent: QWidget,
+            src: QImage,
+            _init: AvatarCropRect,
+        ) -> tuple[AvatarCropRect, QImage] | None:
+            dlg = AvatarCropDialog(
+                src, initial_crop=AvatarCropRect(0.0, -1.0, 2.0), output_size=128
+            )
+            qtbot.addWidget(dlg)
+            qtbot.mouseClick(dlg.confirm_button, Qt.MouseButton.LeftButton)
+            assert dlg.cropped_avatar_image is not None
+            return (dlg.current_crop, dlg.cropped_avatar_image)
+
+        selector._crop_dialog_runner = _crop_top_blue
+
+        # 1. ホーム画面でカスタムキャラクターを設定し対局開始
+        qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+        selector.custom_name_edit.setText("翠の棋士")
+        selector.custom_profile_edit.setPlainText("穏やかに一手ずつ語りかける師匠。")
+        qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+
+        # 2. 対局画面の相手駒台およびチャットヘッダーへキャラ名・アイコンが反映されていること
+        assert "翠の棋士" in window.agent_captured_widget.title_text
+        assert window.agent_captured_widget.persona_avatar_button.isVisible()
+        assert window.chat_panel.header_persona_button.text() == "翠の棋士"
+
+        # 3. 1 手進め＋AI 発言を追加し、吹き出し横丸形アイコン（上部青クロップ）を確認
+        service.apply_move(Participant.HUMAN, "7g7f")
+        service.apply_move(Participant.AGENT, "3c3d", comment="では、角道を開けます。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.agent_avatar_buttons) == 1, timeout=3000)
+        assert window.chat_panel.bubbles[0].sender_label.text() == "翠の棋士"
+
+        avatar_img = window.chat_panel.agent_avatar_buttons[0].icon().pixmap(32, 32).toImage()
+        avatar_center = avatar_img.pixelColor(avatar_img.width() // 2, avatar_img.height() // 2)
+        assert avatar_center.blue() > 180 and avatar_center.green() < 160
+
+        before_snap = service.get_snapshot()
+
+        # 4. AI 吹き出し横アイコンをクリックして閲覧専用プロフィールモーダルを開く
+        qtbot.mouseClick(window.chat_panel.agent_avatar_buttons[0], Qt.MouseButton.LeftButton)
+        modal = window.active_persona_profile_dialog
+        assert modal is not None
+        assert modal.name_label.text() == "翠の棋士"
+        assert modal.profile_label.text() == "穏やかに一手ずつ語りかける師匠。"
+        # プロフィールモーダルには元の立ち絵（下半分が緑）が表示されること
+        standing_img = modal.standing_label.pixmap().toImage()
+        lower_px = standing_img.pixelColor(
+            standing_img.width() // 2,
+            int(standing_img.height() * 0.75),
+        )
+        assert lower_px.green() > 140 and lower_px.blue() < 130
+
+        # 閲覧専用：編集コントロール・キャラ切替UI・「プリセット」文言が存在しないこと
+        from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton
+
+        assert modal.findChildren(QLineEdit) == []
+        assert modal.findChildren(QPlainTextEdit) == []
+        assert [b.text() for b in modal.findChildren(QPushButton)] == ["閉じる"]
+        assert "プリセット" not in modal.profile_label.text()
+
+        # モーダルを閉じても盤面・持ち駒・手番・対話履歴が一切変化しないこと (CN-PLAY-INV-002/003)
+        qtbot.mouseClick(modal.close_button, Qt.MouseButton.LeftButton)
+        assert window.active_persona_profile_dialog is None
+        after_snap = service.get_snapshot()
+        assert after_snap.position == before_snap.position
+        assert after_snap.move_history == before_snap.move_history
+        assert after_snap.chat_messages == before_snap.chat_messages
+
+        # 5. チャットヘッダーおよび相手駒台のミニアイコンからもモーダルが開き、
+        #    サービス側からの persona_changed も即時同期されること
+        alice = get_preset_persona(PERSONA_ID_ALICE)
+        service.set_persona(alice)
+        qtbot.waitUntil(
+            lambda: window.chat_panel.header_persona_button.text() == "アリス",
+            timeout=3000,
+        )
+        assert "アリス" in window.agent_captured_widget.title_text
+        assert window.chat_panel.bubbles[0].sender_label.text() == "アリス"
+
+        qtbot.mouseClick(
+            window.agent_captured_widget.persona_avatar_button, Qt.MouseButton.LeftButton
+        )
+        modal2 = window.active_persona_profile_dialog
+        assert modal2 is not None
+        assert modal2.name_label.text() == "アリス"
+        assert modal2.profile_label.text() == alice.profile_text
+        assert alice.instruction_prompt not in modal2.profile_label.text()
+        qtbot.mouseClick(modal2.close_button, Qt.MouseButton.LeftButton)
     finally:
         window.close()
