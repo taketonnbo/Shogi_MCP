@@ -25,14 +25,17 @@ flowchart TD
     MainWin --> McpDialog["McpConnectionDialog<br/>(2段カード付き接続設定モーダル)"]
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
-    MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・未接続案内バー)"]
+    MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> NewGameDlg["NewGameDialog"]
+    MainWin --> ProfileDlg["PersonaProfileDialog<br/>(閲覧専用プロフィールモーダル)"]
     HomeView --> McpBadge
     HomeView --> PersonaSel["PersonaSelectorWidget<br/>(5択キャラ選択・カスタム編集)"]
     NewGameDlg --> PersonaSel
     PersonaSel --> CropDlg["AvatarCropDialog<br/>(PySide6丸形トリミング)"]
     PersonaSel --> PersonaAssets["PersonaAssetLoader<br/>(立ち絵・丸形アイコンキャッシュ)"]
+    ProfileDlg --> PersonaAssets
+    Chat --> PersonaAssets
     CropDlg --> PersonaAssets
     PersonaAssets --> Theme
     CropDlg --> Theme
@@ -114,15 +117,17 @@ sequenceDiagram
 - **対局画面 2 カラムレイアウト・駒台幅整列・終局オーバーレイ管理**:
   - `game_view` は全幅スリムヘッダー配下に `board_column`（stretch `58`）と `ChatPanel`（stretch `42`）の 2 カラムを配置し、左カラム中央の `ShogiBoardWidget` へ stretch `1` を与えて最大化時も盤面を中央拡大する。`board_widget` のリサイズイベントを `eventFilter` で捕捉し、上下駒台レイアウトの左右マージンを盤面描画幅に合わせて更新する（`setFixedWidth` を使わずウィンドウ縮小を妨げない）。
   - `GameOverOverlay` は `game_view` の子ウィジェットとして生成し、`WA_DeleteOnClose` を使わず親ライフサイクルへ統合する。`eventFilter` で `game_view` のリサイズに全面追従させ、可視状態での表示時および `show_game_view()` 復帰時に `setFocus(PopupFocusReason)` でキーボードフォーカスを取得して `Escape` クローズと背面入力遮断を担保する。`ShogiMainWindow._overlay_shown_game_id` によって同一 `game_id` での重複表示および「閉じる」後のチャット受信による意図しない再表示を抑止する（新規対局開始時に自動非表示・リセット）。
-- **吹き出しチャット・文字サイズ切替・複数行一体型コンポーザーおよび未接続案内バー（`ChatPanel` / `ChatBubbleCard` / `ChatFontSize` / `ChatInputEdit`）**:
-  - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、スクロール領域ビューポートのリサイズに合わせてバブル最大幅（約 82%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `_pending_scroll_to_bottom` フラグ配下で `rangeChanged` および `QTimer.singleShot(0, self, self._scroll_to_bottom)` により破棄安全に最下部へ自動スクロールする（ユーザー手動スクロール時は追従解除、履歴クリア時は `hide()` 後に `deleteLater()` で残像防止）。
+- **吹き出しチャット・丸形アイコン・文字サイズ切替・複数行一体型コンポーザーおよび未接続案内バー（`ChatPanel` / `ChatBubbleCard` / `ChatFontSize` / `ChatInputEdit`）**:
+  - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、AI 発言行の左横には直径 36px のクリック可能丸形アイコンボタン（`btnRole="personaAvatar"`）を上揃え配置する。チャット上部ヘッダー左上にもクリック可能な丸形アイコン＋キャラクター名チップ（`btnRole="personaHeaderChip"`、12 文字超は省略表示）を配置し、AI 発言 0 件時でもプロフィールを開ける。`ChatPanel.set_persona()` によりヘッダー・全 AI 吹き出し左横アイコン・送信者名・入力欄プレースホルダーを一括同期する。
+  - スクロール領域ビューポートのリサイズに合わせてバブル最大幅（AI アバター幅考慮の約 84%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `_pending_scroll_to_bottom` フラグ配下で `rangeChanged` および `QTimer.singleShot(0, self, self._scroll_to_bottom)` により破棄安全に最下部へ自動スクロールする（ユーザー手動スクロール時は追従解除、履歴クリア時は `hide()` 後に `deleteLater()` で残像防止）。
   - `ChatFontSize`（`SMALL`=13px / `MEDIUM`=15px（既定） / `LARGE`=17px / `XLARGE`=20px、メタ情報 `max(11, round(body_px * 0.78))`）をヘッダー右上のセグメント切替 UI（`panelRole="fontSizeSegment"`, `btnRole="fontSizeOption"`）から切り替え可能とし、`ChatPanel.set_font_size()` で既存 `ChatBubbleCard.apply_font_size()`・入力欄 `QFont` ピクセルサイズおよび 3 行相当高さ再計算・レイアウト再計算および `QSettings`（キー `chat/font_size`、テスト注入可能）への永続化を行う（未保存・不正値時は `MEDIUM` へフォールバック）。
   - 下部入力領域は `QFrame[panelRole="chatComposer"]` 内に `ChatInputEdit`（`QPlainTextEdit` 派生、`inputMethodEvent` で IME 変換未確定中を追跡し `Enter` 送信・`Shift+Enter` 改行・フォーカス通知を実装）・水平区切り線（`panelRole="chatComposerDivider"`）・ヒントラベル（`labelRole="composerHint"`）・`QPainter` 高 DPI 紙飛行機アイコン付き「送信」ピルボタン（`btnRole="chatSend"`, `token_color("text-on-accent")` / `token_color("text-disabled")` 使用）を一体配置し、フォーカス連動で `composer_frame` の `focused` プロパティを切り替えて枠線を強調する。
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
-- **キャラクター選択・カスタム画像ローダーおよび丸形トリミング（`PersonaAssetLoader` / `AvatarCropDialog` / `PersonaSelectorWidget`）**:
-  - `PersonaAssetLoader`（`persona_assets.py`）は `AgentPersona` の立ち絵およびアンチエイリアス付き丸形アイコン `QPixmap` をファイル更新時刻・サイズ付きキーでキャッシュ生成し、画像未設定・欠落時は `token_color()` による和モダン調プレースホルダーを描画する。
+- **キャラクター選択・カスタム画像ローダー・丸形トリミングおよび閲覧専用プロフィールモーダル（`PersonaAssetLoader` / `AvatarCropDialog` / `PersonaSelectorWidget` / `PersonaProfileDialog`）**:
+  - `PersonaAssetLoader`（`persona_assets.py`）は Qt グローバル `QPixmapCache` 干渉を避ける `QImage` 経由読込（`_load_pixmap_from_file()`）を用いて、立ち絵およびアンチエイリアス付き丸形アイコン `QPixmap` を画像ファイル経路／フォールバック経路でキャッシュ分離して生成し、画像未設定・欠落時は `token_color()` による和モダン調プレースホルダーを描画する。
   - `AvatarCropDialog` / `AvatarCropCanvas`（`avatar_crop_dialog.py`）は外部画像ライブラリ非依存の純粋 PySide6 実装（`QImage` / `QPainter` / `QPainterPath` + `OddEvenFill`）とし、`compute_crop_source_rect()` によるクランプ計算で円内への画像外空白混入を構造的に防止する。確定時は 256×256 透過 PNG 向け `QImage` を返し、キャンセル時は既存設定を変更しない。
-  - `PersonaSelectorWidget`（`persona_selector_widget.py`）は `HomeView` および `NewGameDialog` で共有され、アリス・セバスチャン・かなで・カスタム・標準の 5 択切替と詳細パネルを提供する（内部プロンプトと「プリセット」文言は UI 非露出）。変更時は `ShogiMainWindow._on_persona_settings_changed()` が `PersonaSettingsStore.save()` および `GameApplicationService.set_persona()` へ即時反映し、`GameSignalBridge.persona_changed` 経由で画面表示を同期する。
+  - `PersonaSelectorWidget`（`persona_selector_widget.py`）は `HomeView` および `NewGameDialog`（遅延ステージングモード `defer_store_writes=True` でキャンセル時ディスク非破壊）で共有され、アリス・セバスチャン・かなで・カスタム・標準の 5 択切替と詳細パネルを提供する（内部プロンプトと「プリセット」文言は UI 非露出）。変更時は `ShogiMainWindow._on_persona_settings_changed()` が `PersonaSettingsStore.save()` および `GameApplicationService.set_persona()` へ即時反映し、`ShogiMainWindow._sync_persona_widgets()` と `GameSignalBridge.persona_changed` 経由でホーム画面・`ChatPanel`・相手駒台（タイトルおよびミニ丸形アイコン）・開いているプロフィールモーダルを同期する。
+  - `PersonaProfileDialog`（`persona_profile_dialog.py`）は `ShogiMainWindow.open_persona_profile_dialog()` から親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()` ウィンドウモーダル）で表示する閲覧専用モーダルであり、立ち絵・キャラクター名・肩書き・スクロール対応紹介文・「閉じる」ボタンのみを表示して対局進行・MCP 自動応答を一切妨害しない（`CN-PLAY-INV-002`, `CN-PLAY-INV-003`）。
 - **ネストイベントループ保護**:
   - `PromotionDialog` 復帰後に呼び出し前の `game_id`・`position` 一致および `_can_human_act()` を再検証し、待機中の対局切替を跨いだ誤適用を防ぐ。
   - 新規対局ボタン押下時は事前確認に加え、`NewGameDialog` 復帰後に `is_game_in_progress()` が真へ変化していた場合も再度確認を挟み、進行中対局の無断破棄を防止する（`CN-APP-INV-003`）。
