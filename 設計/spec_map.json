@@ -116,6 +116,16 @@
       "related_specs": [
         "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
       ]
+    },
+    {
+      "name": "rust-shogi-engine",
+      "code_patterns": [
+        "engine/**"
+      ],
+      "primary_specs": [
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related_specs": []
     }
   ]
 }
