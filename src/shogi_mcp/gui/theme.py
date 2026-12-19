@@ -253,6 +253,88 @@ def build_app_stylesheet() -> str:
     QLabel[labelRole="muted"] {{
         color: {t["text-secondary"]};
         font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="appIcon"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 8px;
+        font-weight: bold;
+        font-size: 16px;
+        padding: 2px 8px;
+    }}
+
+    QLabel[labelRole="cardCaption"] {{
+        color: {t["text-secondary"]};
+        font-weight: bold;
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="guideStep"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    /* 3 段階接続ステータスカード・ホームバナー（緑／琥珀／赤） */
+    QFrame[statusCardRole="connected"] {{
+        background-color: {t["status-connected-bg"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 10px;
+    }}
+
+    QFrame[statusCardRole="waiting"] {{
+        background-color: {t["status-waiting-bg"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 10px;
+    }}
+
+    QFrame[statusCardRole="error"] {{
+        background-color: {t["status-error-bg"]};
+        border: 1px solid {t["status-error-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[statusTextRole="connected"] {{
+        color: {t["status-connected-text"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[statusTextRole="waiting"] {{
+        color: {t["status-waiting-text"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[statusTextRole="error"] {{
+        color: {t["status-error-text"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[statusSubtextRole="connected"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[statusSubtextRole="waiting"] {{
+        color: {t["status-waiting-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[statusSubtextRole="error"] {{
+        color: {t["status-error-text"]};
+        font-size: 12px;
+        background-color: transparent;
     }}
 
     /* 対局ステータスバッジ */

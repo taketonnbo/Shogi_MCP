@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -30,7 +32,9 @@ from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatPanel
-from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo, McpStatusWidget
+from shogi_mcp.gui.home_view import HomeView
+from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
+from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo, McpStatusBadge
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 
 logger = logging.getLogger(__name__)
@@ -65,7 +69,7 @@ def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
 
 
 class ShogiMainWindow(QMainWindow):
-    """将棋盤・持ち駒・対局制御・チャット・MCP 接続状態を統合するメインウィンドウ."""
+    """ホーム画面 ⇄ 対局画面の遷移・将棋盤・対話・MCP 接続モーダルを統合するメインウィンドウ."""
 
     def __init__(
         self,
@@ -90,10 +94,48 @@ class ShogiMainWindow(QMainWindow):
         self._current_game_id: int | None = None
         self._last_finished_game_id: int | None = None
         self._current_snapshot: GameSnapshot | None = None
+        self._mcp_info: McpConnectionInfo | None = mcp_info
+        self._mcp_dialog: McpConnectionDialog | None = None
+        self._game_session_started = False
 
-        central = QWidget(self)
-        self.setCentralWidget(central)
-        main_layout = QHBoxLayout(central)
+        # 中央ウィジェット: QStackedWidget（ホーム画面 ⇄ 対局画面）
+        self.view_stack = QStackedWidget(self)
+        self.setCentralWidget(self.view_stack)
+
+        # Page 0: ホーム / スタート画面（起動時初期表示）
+        self.home_view = HomeView(mcp_info=mcp_info, parent=self.view_stack)
+        self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
+        self.home_view.start_game_requested.connect(self._on_home_start_game)
+        self.home_view.resume_game_requested.connect(self._on_home_resume_game)
+        self.view_stack.addWidget(self.home_view)
+
+        # Page 1: 対局画面（スリムヘッダー + 2 カラム対局 UI）
+        self.game_view = QWidget(self.view_stack)
+        game_root = QVBoxLayout(self.game_view)
+        game_root.setContentsMargins(0, 0, 0, 0)
+        game_root.setSpacing(0)
+
+        game_header = QFrame(self.game_view)
+        game_header.setProperty("panelRole", "slimHeader")
+        game_header_layout = QHBoxLayout(game_header)
+        game_header_layout.setContentsMargins(12, 8, 16, 8)
+        game_header_layout.setSpacing(10)
+
+        self.back_to_home_button = QPushButton("← ホーム", game_header)
+        self.back_to_home_button.setProperty("btnRole", "ghost")
+        self.back_to_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_to_home_button.clicked.connect(self.show_home_view)
+        game_header_layout.addWidget(self.back_to_home_button)
+
+        game_header_layout.addStretch(1)
+
+        self.game_mcp_badge = McpStatusBadge(mcp_info, game_header)
+        self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
+        game_header_layout.addWidget(self.game_mcp_badge)
+        game_root.addWidget(game_header)
+
+        game_body = QWidget(self.game_view)
+        main_layout = QHBoxLayout(game_body)
         main_layout.setContentsMargins(12, 12, 12, 12)
         main_layout.setSpacing(12)
 
@@ -101,7 +143,7 @@ class ShogiMainWindow(QMainWindow):
         left_col = QVBoxLayout()
         left_col.setSpacing(8)
 
-        status_card = QFrame(central)
+        status_card = QFrame(game_body)
         status_card.setProperty("panelRole", "card")
         status_layout = QHBoxLayout(status_card)
         status_layout.setContentsMargins(10, 8, 10, 8)
@@ -127,7 +169,7 @@ class ShogiMainWindow(QMainWindow):
 
         left_col.addWidget(status_card)
 
-        self.result_banner = QFrame(central)
+        self.result_banner = QFrame(game_body)
         self.result_banner.setProperty("panelRole", "resultBanner")
         banner_layout = QHBoxLayout(self.result_banner)
         banner_layout.setContentsMargins(12, 8, 12, 8)
@@ -137,29 +179,30 @@ class ShogiMainWindow(QMainWindow):
         self.result_banner.setVisible(False)
         left_col.addWidget(self.result_banner)
 
-        self.agent_captured_widget = CapturedPiecesWidget("AI エージェントの持ち駒", central)
+        self.agent_captured_widget = CapturedPiecesWidget("AI エージェントの持ち駒", game_body)
         left_col.addWidget(self.agent_captured_widget)
 
-        self.board_widget = ShogiBoardWidget(central, promotion_chooser=promotion_chooser)
+        self.board_widget = ShogiBoardWidget(game_body, promotion_chooser=promotion_chooser)
         left_col.addWidget(self.board_widget, 0)
 
-        self.human_captured_widget = CapturedPiecesWidget("あなたの持ち駒", central)
+        self.human_captured_widget = CapturedPiecesWidget("あなたの持ち駒", game_body)
         left_col.addWidget(self.human_captured_widget)
         left_col.addStretch(1)
 
         main_layout.addLayout(left_col, 0)
 
-        # 右カラム: 対話チャット + MCP 接続状態パネル
+        # 右カラム: 対話チャットパネル（MCP 接続設定はヘッダーバッジ → モーダルへ集約）
         right_col = QVBoxLayout()
         right_col.setSpacing(10)
 
-        self.chat_panel = ChatPanel(central)
+        self.chat_panel = ChatPanel(game_body)
         right_col.addWidget(self.chat_panel, 1)
 
-        self.mcp_status_widget = McpStatusWidget(mcp_info, central)
-        right_col.addWidget(self.mcp_status_widget, 0)
-
         main_layout.addLayout(right_col, 1)
+        game_root.addWidget(game_body, 1)
+
+        self.view_stack.addWidget(self.game_view)
+        self.view_stack.setCurrentWidget(self.home_view)
 
         # ウィジェット間シグナル配線
         self.human_captured_widget.piece_selected.connect(self.board_widget.select_drop_piece)
@@ -176,9 +219,117 @@ class ShogiMainWindow(QMainWindow):
         # 初期状態を描画
         self._apply_snapshot(service.get_snapshot())
 
+    @property
+    def is_home_view_active(self) -> bool:
+        """現在ホーム画面を表示中であれば True を返す."""
+        return self.view_stack.currentWidget() is self.home_view
+
+    @property
+    def is_game_view_active(self) -> bool:
+        """現在対局画面を表示中であれば True を返す."""
+        return self.view_stack.currentWidget() is self.game_view
+
+    @property
+    def mcp_connection_info(self) -> McpConnectionInfo | None:
+        """現在保持している最新の MCP 接続情報を返す."""
+        return self._mcp_info
+
+    @property
+    def active_mcp_dialog(self) -> McpConnectionDialog | None:
+        """現在表示中の MCP 接続設定モーダルを返す（未表示時は None）."""
+        if self._mcp_dialog is not None and self._mcp_dialog.isVisible():
+            return self._mcp_dialog
+        return None
+
+    def show_home_view(self) -> None:
+        """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
+        self._sync_home_resume_state()
+        self.view_stack.setCurrentWidget(self.home_view)
+
+    def show_game_view(self) -> None:
+        """対局画面へ切り替える."""
+        self.view_stack.setCurrentWidget(self.game_view)
+
+    def open_mcp_connection_dialog(self) -> McpConnectionDialog:
+        """MCP 接続・エージェント状態モーダルを開く（既に表示中なら前面化・再同期）."""
+        if self._mcp_dialog is None:
+            self._mcp_dialog = McpConnectionDialog(self._mcp_info, parent=self)
+
+        dialog = self._mcp_dialog
+        dialog.update_connection_info(self._mcp_info)
+        if not dialog.isVisible():
+            dialog.reset_feedback()
+            dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def update_mcp_connection_info(self, info: McpConnectionInfo) -> None:
+        """ホーム画面・対局ヘッダーバッジ・開いている MCP モーダルのすべてを同期更新する."""
+        self._mcp_info = info
+        self.home_view.update_connection_info(info)
+        self.game_mcp_badge.update_connection_info(info)
+        if self._mcp_dialog is not None:
+            self._mcp_dialog.update_connection_info(info)
+
     def update_mcp_info(self, info: McpConnectionInfo) -> None:
-        """内蔵 MCP サーバ接続情報パネルを更新する."""
-        self.mcp_status_widget.update_connection_info(info)
+        """`update_mcp_connection_info` の後方互換エイリアス."""
+        self.update_mcp_connection_info(info)
+
+    def _has_resumable_game(self) -> bool:
+        """ホーム画面から「進行中の対局に戻る」を表示すべき未終局対局があるか判定する."""
+        snap = self._current_snapshot
+        if snap is None or snap.is_finished:
+            return False
+        return self._game_session_started or len(snap.move_history) > 0
+
+    def _sync_home_resume_state(self) -> None:
+        """ホーム画面の「進行中の対局に戻る」ボタン表示を最新スナップショットへ同期する."""
+        snap = self._current_snapshot
+        has_active = self._has_resumable_game()
+        summary = (
+            f"{len(snap.move_history)}手目・あなた={snap.human_turn.display_ja}"
+            if (has_active and snap is not None)
+            else None
+        )
+        self.home_view.set_has_active_game(has_active, summary=summary)
+
+    def _on_home_start_game(self, chosen_turn: object) -> None:
+        """ホーム画面で選択した手番で新規対局を開始し、対局画面へ遷移する (CN-PLAY-005)."""
+        if not isinstance(chosen_turn, Turn):
+            return
+
+        confirmed_reset = False
+        if self._service.is_game_in_progress():
+            confirmed_reset = self._confirm(
+                self,
+                "新規対局の確認",
+                "現在対局が進行中です。現在の対局を破棄して新規対局を開始しますか？",
+            )
+            if not confirmed_reset:
+                return
+
+        try:
+            snapshot = self._service.start_new_game(
+                human_turn=chosen_turn,
+                force=confirmed_reset,
+            )
+            self._game_session_started = True
+            self._apply_snapshot(snapshot)
+            self.show_game_view()
+            self.statusBar().showMessage(
+                f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
+                5000,
+            )
+        except ShogiError as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+
+    def _on_home_resume_game(self) -> None:
+        """進行中の対局を破棄せず対局画面へ復帰する."""
+        if not self._has_resumable_game():
+            return
+        self._game_session_started = True
+        self.show_game_view()
 
     def _apply_snapshot(self, snapshot: GameSnapshot) -> None:
         """最新スナップショットを全ウィジェットへ反映する (CN-PLAY-001, 003, 006)."""
@@ -245,6 +396,9 @@ class ShogiMainWindow(QMainWindow):
         # 対局切替時・初回または未同期分がある場合はチャット一覧を同期
         if game_changed or len(self.chat_panel.messages) != len(snapshot.chat_messages):
             self.chat_panel.set_messages(snapshot.chat_messages)
+
+        # ホーム画面の「進行中の対局に戻る」ボタン表示状態を同期
+        self._sync_home_resume_state()
 
     def _on_chat_added(self, message: ChatMessage) -> None:
         """現在表示中の対局スナップショットに含まれる発言のみを追記する (CN-PLAY-INV-002)."""
@@ -318,6 +472,7 @@ class ShogiMainWindow(QMainWindow):
                 human_turn=chosen_turn,
                 force=confirmed_reset,
             )
+            self._game_session_started = True
             self._apply_snapshot(snapshot)
             self.statusBar().showMessage(
                 f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
@@ -344,6 +499,8 @@ class ShogiMainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """ウィンドウ終了時にシグナル購読解除と外部リソース停止を安全に実行する (CN-APP-003)."""
+        if self._mcp_dialog is not None and self._mcp_dialog.isVisible():
+            self._mcp_dialog.reject()
         self._bridge.dispose()
         if not self._closed_once:
             self._closed_once = True

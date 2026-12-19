@@ -106,6 +106,12 @@ def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_
         'QPushButton[badgeRole="connected"]',
         'QPushButton[badgeRole="waiting"]',
         'QPushButton[badgeRole="error"]',
+        'QFrame[statusCardRole="connected"]',
+        'QFrame[statusCardRole="waiting"]',
+        'QFrame[statusCardRole="error"]',
+        'QLabel[statusTextRole="connected"]',
+        'QLabel[statusTextRole="waiting"]',
+        'QLabel[statusTextRole="error"]',
         'QPushButton[btnRole="turnCard"][selected="true"]:hover',
         'QPushButton[btnRole="handPiece"][selected="true"]:hover',
         'QPushButton[btnRole="handPiece"]:pressed',
@@ -812,10 +818,17 @@ def test_create_mcp_connection_bridge_updates_main_window_on_agent_connect_and_d
     window.show()
 
     try:
-        initial = window.mcp_status_widget.connection_info
+        initial = window.mcp_connection_info
         assert initial is not None
         assert initial.running is True
         assert initial.agent_connected is False
+        assert window.home_view.mcp_badge.property("badgeRole") == "waiting"
+        assert window.game_mcp_badge.property("badgeRole") == "waiting"
+        assert window.home_view.connection_banner.property("statusCardRole") == "waiting"
+
+        dialog = window.open_mcp_connection_dialog()
+        assert dialog.server_card.property("statusCardRole") == "connected"
+        assert dialog.agent_card.property("statusCardRole") == "waiting"
 
         connected_ready = threading.Event()
         allow_disconnect = threading.Event()
@@ -852,13 +865,18 @@ def test_create_mcp_connection_bridge_updates_main_window_on_agent_connect_and_d
 
         qtbot.waitUntil(
             lambda: (
-                window.mcp_status_widget.connection_info is not None
-                and window.mcp_status_widget.connection_info.agent_connected is True
-                and window.mcp_status_widget.connection_info.connected_client_name == "Test Agent"
+                window.mcp_connection_info is not None
+                and window.mcp_connection_info.agent_connected is True
+                and window.mcp_connection_info.connected_client_name == "Test Agent"
             ),
             timeout=5000,
         )
-        assert "Test Agent" in window.mcp_status_widget.detail_label.text()
+        assert window.home_view.mcp_badge.property("badgeRole") == "connected"
+        assert "Test Agent" in window.home_view.mcp_badge.text()
+        assert window.game_mcp_badge.property("badgeRole") == "connected"
+        assert "Test Agent" in window.home_view.banner_title_label.text()
+        assert dialog.agent_card.property("statusCardRole") == "connected"
+        assert "Test Agent" in dialog.agent_detail_label.text()
 
         allow_disconnect.set()
         assert client_done.wait(timeout=5.0)
@@ -866,11 +884,14 @@ def test_create_mcp_connection_bridge_updates_main_window_on_agent_connect_and_d
 
         qtbot.waitUntil(
             lambda: (
-                window.mcp_status_widget.connection_info is not None
-                and window.mcp_status_widget.connection_info.agent_connected is False
+                window.mcp_connection_info is not None
+                and window.mcp_connection_info.agent_connected is False
             ),
             timeout=5000,
         )
+        assert window.home_view.mcp_badge.property("badgeRole") == "waiting"
+        assert window.game_mcp_badge.property("badgeRole") == "waiting"
+        assert dialog.agent_card.property("statusCardRole") == "waiting"
     finally:
         bridge.dispose()
         window.close()
