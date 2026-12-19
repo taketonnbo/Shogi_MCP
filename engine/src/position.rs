@@ -1,6 +1,7 @@
 //! Game position state with O(1) make/unmake, incremental Zobrist hashing, and repetition detection.
 
 use crate::board::Board;
+use crate::eval::IncrementalEval;
 use crate::types::{Color, Hand, Move, Piece, PieceType, Square};
 use crate::zobrist::zobrist;
 
@@ -31,6 +32,8 @@ pub enum RepetitionStatus {
 pub struct UndoInfo {
     /// Previous Zobrist hash before `make_move`.
     pub prev_hash: u64,
+    /// Previous incremental material+PST evaluation state before `make_move`.
+    pub prev_eval: IncrementalEval,
     /// Piece captured on `to_sq`, if any.
     pub captured: Option<Piece>,
 }
@@ -48,6 +51,8 @@ pub struct Position {
     pub ply: u32,
     /// Current 64-bit Zobrist hash maintained incrementally.
     pub hash: u64,
+    /// Incrementally maintained Black-perspective material + PST score and phase progress.
+    pub eval_state: IncrementalEval,
     /// History of `(hash, in_check)` including the current position as the last element.
     pub history: Vec<HistoryEntry>,
 }
@@ -56,12 +61,14 @@ impl Position {
     /// Constructs a `Position` from its raw components and computes the initial Zobrist hash.
     #[must_use]
     pub fn from_parts(board: Board, hands: [Hand; 2], side_to_move: Color, ply: u32) -> Self {
+        let eval_state = IncrementalEval::from_position(&board, hands);
         let mut pos = Self {
             board,
             hands,
             side_to_move,
             ply,
             hash: 0,
+            eval_state,
             history: Vec::with_capacity(256),
         };
         pos.hash = pos.compute_hash();
@@ -113,12 +120,13 @@ impl Position {
         h
     }
 
-    /// Applies `mv` in place with O(1) incremental Zobrist hash update and returns `UndoInfo`.
+    /// Applies `mv` in place with O(1) incremental Zobrist hash and eval update and returns `UndoInfo`.
     pub fn make_move(&mut self, mv: Move) -> UndoInfo {
         debug_assert!(!mv.is_none(), "cannot make Move::NONE");
         let z = zobrist();
         let us = self.side_to_move;
         let prev_hash = self.hash;
+        let prev_eval = self.eval_state;
         let mut h = prev_hash;
         let to = mv.to_sq();
         let mut captured_piece = None;
@@ -129,10 +137,12 @@ impl Position {
             let new_cnt = self.hands[us.index()].remove(pt);
             h ^= z.hand_key(us, pt, old_cnt);
             h ^= z.hand_key(us, pt, new_cnt);
+            self.eval_state.on_remove_hand(us, pt);
 
             let piece = Piece::new(us, pt);
             self.board.put_piece(to, piece);
             h ^= z.piece_key(us, pt, to);
+            self.eval_state.on_put_piece(us, pt, to);
         } else {
             let from = mv.from_sq().expect("normal move must have from_sq");
             let moving = self
@@ -141,10 +151,13 @@ impl Position {
                 .expect("origin square must contain moving piece");
             debug_assert_eq!(moving.color, us);
             h ^= z.piece_key(us, moving.piece_type, from);
+            self.eval_state.on_remove_piece(us, moving.piece_type, from);
 
             if let Some(cap) = self.board.remove_piece(to) {
                 debug_assert_eq!(cap.color, us.opponent());
                 h ^= z.piece_key(cap.color, cap.piece_type, to);
+                self.eval_state
+                    .on_remove_piece(cap.color, cap.piece_type, to);
                 captured_piece = Some(cap);
 
                 let cap_hand_pt = cap.piece_type.unpromote();
@@ -153,6 +166,7 @@ impl Position {
                     let new_cnt = self.hands[us.index()].add(cap_hand_pt);
                     h ^= z.hand_key(us, cap_hand_pt, old_cnt);
                     h ^= z.hand_key(us, cap_hand_pt, new_cnt);
+                    self.eval_state.on_add_hand(us, cap_hand_pt);
                 }
             }
 
@@ -166,6 +180,7 @@ impl Position {
             };
             self.board.put_piece(to, Piece::new(us, placed_pt));
             h ^= z.piece_key(us, placed_pt, to);
+            self.eval_state.on_put_piece(us, placed_pt, to);
         }
 
         self.side_to_move = us.opponent();
@@ -181,6 +196,7 @@ impl Position {
 
         UndoInfo {
             prev_hash,
+            prev_eval,
             captured: captured_piece,
         }
     }
@@ -224,6 +240,7 @@ impl Position {
         }
 
         self.hash = undo.prev_hash;
+        self.eval_state = undo.prev_eval;
     }
 
     /// Checks whether the current position has occurred 4 times (fourfold repetition)
