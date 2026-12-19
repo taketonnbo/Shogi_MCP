@@ -69,16 +69,23 @@ def _safe_float(value: object, default: float) -> float:
     return default
 
 
-def _existing_file_or_none(raw: object) -> str | None:
+def _existing_file_or_none(raw: object, *, allowed_dir: Path) -> str | None:
+    """`allowed_dir` 配下の絶対パスかつ実在ファイルのみを許可し、それ以外は None を返す."""
     if not isinstance(raw, str):
         return None
     trimmed = raw.strip()
-    if not trimmed:
+    if not trimmed or trimmed.startswith(("\\\\", "//")):
         return None
     try:
         path = Path(trimmed)
-        if path.is_file():
-            return str(path)
+        if not path.is_absolute():
+            return None
+        resolved_allowed = allowed_dir.resolve()
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to(resolved_allowed):
+            return None
+        if resolved_path.is_file():
+            return str(resolved_path)
     except OSError:
         return None
     return None
@@ -145,8 +152,14 @@ class PersonaSettingsStore:
         display_name = name_raw if isinstance(name_raw, str) else ""
         profile_text = profile_raw if isinstance(profile_raw, str) else ""
 
-        standing_path = _existing_file_or_none(raw.get("standing_image_path"))
-        avatar_path = _existing_file_or_none(raw.get("avatar_image_path"))
+        standing_path = _existing_file_or_none(
+            raw.get("standing_image_path"),
+            allowed_dir=self.custom_assets_dir,
+        )
+        avatar_path = _existing_file_or_none(
+            raw.get("avatar_image_path"),
+            allowed_dir=self.custom_assets_dir,
+        )
 
         crop_raw = raw.get("crop")
         if isinstance(crop_raw, dict):
@@ -212,21 +225,38 @@ class PersonaSettingsStore:
         return self.load().resolve_active_persona()
 
     def import_custom_standing_image(self, source_path: Path) -> Path:
-        """ユーザーが選択した立ち絵画像をローカル保存先へ安全にコピーしてパスを返す."""
+        """ユーザーが選択した立ち絵画像をローカル保存先へアトミックにコピーしてパスを返す."""
         if not source_path.is_file():
             raise FileNotFoundError(f"立ち絵画像が見つかりません: {source_path}")
         suffix = source_path.suffix.lower()
         if suffix not in _ALLOWED_IMAGE_SUFFIXES:
-            suffix = ".png"
+            allowed = ", ".join(sorted(_ALLOWED_IMAGE_SUFFIXES))
+            raise ValueError(
+                f"未対応の画像形式です（{source_path.suffix or '拡張子なし'}）。対応形式: {allowed}"
+            )
         self.custom_assets_dir.mkdir(parents=True, exist_ok=True)
         dest_path = self.custom_assets_dir / f"custom_standing{suffix}"
-        # 古い拡張子の立ち絵ファイルがあれば整理する
+        if source_path.resolve() != dest_path.resolve():
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".custom_standing_",
+                suffix=f"{suffix}.tmp",
+                dir=str(self.custom_assets_dir),
+            )
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                shutil.copy2(source_path, tmp_path)
+                os.replace(tmp_path, dest_path)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
+        # 置換成功後にのみ旧拡張子の立ち絵ファイルを整理する
         for old_file in self.custom_assets_dir.glob("custom_standing.*"):
             if old_file.resolve() != dest_path.resolve():
                 with contextlib.suppress(OSError):
                     old_file.unlink()
-        if source_path.resolve() != dest_path.resolve():
-            shutil.copy2(source_path, dest_path)
         return dest_path
 
     def save_custom_avatar_bytes(self, png_bytes: bytes) -> Path:

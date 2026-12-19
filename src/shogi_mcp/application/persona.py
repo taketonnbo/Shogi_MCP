@@ -46,8 +46,20 @@ def resolve_persona_assets_dir() -> Path:
 
 
 def resolve_persona_asset_path(filename: str) -> Path:
-    """指定ファイル名の同梱キャラクターアセットパスを返す."""
-    return resolve_persona_assets_dir() / filename
+    """指定ファイル名の同梱キャラクターアセットパスを安全に検証して返す."""
+    if (
+        not filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or Path(filename).name != filename
+    ):
+        raise ValueError(f"不正なアセットファイル名です: {filename!r}")
+    base_dir = resolve_persona_assets_dir().resolve()
+    candidate = (base_dir / filename).resolve()
+    if not candidate.is_relative_to(base_dir):
+        raise ValueError(f"アセットディレクトリ外へのパス参照は許可されていません: {filename!r}")
+    return candidate
 
 
 @dataclass(frozen=True)
