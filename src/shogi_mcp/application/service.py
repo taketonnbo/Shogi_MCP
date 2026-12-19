@@ -31,6 +31,14 @@ from shogi_mcp.domain import (
     format_move_ja,
     position_to_sfen,
 )
+from shogi_mcp.engine import (
+    DEFAULT_ANALYSIS_TIMEOUT_SEC,
+    DEFAULT_STRENGTH_LEVEL,
+    EngineAnalysisResult,
+    EngineAnalyzer,
+    StrengthLevel,
+    UsiEngineClient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +58,8 @@ class GameApplicationService:
         *,
         initial_human_turn: Turn = Turn.SENTE,
         initial_persona: AgentPersona | None = None,
+        initial_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
+        engine_analyzer: EngineAnalyzer | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._turn_cond = threading.Condition(self._lock)
@@ -58,6 +68,13 @@ class GameApplicationService:
         self._game = Game.new_game(human_turn=initial_human_turn)
         self._agent_persona: AgentPersona = (
             initial_persona if initial_persona is not None else get_default_persona()
+        )
+        self._strength_level: StrengthLevel = StrengthLevel.from_raw(
+            initial_strength_level,
+            default=DEFAULT_STRENGTH_LEVEL,
+        )
+        self._engine_analyzer: EngineAnalyzer = (
+            engine_analyzer if engine_analyzer is not None else UsiEngineClient()
         )
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
@@ -95,6 +112,7 @@ class GameApplicationService:
             result=self._game.result,
             chat_messages=tuple(self._chat_messages),
             agent_persona=self._agent_persona,
+            strength_level=self._strength_level,
         )
 
     def _enqueue_locked(self, events: list[GameEvent]) -> None:
@@ -152,6 +170,80 @@ class GameApplicationService:
         self._drain_events()
         return snapshot
 
+    def get_strength_level(self) -> StrengthLevel:
+        """現在設定されている AI 強さレベル（梅・竹・松）をスレッド安全に取得する."""
+        with self._lock:
+            return self._strength_level
+
+    def set_strength_level(self, level: StrengthLevel | str) -> GameSnapshot:
+        """AI 強さレベルを更新し `STRENGTH_LEVEL_CHANGED` イベントを配信する.
+
+        進行中の盤面・持ち駒・手番・手数・対局結果・対話履歴には一切干渉しない
+        (CN-PLAY-008, CN-PLAY-INV-004)。
+        """
+        resolved = StrengthLevel.from_raw(level, default=DEFAULT_STRENGTH_LEVEL)
+        with self._lock:
+            self._strength_level = resolved
+            self._revision += 1
+            snapshot = self._build_snapshot_locked()
+            self._enqueue_locked(
+                [GameEvent(kind=GameEventKind.STRENGTH_LEVEL_CHANGED, snapshot=snapshot)]
+            )
+
+        self._drain_events()
+        return snapshot
+
+    def analyze_current_position(
+        self,
+        *,
+        multi_pv: int = 3,
+        movetime_ms: int | None = None,
+        timeout_sec: float = DEFAULT_ANALYSIS_TIMEOUT_SEC,
+    ) -> tuple[GameSnapshot, EngineAnalysisResult]:
+        """現在局面を読み取り専用で内蔵将棋エンジン解析する (CN-MCP-009, CN-MCP-INV-005).
+
+        スナップショット取得直後にロックを解放して解析を実行するため、
+        GUI 操作やチャット・手番制御を一切ブロックしない (CN-ENG-INV-002)。
+        """
+        with self._lock:
+            snapshot = self._build_snapshot_locked()
+            level = self._strength_level
+            analyzer = self._engine_analyzer
+            is_shutdown = self._shutdown
+
+        if is_shutdown:
+            return snapshot, EngineAnalysisResult(
+                available=False,
+                strength_level=level,
+                error_code="server_shutdown",
+                error_message="アプリケーション終了中のため局面解析を中止しました。",
+            )
+
+        try:
+            result = analyzer.analyze(
+                snapshot.position,
+                strength_level=level,
+                multi_pv=multi_pv,
+                movetime_ms=movetime_ms,
+                timeout_sec=timeout_sec,
+            )
+        except Exception as exc:
+            logger.exception("局面解析中に予期しない例外が発生しました。")
+            result = EngineAnalysisResult(
+                available=False,
+                strength_level=level,
+                error_code="engine_error",
+                error_message=f"内蔵将棋エンジンの解析でエラーが発生しました: {exc}",
+            )
+        return snapshot, result
+
+    def cancel_engine_analysis(self) -> None:
+        """進行中のエンジン解析を安全に中断する (CN-ENG-004, CN-ENG-INV-004)."""
+        try:
+            self._engine_analyzer.cancel_current_analysis()
+        except Exception:
+            logger.exception("エンジン解析の中断要求に失敗しました。")
+
     def is_game_in_progress(self) -> bool:
         """1 手以上進行中かつ未終局の対局が存在する場合 True を返す."""
         with self._lock:
@@ -189,6 +281,12 @@ class GameApplicationService:
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked([GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)])
             self._turn_cond.notify_all()
+            analyzer = self._engine_analyzer
+
+        try:
+            analyzer.notify_new_game()
+        except Exception:
+            logger.exception("新規対局時のエンジンリセットに失敗しました。")
 
         self._drain_events()
         return snapshot
@@ -482,7 +580,7 @@ class GameApplicationService:
                 self._turn_cond.wait(timeout=wait_slice)
 
     def shutdown(self) -> None:
-        """サービスを終了状態へ遷移させ、待機中の全スレッドを安全解除する (CN-MCP-008)."""
+        """終了状態へ遷移し、待機スレッド解除とエンジン子プロセス回収を行う."""
         with self._lock:
             if self._shutdown:
                 return
@@ -491,5 +589,11 @@ class GameApplicationService:
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked([GameEvent(kind=GameEventKind.SHUTDOWN, snapshot=snapshot)])
             self._turn_cond.notify_all()
+            analyzer = self._engine_analyzer
+
+        try:
+            analyzer.close()
+        except Exception:
+            logger.exception("終了時のエンジン子プロセス回収に失敗しました。")
 
         self._drain_events()
