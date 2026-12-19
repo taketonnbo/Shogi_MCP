@@ -1,65 +1,122 @@
-"""Shogi_MCP デザインシステム（セマンティックトークンおよび共通 QSS 正本）."""
+"""Shogi_MCP デザインシステム（和モダンセマンティックトークンおよび共通 QSS 正本）."""
 
 from __future__ import annotations
+
+from PySide6.QtGui import QColor
 
 # 全 GUI コンポーネントが参照するセマンティックカラートークン正本
 # （他ファイルへ Hex カラーコードを直書きしないこと: cldd_ui_spec_rules.md 準拠）
 THEME_TOKENS: dict[str, str] = {
-    # サーフェス層
-    "surface-window": "#F5F1E8",
+    # サーフェス層（和紙ベース）
+    "surface-window": "#F7F4EE",
     "surface-panel": "#FFFFFF",
-    "surface-subtle": "#ECE5D5",
-    "surface-disabled": "#E2DDD2",
+    "surface-elevated": "#FBF9F5",
+    "surface-subtle": "#EFEAE0",
+    "surface-disabled": "#E5E0D6",
+    "surface-overlay": "#1A1E24",
     # 境界線
-    "border-default": "#CFC4B0",
-    "border-strong": "#8A6D46",
-    # テキスト層
-    "text-primary": "#1F1A14",
-    "text-secondary": "#5A5247",
-    "text-disabled": "#9A9285",
+    "border-default": "#DDD5C7",
+    "border-subtle": "#EAE4D8",
+    "border-strong": "#8B5E2E",
+    # テキスト層（濃藍ベース）
+    "text-primary": "#262A30",
+    "text-secondary": "#5E6269",
+    "text-muted": "#7D8087",
+    "text-disabled": "#9FA2A8",
     "text-on-accent": "#FFFFFF",
-    # アクセント・操作ボタン（Default / Hover / Pressed / Selected）
-    "accent-primary": "#2B5B84",
-    "accent-primary-hover": "#214768",
-    "accent-primary-pressed": "#17344E",
-    "accent-secondary": "#EDE6D8",
-    "accent-secondary-hover": "#DFD4BE",
-    "accent-secondary-pressed": "#CFC0A3",
-    "accent-danger": "#B33A3A",
-    "accent-danger-hover": "#932B2B",
-    "accent-danger-pressed": "#752020",
-    # 将棋盤・駒トークン
-    "board-frame": "#7C582B",
-    "board-cell-bg": "#ECC882",
-    "board-cell-hover": "#F5DB9F",
+    # プライマリ・アクションボタン（深緑 / 生成り / 朱赤 / 琥珀）
+    "accent-primary": "#2E7D5B",
+    "accent-primary-hover": "#24664A",
+    "accent-primary-pressed": "#1C503A",
+    "accent-primary-soft": "#E6F2EC",
+    "accent-primary-soft-hover": "#D5E9DF",
+    "accent-secondary": "#F2EDE3",
+    "accent-secondary-hover": "#E6DEC9",
+    "accent-secondary-pressed": "#D6CBB3",
+    "accent-danger": "#C0392B",
+    "accent-danger-hover": "#9F2D22",
+    "accent-danger-pressed": "#7E231A",
+    "accent-warning": "#D97706",
+    "accent-warning-soft": "#FEF3C7",
+    # 本榧将棋盤・格子・星・ハイライト
+    "board-frame": "#8B5E2E",
+    "board-frame-accent": "#B8864B",
+    "board-surface": "#E6C17A",
+    "board-surface-light": "#EED091",
+    "board-surface-dark": "#D7AD62",
+    "board-grid-border": "#5A3D1C",
+    "board-coord-text": "#4E3317",
+    "board-cell-bg": "#E6C17A",
+    "board-cell-hover": "#F3D99C",
     "board-cell-selected": "#F2A93B",
     "board-cell-selected-hover": "#E29522",
-    "board-cell-legal": "#A7D79F",
-    "board-cell-legal-hover": "#8AC780",
-    "board-cell-last-move": "#F9E28B",
-    "board-cell-last-move-hover": "#F5D766",
-    "board-grid-border": "#7A5628",
-    "piece-sente": "#1F1A14",
-    "piece-gote": "#1D3557",
-    "piece-promoted": "#B22222",
-    # 持ち駒選択（選択中 × ホバー分離）
-    "hand-btn-bg": "#F7F2E7",
-    "hand-btn-hover": "#EBE0CA",
-    "hand-btn-selected": "#2B5B84",
-    "hand-btn-selected-hover": "#214768",
-    # ステータスバッジ・チャット
-    "status-human": "#1E6F50",
-    "status-agent-wait": "#B86414",
-    "status-finished": "#5B468A",
-    "status-mcp-ok": "#1E6F50",
-    "status-mcp-stopped": "#6E685F",
-    "chat-human-bg": "#E9F1F7",
-    "chat-agent-bg": "#F4EFE2",
+    "board-cell-legal": "#2E7D5B",
+    "board-cell-legal-hover": "#24664A",
+    "board-cell-last-move": "#F5C96B",
+    "board-cell-last-move-hover": "#EDB94E",
+    # 五角形黄楊風駒トークン
+    "piece-body-light": "#FDF3D4",
+    "piece-body-dark": "#DFBE78",
+    "piece-border": "#8C6330",
+    "piece-shadow": "#4A3114",
+    "piece-sente": "#262A30",
+    "piece-gote": "#262A30",
+    "piece-promoted": "#C0392B",
+    # 木目調駒台・持ち駒ボタン・枚数バッジ（選択中 × ホバー分離）
+    "komadai-bg": "#D4A76A",
+    "komadai-bg-dark": "#B8864B",
+    "komadai-border": "#8B5E2E",
+    "komadai-title": "#3D2610",
+    "komadai-muted": "#5A3D1C",
+    "hand-btn-bg": "#EFE3C6",
+    "hand-btn-hover": "#F8EED8",
+    "hand-btn-selected": "#2E7D5B",
+    "hand-btn-selected-hover": "#24664A",
+    "hand-badge-bg": "#262A30",
+    "hand-badge-text": "#FFFFFF",
+    # ステータスバッジ（緑／琥珀／赤）および対局状態
+    "status-connected-bg": "#E6F4ED",
+    "status-connected-bg-hover": "#D3EBDF",
+    "status-connected-border": "#A5D6BD",
+    "status-connected-text": "#1F6346",
+    "status-connected-dot": "#2E7D5B",
+    "status-waiting-bg": "#FEF3C7",
+    "status-waiting-bg-hover": "#FDE69A",
+    "status-waiting-border": "#F2C97D",
+    "status-waiting-text": "#9A5204",
+    "status-waiting-dot": "#D97706",
+    "status-error-bg": "#FDECEC",
+    "status-error-bg-hover": "#FAD6D6",
+    "status-error-border": "#EBADAD",
+    "status-error-text": "#9E2A2B",
+    "status-error-dot": "#C0392B",
+    "status-human": "#2E7D5B",
+    "status-agent-wait": "#D97706",
+    "status-finished": "#4B4453",
+    "status-mcp-ok": "#2E7D5B",
+    "status-mcp-stopped": "#C0392B",
+    # スリムヘッダー・吹き出しチャット・モーダル
+    "header-bg": "#FBF9F5",
+    "header-border": "#DDD5C7",
+    "chat-human-bg": "#E6F2EC",
+    "chat-human-border": "#B7DEC9",
+    "chat-agent-bg": "#FFFFFF",
+    "chat-agent-border": "#DDD5C7",
+    "modal-bg": "#FBF9F5",
+    "modal-border": "#CFC5B4",
 }
 
 
+def token_color(token_name: str, alpha: int | None = None) -> QColor:
+    """セマンティックトークン名から `QColor` を生成する（任意の透過度指定対応）."""
+    color = QColor(THEME_TOKENS[token_name])
+    if alpha is not None:
+        color.setAlpha(max(0, min(255, alpha)))
+    return color
+
+
 def build_app_stylesheet() -> str:
-    """セマンティックトークンからアプリケーション共通 QSS を生成する."""
+    """和モダンセマンティックトークンからアプリケーション共通 QSS を生成する."""
     t = THEME_TOKENS
     return f"""
     QMainWindow, QDialog {{
@@ -69,34 +126,97 @@ def build_app_stylesheet() -> str:
         font-size: 13px;
     }}
 
+    QDialog[dialogRole="modal"] {{
+        background-color: {t["modal-bg"]};
+        border: 1px solid {t["modal-border"]};
+    }}
+
+    /* カード・パネル系 */
     QFrame[panelRole="card"] {{
         background-color: {t["surface-panel"]};
         border: 1px solid {t["border-default"]};
-        border-radius: 6px;
+        border-radius: 10px;
+    }}
+
+    QFrame[panelRole="homeCard"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 14px;
+    }}
+
+    QFrame[panelRole="homeHero"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 14px;
+    }}
+
+    QFrame[panelRole="slimHeader"] {{
+        background-color: {t["header-bg"]};
+        border-bottom: 1px solid {t["header-border"]};
+    }}
+
+    QFrame[panelRole="modalCard"] {{
+        background-color: {t["modal-bg"]};
+        border: 1px solid {t["modal-border"]};
+        border-radius: 12px;
+    }}
+
+    QFrame[panelRole="overlayCard"] {{
+        background-color: {t["surface-elevated"]};
+        border: 2px solid {t["board-frame-accent"]};
+        border-radius: 14px;
+    }}
+
+    QFrame[panelRole="chatPanel"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
     }}
 
     QFrame[panelRole="boardFrame"] {{
-        background-color: {t["board-frame"]};
-        border: 2px solid {t["border-strong"]};
-        border-radius: 6px;
+        background-color: transparent;
+        border: none;
+    }}
+
+    QFrame[panelRole="komadai"] {{
+        background-color: qlineargradient(
+            x1: 0, y1: 0, x2: 0, y2: 1,
+            stop: 0 {t["komadai-bg"]},
+            stop: 1 {t["komadai-bg-dark"]}
+        );
+        border: 1px solid {t["komadai-border"]};
+        border-radius: 8px;
     }}
 
     QFrame[panelRole="resultBanner"] {{
         background-color: {t["status-finished"]};
         border: 1px solid {t["border-strong"]};
-        border-radius: 6px;
+        border-radius: 8px;
     }}
 
-    QFrame[chatRole="human"] {{
+    /* チャットカード・吹き出し */
+    QFrame[chatRole="human"], QFrame[bubbleRole="human"] {{
         background-color: {t["chat-human-bg"]};
-        border: 1px solid {t["border-default"]};
-        border-radius: 6px;
+        border: 1px solid {t["chat-human-border"]};
+        border-radius: 12px;
     }}
 
-    QFrame[chatRole="agent"] {{
+    QFrame[chatRole="agent"], QFrame[bubbleRole="agent"] {{
         background-color: {t["chat-agent-bg"]};
-        border: 1px solid {t["border-default"]};
-        border-radius: 6px;
+        border: 1px solid {t["chat-agent-border"]};
+        border-radius: 12px;
+    }}
+
+    /* ラベル系 */
+    QLabel[labelRole="heroTitle"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 24px;
+    }}
+
+    QLabel[labelRole="heroSubtitle"] {{
+        color: {t["text-secondary"]};
+        font-size: 13px;
     }}
 
     QLabel[labelRole="bannerText"] {{
@@ -106,7 +226,7 @@ def build_app_stylesheet() -> str:
     }}
 
     QLabel[labelRole="coord"] {{
-        color: {t["text-on-accent"]};
+        color: {t["board-coord-text"]};
         font-weight: bold;
         font-size: 12px;
     }}
@@ -117,33 +237,111 @@ def build_app_stylesheet() -> str:
         font-size: 14px;
     }}
 
+    QLabel[labelRole="komadaiTitle"] {{
+        color: {t["komadai-title"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="komadaiMuted"] {{
+        color: {t["komadai-muted"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
     QLabel[labelRole="muted"] {{
         color: {t["text-secondary"]};
         font-size: 12px;
     }}
 
+    /* 対局ステータスバッジ */
     QLabel[statusRole="human_turn"] {{
         background-color: {t["status-human"]};
         color: {t["text-on-accent"]};
         font-weight: bold;
-        padding: 4px 10px;
-        border-radius: 4px;
+        padding: 4px 12px;
+        border-radius: 12px;
     }}
 
     QLabel[statusRole="agent_wait"] {{
         background-color: {t["status-agent-wait"]};
         color: {t["text-on-accent"]};
         font-weight: bold;
-        padding: 4px 10px;
-        border-radius: 4px;
+        padding: 4px 12px;
+        border-radius: 12px;
     }}
 
     QLabel[statusRole="finished"] {{
         background-color: {t["status-finished"]};
         color: {t["text-on-accent"]};
         font-weight: bold;
-        padding: 4px 10px;
-        border-radius: 4px;
+        padding: 4px 12px;
+        border-radius: 12px;
+    }}
+
+    /* AI 接続状態・MCP ステータスバッジ（緑／琥珀／赤） */
+    QLabel[badgeRole="connected"], QPushButton[badgeRole="connected"] {{
+        background-color: {t["status-connected-bg"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 12px;
+        padding: 4px 12px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[badgeRole="connected"]:hover {{
+        background-color: {t["status-connected-bg-hover"]};
+    }}
+    QPushButton[badgeRole="connected"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+    }}
+    QPushButton[badgeRole="connected"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[badgeRole="waiting"], QPushButton[badgeRole="waiting"] {{
+        background-color: {t["status-waiting-bg"]};
+        color: {t["status-waiting-text"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 12px;
+        padding: 4px 12px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[badgeRole="waiting"]:hover {{
+        background-color: {t["status-waiting-bg-hover"]};
+    }}
+    QPushButton[badgeRole="waiting"]:pressed {{
+        background-color: {t["status-waiting-border"]};
+    }}
+    QPushButton[badgeRole="waiting"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[badgeRole="error"], QPushButton[badgeRole="error"] {{
+        background-color: {t["status-error-bg"]};
+        color: {t["status-error-text"]};
+        border: 1px solid {t["status-error-border"]};
+        border-radius: 12px;
+        padding: 4px 12px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[badgeRole="error"]:hover {{
+        background-color: {t["status-error-bg-hover"]};
+    }}
+    QPushButton[badgeRole="error"]:pressed {{
+        background-color: {t["status-error-border"]};
+    }}
+    QPushButton[badgeRole="error"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
     }}
 
     QLabel[mcpRole="running"] {{
@@ -156,12 +354,13 @@ def build_app_stylesheet() -> str:
         font-weight: bold;
     }}
 
+    /* 操作ボタン（Default / Hover / Pressed / Selected / Disabled 分離） */
     QPushButton[btnRole="primary"] {{
         background-color: {t["accent-primary"]};
         color: {t["text-on-accent"]};
         border: none;
-        border-radius: 4px;
-        padding: 6px 14px;
+        border-radius: 6px;
+        padding: 7px 16px;
         font-weight: bold;
     }}
     QPushButton[btnRole="primary"]:hover {{
@@ -179,8 +378,8 @@ def build_app_stylesheet() -> str:
         background-color: {t["accent-secondary"]};
         color: {t["text-primary"]};
         border: 1px solid {t["border-default"]};
-        border-radius: 4px;
-        padding: 6px 12px;
+        border-radius: 6px;
+        padding: 6px 14px;
     }}
     QPushButton[btnRole="secondary"]:hover {{
         background-color: {t["accent-secondary-hover"]};
@@ -193,12 +392,30 @@ def build_app_stylesheet() -> str:
         color: {t["text-disabled"]};
     }}
 
+    QPushButton[btnRole="ghost"] {{
+        background-color: transparent;
+        color: {t["text-primary"]};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 5px 10px;
+    }}
+    QPushButton[btnRole="ghost"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["border-subtle"]};
+    }}
+    QPushButton[btnRole="ghost"]:pressed {{
+        background-color: {t["accent-secondary-hover"]};
+    }}
+    QPushButton[btnRole="ghost"]:disabled {{
+        color: {t["text-disabled"]};
+    }}
+
     QPushButton[btnRole="danger"] {{
         background-color: {t["accent-danger"]};
         color: {t["text-on-accent"]};
         border: none;
-        border-radius: 4px;
-        padding: 6px 12px;
+        border-radius: 6px;
+        padding: 6px 14px;
         font-weight: bold;
     }}
     QPushButton[btnRole="danger"]:hover {{
@@ -212,12 +429,49 @@ def build_app_stylesheet() -> str:
         color: {t["text-disabled"]};
     }}
 
+    /* ホーム画面・先手／後手選択カードボタン */
+    QPushButton[btnRole="turnCard"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="turnCard"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="turnCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="turnCard"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["accent-primary"]};
+        border: 2px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="turnCard"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-hover"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="turnCard"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="turnCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    /* 持ち駒ミニ五角形駒ボタン（選択中 × ホバー分離） */
     QPushButton[btnRole="handPiece"] {{
         background-color: {t["hand-btn-bg"]};
         color: {t["text-primary"]};
-        border: 1px solid {t["border-default"]};
-        border-radius: 4px;
-        padding: 4px 8px;
+        border: 1px solid {t["komadai-border"]};
+        border-radius: 6px;
+        padding: 2px;
         font-weight: bold;
     }}
     QPushButton[btnRole="handPiece"]:hover {{
@@ -229,7 +483,7 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="handPiece"][selected="true"] {{
         background-color: {t["hand-btn-selected"]};
         color: {t["text-on-accent"]};
-        border: 1px solid {t["accent-primary-pressed"]};
+        border: 2px solid {t["accent-primary-pressed"]};
     }}
     QPushButton[btnRole="handPiece"][selected="true"]:hover {{
         background-color: {t["hand-btn-selected-hover"]};
@@ -242,56 +496,18 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="handPiece"]:disabled {{
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
     }}
 
-    QPushButton[btnRole="boardCell"] {{
-        background-color: {t["board-cell-bg"]};
-        color: {t["piece-sente"]};
-        border: 1px solid {t["board-grid-border"]};
-        font-size: 20px;
-        font-weight: bold;
-        padding: 0px;
-    }}
-    QPushButton[btnRole="boardCell"]:hover {{
-        background-color: {t["board-cell-hover"]};
-    }}
-    QPushButton[btnRole="boardCell"]:pressed {{
-        background-color: {t["board-cell-selected"]};
-    }}
-    QPushButton[btnRole="boardCell"]:disabled {{
-        background-color: {t["surface-disabled"]};
-        color: {t["text-disabled"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="selected"] {{
-        background-color: {t["board-cell-selected"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="selected"]:hover {{
-        background-color: {t["board-cell-selected-hover"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="legal"] {{
-        background-color: {t["board-cell-legal"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="legal"]:hover {{
-        background-color: {t["board-cell-legal-hover"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="last_move"] {{
-        background-color: {t["board-cell-last-move"]};
-    }}
-    QPushButton[btnRole="boardCell"][cellState="last_move"]:hover {{
-        background-color: {t["board-cell-last-move-hover"]};
-    }}
-    QPushButton[btnRole="boardCell"][pieceOwner="gote"] {{
-        color: {t["piece-gote"]};
-    }}
-    QPushButton[btnRole="boardCell"][promoted="true"] {{
-        color: {t["piece-promoted"]};
-    }}
-
+    /* 入力フィールド */
     QLineEdit, QPlainTextEdit, QTextBrowser {{
         background-color: {t["surface-panel"]};
         color: {t["text-primary"]};
         border: 1px solid {t["border-default"]};
-        border-radius: 4px;
-        padding: 4px 6px;
+        border-radius: 6px;
+        padding: 6px 10px;
+    }}
+    QLineEdit:focus, QPlainTextEdit:focus {{
+        border-color: {t["accent-primary"]};
     }}
     """
