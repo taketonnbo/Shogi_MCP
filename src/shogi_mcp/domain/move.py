@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from shogi_mcp.domain.errors import InvalidUsiError
 from shogi_mcp.domain.types import PieceType, Square
+
+if TYPE_CHECKING:
+    from shogi_mcp.domain.board import Position
 
 
 @dataclass(frozen=True)
@@ -103,3 +107,31 @@ class Move:
             return cls(to_square=to_sq, from_square=from_sq, promote=promote)
 
         raise InvalidUsiError(f"不正な USI 指し手形式です: {raw!r}", move_usi=usi)
+
+
+def format_move_ja(move: Move, position_after: Position) -> str:
+    """指し手と適用後局面から日本語将棋表記を生成する.
+
+    - 盤上移動（不成・通常）: `▲7六歩(7七)`, `△2二銀(3一)`
+    - 盤上移動（成り）: `▲2二角成(8八)`（成駒の移動は `▲5五馬(2二)` のように成を重複させない）
+    - 持ち駒打ち: `▲5五歩打`
+    """
+    piece = position_after.board.get(move.to_square)
+    mover = piece.owner if piece is not None else position_after.turn.opponent
+    to_ja = move.to_square.to_ja()
+
+    if move.drop_piece is not None:
+        kanji = move.drop_piece.kanji(promoted=False, owner=mover)
+        return f"{mover.symbol_ja}{to_ja}{kanji}打"
+
+    assert move.from_square is not None
+    from_ja = move.from_square.to_ja()
+    if piece is None:
+        promote_suffix = "成" if move.promote else ""
+        return f"{mover.symbol_ja}{to_ja}{promote_suffix}({from_ja})"
+
+    if move.promote:
+        piece_name = f"{piece.piece_type.kanji(promoted=False, owner=mover)}成"
+    else:
+        piece_name = piece.kanji
+    return f"{mover.symbol_ja}{to_ja}{piece_name}({from_ja})"

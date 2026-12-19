@@ -12,7 +12,7 @@ from shogi_mcp.domain.errors import (
     ShogiError,
 )
 from shogi_mcp.domain.game import Game
-from shogi_mcp.domain.move import Move
+from shogi_mcp.domain.move import Move, format_move_ja
 from shogi_mcp.domain.rules import (
     apply_move,
     generate_legal_moves,
@@ -72,6 +72,7 @@ __all__ = [
     "create_initial_position",
     "format_board_human",
     "format_captured_ja",
+    "format_move_ja",
     "generate_legal_moves",
     "is_checkmate",
     "is_in_check",
