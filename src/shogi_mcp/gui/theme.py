@@ -167,10 +167,27 @@ def build_app_stylesheet() -> str:
         border-radius: 14px;
     }}
 
+    QFrame[panelRole="overlayMeta"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 10px;
+    }}
+
     QFrame[panelRole="chatPanel"] {{
         background-color: {t["surface-elevated"]};
         border: 1px solid {t["border-default"]};
         border-radius: 10px;
+    }}
+
+    QFrame[panelRole="chatGuideBar"] {{
+        background-color: {t["status-waiting-bg"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 8px;
+    }}
+
+    QScrollArea[scrollRole="chatList"], QScrollArea[scrollRole="chatList"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
     }}
 
     QFrame[panelRole="boardFrame"] {{
@@ -199,12 +216,59 @@ def build_app_stylesheet() -> str:
         background-color: {t["chat-human-bg"]};
         border: 1px solid {t["chat-human-border"]};
         border-radius: 12px;
+        border-top-right-radius: 4px;
     }}
 
     QFrame[chatRole="agent"], QFrame[bubbleRole="agent"] {{
         background-color: {t["chat-agent-bg"]};
         border: 1px solid {t["chat-agent-border"]};
         border-radius: 12px;
+        border-top-left-radius: 4px;
+    }}
+
+    QLabel[labelRole="bubbleSenderHuman"] {{
+        color: {t["status-connected-text"]};
+        font-weight: bold;
+        font-size: 11px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="bubbleSenderAgent"] {{
+        color: {t["text-secondary"]};
+        font-weight: bold;
+        font-size: 11px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="bubbleTime"] {{
+        color: {t["text-secondary"]};
+        font-size: 11px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="bubbleBody"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[badgeRole="moveTag"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 8px;
+        padding: 1px 7px;
+        font-weight: bold;
+        font-size: 11px;
+    }}
+
+    QLabel[badgeRole="gameOver"] {{
+        background-color: {t["status-finished"]};
+        color: {t["text-on-accent"]};
+        border-radius: 12px;
+        padding: 4px 14px;
+        font-weight: bold;
+        font-size: 12px;
     }}
 
     /* ラベル系 */
@@ -276,6 +340,33 @@ def build_app_stylesheet() -> str:
     QLabel[labelRole="guideStep"] {{
         color: {t["text-primary"]};
         font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="headerTitle"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 14px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="moveCount"] {{
+        color: {t["text-secondary"]};
+        font-weight: bold;
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayTitle"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 20px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlaySubtitle"] {{
+        color: {t["text-secondary"]};
+        font-size: 13px;
         background-color: transparent;
     }}
 
@@ -511,6 +602,46 @@ def build_app_stylesheet() -> str:
         color: {t["text-disabled"]};
     }}
 
+    QPushButton[btnRole="guideAction"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["status-waiting-text"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[btnRole="guideAction"]:hover {{
+        background-color: {t["status-waiting-bg-hover"]};
+    }}
+    QPushButton[btnRole="guideAction"]:pressed {{
+        background-color: {t["status-waiting-border"]};
+    }}
+    QPushButton[btnRole="guideAction"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="chatSend"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+        border: none;
+        border-radius: 16px;
+        padding: 7px 18px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="chatSend"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="chatSend"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="chatSend"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+    }}
+
     /* ホーム画面・先手／後手選択カードボタン */
     QPushButton[btnRole="turnCard"] {{
         background-color: {t["surface-elevated"]};
@@ -529,12 +660,12 @@ def build_app_stylesheet() -> str:
     }}
     QPushButton[btnRole="turnCard"][selected="true"] {{
         background-color: {t["accent-primary-soft"]};
-        color: {t["accent-primary"]};
+        color: {t["status-connected-text"]};
         border: 2px solid {t["accent-primary"]};
     }}
     QPushButton[btnRole="turnCard"][selected="true"]:hover {{
         background-color: {t["accent-primary-soft-hover"]};
-        color: {t["accent-primary-hover"]};
+        color: {t["status-connected-text"]};
         border: 2px solid {t["accent-primary-hover"]};
     }}
     QPushButton[btnRole="turnCard"][selected="true"]:pressed {{
@@ -590,6 +721,16 @@ def build_app_stylesheet() -> str:
         padding: 6px 10px;
     }}
     QLineEdit:focus, QPlainTextEdit:focus {{
+        border-color: {t["accent-primary"]};
+    }}
+    QLineEdit[inputRole="chatInput"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 18px;
+        padding: 7px 14px;
+    }}
+    QLineEdit[inputRole="chatInput"]:focus {{
         border-color: {t["accent-primary"]};
     }}
     """
