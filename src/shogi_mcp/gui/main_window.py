@@ -414,7 +414,8 @@ class ShogiMainWindow(QMainWindow):
             self._service.set_persona(persona)
         if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
-        self._sync_persona_widgets(persona, force=force_refresh)
+        # 同一パス画像の上書き差し替え・再トリミング時もチャット／駒台アイコンを確実に再描画する
+        self._sync_persona_widgets(persona, force=True)
 
     def _on_persona_changed(self, persona: object) -> None:
         """`GameSignalBridge.persona_changed` 受信時にホーム画面・対局画面の表示を同期する."""
