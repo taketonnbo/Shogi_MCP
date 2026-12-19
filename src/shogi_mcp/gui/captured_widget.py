@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from functools import partial
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QFontMetricsF, QPainter, QPaintEvent, QPen
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QEnterEvent, QFont, QFontMetricsF, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from shogi_mcp.domain import HAND_PIECE_ORDER, CapturedPieces, PieceType
@@ -24,6 +24,7 @@ class HandPieceButton(QPushButton):
 
         self.setProperty("btnRole", "handPiece")
         self.setProperty("selected", "false")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setFixedSize(46, 46)
         self.setVisible(False)
 
@@ -76,8 +77,36 @@ class HandPieceButton(QPushButton):
         self.style().polish(self)
         self.update()
 
+    def tile_bg_token(self) -> str:
+        """現在のボタン状態（5 状態 + 選択中×ホバー分離）に対応する背景トークン名を返す."""
+        hovered = self.underMouse() and self.isEnabled()
+        pressed = self.isDown() and self.isEnabled()
+        if self._selected:
+            if pressed:
+                return "accent-primary-pressed"
+            if hovered:
+                return "hand-btn-selected-hover"
+            return "hand-btn-selected"
+        if not self.isEnabled():
+            return "surface-disabled"
+        if pressed:
+            return "accent-secondary-pressed"
+        if hovered:
+            return "hand-btn-hover"
+        return "hand-btn-bg"
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        """ホバー開始時に再描画を確実にトリガーする."""
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        """ホバー離脱時に再描画を確実にトリガーする."""
+        self.update()
+        super().leaveEvent(event)
+
     def paintEvent(self, event: QPaintEvent) -> None:
-        """選択状態タイル・ミニ五角形駒・枚数バッジを QPainter で描画する."""
+        """選択状態タイル・ミニ五角形駒・枚数バッジ・フォーカスリングを QPainter で描画する."""
         if self.width() <= 0 or self.height() <= 0:
             return
 
@@ -88,43 +117,41 @@ class HandPieceButton(QPushButton):
         outer = QRectF(1.0, 1.0, float(self.width()) - 2.0, float(self.height()) - 2.0)
         hovered = self.underMouse() and self.isEnabled()
         pressed = self.isDown() and self.isEnabled()
+        bg_token = self.tile_bg_token()
 
-        # 1. ボタンタイル背景（5 状態 + 選択中×ホバー分離）
+        # 1. ボタンタイル背景（5 状態 + 選択中×ホバー分離・theme.py の :disabled トークン整合）
         if self._selected:
-            if pressed:
-                bg_token = "accent-primary-pressed"
-            elif hovered:
-                bg_token = "hand-btn-selected-hover"
-            else:
-                bg_token = "hand-btn-selected"
             border_color = token_color("accent-primary-pressed")
             border_width = 2.0
         elif not self.isEnabled():
-            bg_token = "hand-btn-bg"
-            border_color = token_color("komadai-border", alpha=150)
+            border_color = token_color("border-default")
             border_width = 1.0
         elif pressed:
-            bg_token = "accent-secondary-pressed"
             border_color = token_color("komadai-border")
             border_width = 1.2
         elif hovered:
-            bg_token = "hand-btn-hover"
             border_color = token_color("board-frame")
             border_width = 1.4
         else:
-            bg_token = "hand-btn-bg"
             border_color = token_color("komadai-border", alpha=190)
             border_width = 1.0
 
-        painter.setBrush(
-            token_color(
-                bg_token, alpha=215 if (not self.isEnabled() and not self._selected) else 255
-            )
-        )
+        painter.setBrush(token_color(bg_token))
         painter.setPen(QPen(border_color, border_width))
         painter.drawRoundedRect(outer, 6.0, 6.0)
 
-        # 2. ミニ五角形黄楊風駒アイコン
+        # キーボードフォーカスリング（有効時のみ明示）
+        if self.hasFocus() and self.isEnabled():
+            focus_ring = outer.adjusted(2.0, 2.0, -2.0, -2.0)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(token_color("accent-primary"), 1.5, Qt.PenStyle.DotLine))
+            painter.drawRoundedRect(focus_ring, 4.5, 4.5)
+
+        # 2. ミニ五角形黄楊風駒アイコン & 3. 枚数バッジ（無効時は控えめな透過で操作不可を明示）
+        painter.save()
+        if not self.isEnabled():
+            painter.setOpacity(0.68)
+
         piece_bounds = outer.adjusted(3.5, 2.5, -3.5, -2.5)
         draw_shogi_piece(
             painter,
@@ -136,7 +163,7 @@ class HandPieceButton(QPushButton):
             scale_override=0.90,
         )
 
-        # 3. 枚数バッジ（2 枚以上のとき右下に pill 表示: 例 ×2）
+        # 枚数バッジ（2 枚以上のとき右下に pill 表示: 例 ×2）
         badge = self.badge_text
         if badge:
             badge_font = QFont("Yu Gothic UI")
@@ -157,6 +184,8 @@ class HandPieceButton(QPushButton):
             painter.drawRoundedRect(badge_rect, badge_h * 0.5, badge_h * 0.5)
             painter.setPen(token_color("hand-badge-text"))
             painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge)
+
+        painter.restore()
 
 
 class CapturedPiecesWidget(QFrame):
