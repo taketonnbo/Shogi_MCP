@@ -471,4 +471,10 @@ def test_same_extension_image_replacement_in_new_game_dialog_refreshes_home_view
         window.home_view.persona_selector.custom_avatar_label.pixmap().toImage().pixelColor(24, 24)
     )
     assert after_color.red() > 200 and after_color.blue() < 50
+    standing_img = window.home_view.persona_selector.custom_standing_label.pixmap().toImage()
+    standing_center = standing_img.pixelColor(
+        standing_img.width() // 2,
+        standing_img.height() // 2,
+    )
+    assert standing_center.red() > 200 and standing_center.blue() < 50
     assert len(received_persona_events) == 1
