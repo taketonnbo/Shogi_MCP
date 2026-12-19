@@ -23,5 +23,6 @@ htmlcov/
 # OS / IDE
 .DS_Store
 Thumbs.db
-.vscode/
+.vscode/*
+!.vscode/launch.json
 .idea/

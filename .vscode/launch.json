@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Shogi_MCP (GUI デバッグ)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "shogi_mcp.main",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "pytest (現在のファイル)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": [
+        "${file}"
+      ],
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "QT_QPA_PLATFORM": "offscreen"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}
