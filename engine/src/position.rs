@@ -243,6 +243,30 @@ impl Position {
         self.eval_state = undo.prev_eval;
     }
 
+    /// Passes the turn without moving any piece (used for Null Move Pruning).
+    /// Must only be called when the side to move is not in check.
+    pub fn make_null_move(&mut self) -> u64 {
+        debug_assert!(!self.in_check(), "cannot make null move while in check");
+        let prev_hash = self.hash;
+        self.side_to_move = self.side_to_move.opponent();
+        self.hash ^= zobrist().side_to_move;
+        self.ply += 1;
+        let next_in_check = self.board.is_in_check(self.side_to_move);
+        self.history.push(HistoryEntry {
+            hash: self.hash,
+            in_check: next_in_check,
+        });
+        prev_hash
+    }
+
+    /// Reverts a preceding `make_null_move`.
+    pub fn unmake_null_move(&mut self, prev_hash: u64) {
+        self.history.pop();
+        self.ply -= 1;
+        self.side_to_move = self.side_to_move.opponent();
+        self.hash = prev_hash;
+    }
+
     /// Checks whether the current position has occurred 4 times (fourfold repetition)
     /// and classifies perpetual check according to standard Shogi rules.
     #[must_use]
