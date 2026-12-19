@@ -61,9 +61,9 @@ def create_mcp_connection_bridge(
         return mcp_server.subscribe_connection_state(_on_activity)
 
     bridge = McpConnectionSignalBridge(_subscribe, parent=window)
-    bridge.connection_info_updated.connect(window.update_mcp_info)
+    bridge.connection_info_updated.connect(window.update_mcp_connection_info)
     # 購読登録直前に発生した接続変化を取りこぼさないよう最新スナップショットを再同期する
-    window.update_mcp_info(build_mcp_connection_info(mcp_server))
+    window.update_mcp_connection_info(build_mcp_connection_info(mcp_server))
     return bridge
 
 
