@@ -28,6 +28,7 @@ from shogi_mcp.domain import (
     Participant,
     Turn,
     format_board_human,
+    format_move_ja,
     position_to_sfen,
 )
 
@@ -226,6 +227,7 @@ class GameApplicationService:
                     text=trimmed_comment,
                     timestamp=datetime.now(UTC),
                     move_usi=move.to_usi(),
+                    move_ja=format_move_ja(move, self._game.position),
                 )
                 self._chat_messages.append(added_chat)
 

@@ -37,6 +37,7 @@ from shogi_mcp.domain import (
     Participant,
     ShogiError,
     Turn,
+    format_move_ja,
 )
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
@@ -646,7 +647,9 @@ class ShogiMainWindow(QMainWindow):
         refresh_widget_style(self.turn_status_label)
 
         last_move_str = (
-            f" · 直前手 {snapshot.last_move.to_usi()}" if snapshot.last_move is not None else ""
+            f" · 直前手 {format_move_ja(snapshot.last_move, snapshot.position)}"
+            if snapshot.last_move is not None
+            else ""
         )
         self.move_info_label.setText(
             f"{move_count}手目 · あなた={snapshot.human_turn.display_ja}{last_move_str}"
