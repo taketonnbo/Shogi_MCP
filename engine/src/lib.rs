@@ -2,9 +2,11 @@
 
 pub mod bitboard;
 pub mod board;
+pub mod book;
 pub mod eval;
 pub mod movegen;
 pub mod position;
+pub mod search;
 pub mod sfen;
 pub mod types;
 pub mod zobrist;
