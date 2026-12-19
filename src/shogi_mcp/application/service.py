@@ -348,7 +348,14 @@ class GameApplicationService:
                     recent_human = tuple(
                         m for m in snap.chat_messages if m.sender is Participant.HUMAN
                     )
-                    if (not snap.is_finished) and snap.current_participant is Participant.AGENT:
+                    if snap.is_finished:
+                        assert snap.result is not None
+                        reason = (
+                            f"新規対局が開始され既に終局しています: {snap.result.summary_ja} "
+                            "必要に応じて `send_chat_message` で感想を送ったあと待機ループを"
+                            "終了してください。"
+                        )
+                    elif snap.current_participant is Participant.AGENT:
                         reason = (
                             "新規対局が開始され、エージェントの先手番になりました。"
                             "ユーザーへ応答して終了せず、初手を `make_move` で着手したあと、"

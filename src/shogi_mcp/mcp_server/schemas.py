@@ -41,10 +41,12 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
             "アプリ内へ返信した直後に即座に `wait_for_turn` を再呼び出ししてください。"
         )
     if status is TurnWaitStatus.GAME_RESTARTED:
-        if (
-            not outcome.snapshot.is_finished
-            and outcome.snapshot.current_participant is Participant.AGENT
-        ):
+        if outcome.snapshot.is_finished:
+            return (
+                "新規対局は既に終局しています。必要に応じて `send_chat_message` で感想を送った"
+                "あと待機ループを終了してください。"
+            )
+        if outcome.snapshot.current_participant is Participant.AGENT:
             return (
                 "MCP クライアント側へ返答して終了せず、初手を `make_move` で着手した直後に "
                 "`wait_for_turn` を呼び出して待機を継続してください。"
