@@ -94,13 +94,13 @@ class ShogiBoardWidget(QFrame):
         return QSize(300, 324)
 
     def _compute_layout(self) -> _BoardLayout:
-        outer_pad = 4.0
+        outer_pad = min(4.0, float(self.width()) * 0.05, float(self.height()) * 0.05)
         avail_w = max(1.0, float(self.width()) - 2.0 * outer_pad)
         avail_h = max(1.0, float(self.height()) - 2.0 * outer_pad)
 
-        cell_w = max(8.0, min(avail_w / _TOTAL_WIDTH_UNITS, avail_h / _TOTAL_HEIGHT_UNITS))
+        cell_w = max(1.0, min(avail_w / _TOTAL_WIDTH_UNITS, avail_h / _TOTAL_HEIGHT_UNITS))
         cell_h = cell_w * _CELL_HEIGHT_RATIO
-        rim_w = max(2.0, cell_w * _RIM_UNITS)
+        rim_w = cell_w * _RIM_UNITS
         left_margin = cell_w * _LEFT_MARGIN_UNITS
         right_margin = cell_w * _RIGHT_MARGIN_UNITS
         top_margin = cell_w * _TOP_MARGIN_UNITS
