@@ -14,8 +14,11 @@ description: Shogi_MCP 固有の開発規約（ビルド・テスト・コーデ
 - **GUI フレームワーク**: PySide6 (Qt 6 / LGPL-3.0)
 - **MCP サーバ**: 公式 Python MCP SDK（`mcp` / FastMCP, MIT）
   - GUI 内蔵の **Streamable HTTP**（`http://127.0.0.1:<port>/mcp`）と、CLI 起動の **薄い `stdio` ブリッジ** の両対応
-- **将棋ルールエンジン**: 純粋 Python 自前実装（外部 GPL ライブラリ非依存）
-- **品質・テストツール**: `ruff`（Lint / Format）、`mypy`（型チェック）、`pytest`（`pytest-qt`, `pytest-asyncio`）
+- **将棋ルールエンジン（アプリ本体）**: 純粋 Python 自前実装（外部 GPL ライブラリ非依存）
+- **自作将棋探索エンジン（`engine/`・Phase 0〜段階導入）**: Rust stable（`x86_64-pc-windows-msvc` / MIT ライセンス / USI 準拠単体バイナリ `shogi-mcp-engine.exe`）
+- **品質・テストツール**:
+  - Python: `ruff`（Lint / Format）、`mypy`（型チェック）、`pytest`（`pytest-qt`, `pytest-asyncio`）
+  - Rust（`engine/`）: `cargo fmt`（Format）、`cargo clippy`（Lint）、`cargo test`（単体／結合テスト）
 
 ### 想定ディレクトリ構成
 
@@ -42,6 +45,12 @@ tests/
   - `uv run mypy src tests`
 - **テスト（ヘッドレス実行）**:
   - 環境変数 `QT_QPA_PLATFORM=offscreen` を設定して `uv run pytest` を実行する（CI・自動検証ループでも GUI テストをウィンドウ表示なしで完走させるため）。
+- **Rust エンジン（`engine/`）向け標準コマンド方針**（前提: `rustup` stable `x86_64-pc-windows-msvc` + MSVC ビルドツール導入済み）:
+  - 環境確認: `rustc --version` / `cargo --version` / `cargo clippy --version` / `cargo fmt --version`
+  - Format: `cargo fmt --check`（`engine/` 配下で実行）
+  - Lint: `cargo clippy --all-targets -- -D warnings`（`engine/` 配下で実行）
+  - テスト: `cargo test`（`engine/` 配下で実行）
+  - リリースビルド: `cargo build --release`（`engine/` 配下で実行、成果物 `engine/target/` は Git 追跡対象外）
 
 ## 3. アーキテクチャ・コーディング規約
 
