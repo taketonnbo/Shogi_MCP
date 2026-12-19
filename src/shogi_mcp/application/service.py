@@ -17,6 +17,7 @@ from shogi_mcp.application.events import (
     TurnWaitOutcome,
     TurnWaitStatus,
 )
+from shogi_mcp.application.persona import AgentPersona, get_default_persona
 from shogi_mcp.domain import (
     ChatMessage,
     Game,
@@ -43,12 +44,20 @@ class GameApplicationService:
       デッドロックと配信順序逆転の双方を防止する。
     """
 
-    def __init__(self, *, initial_human_turn: Turn = Turn.SENTE) -> None:
+    def __init__(
+        self,
+        *,
+        initial_human_turn: Turn = Turn.SENTE,
+        initial_persona: AgentPersona | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._turn_cond = threading.Condition(self._lock)
         self._game_id = 1
         self._revision = 0
         self._game = Game.new_game(human_turn=initial_human_turn)
+        self._agent_persona: AgentPersona = (
+            initial_persona if initial_persona is not None else get_default_persona()
+        )
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
         self._listeners: list[GameEventListener] = []
@@ -84,6 +93,7 @@ class GameApplicationService:
             legal_moves=self._game.legal_moves(),
             result=self._game.result,
             chat_messages=tuple(self._chat_messages),
+            agent_persona=self._agent_persona,
         )
 
     def _enqueue_locked(self, events: list[GameEvent]) -> None:
@@ -120,6 +130,26 @@ class GameApplicationService:
         """現在の対局スナップショットをスレッド安全に取得する."""
         with self._lock:
             return self._build_snapshot_locked()
+
+    def get_persona(self) -> AgentPersona:
+        """現在設定されている AI エージェントキャラクターをスレッド安全に取得する."""
+        with self._lock:
+            return self._agent_persona
+
+    def set_persona(self, persona: AgentPersona) -> GameSnapshot:
+        """AI エージェントキャラクターを更新し `PERSONA_CHANGED` イベントを配信する.
+
+        盤面・持ち駒・手番・手数・対局結果・対話履歴には一切干渉しない
+        (CN-DOM-INV-005, CN-APP-INV-003)。
+        """
+        with self._lock:
+            self._agent_persona = persona
+            self._revision += 1
+            snapshot = self._build_snapshot_locked()
+            self._enqueue_locked([GameEvent(kind=GameEventKind.PERSONA_CHANGED, snapshot=snapshot)])
+
+        self._drain_events()
+        return snapshot
 
     def is_game_in_progress(self) -> bool:
         """1 手以上進行中かつ未終局の対局が存在する場合 True を返す."""

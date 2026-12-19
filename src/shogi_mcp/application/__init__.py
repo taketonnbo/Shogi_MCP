@@ -1,4 +1,4 @@
-"""対局進行・対話履歴・スレッド安全な状態管理アプリケーション層."""
+"""対局進行・対話履歴・キャラクター管理・スレッド安全な状態管理アプリケーション層."""
 
 from shogi_mcp.application.events import (
     GameEvent,
@@ -7,14 +7,64 @@ from shogi_mcp.application.events import (
     TurnWaitOutcome,
     TurnWaitStatus,
 )
+from shogi_mcp.application.persona import (
+    ALL_PERSONA_IDS,
+    MAX_AVATAR_ZOOM,
+    MIN_AVATAR_ZOOM,
+    PERSONA_ID_ALICE,
+    PERSONA_ID_CUSTOM,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
+    PRESET_PERSONA_IDS,
+    AgentPersona,
+    AvatarCropRect,
+    CustomPersonaConfig,
+    build_custom_persona,
+    get_default_persona,
+    get_preset_persona,
+    list_preset_personas,
+    resolve_persona_asset_path,
+    resolve_persona_assets_dir,
+)
+from shogi_mcp.application.persona_store import (
+    CUSTOM_ASSETS_DIRNAME,
+    SETTINGS_FILENAME,
+    PersonaSettings,
+    PersonaSettingsStore,
+    default_persona_storage_dir,
+)
 from shogi_mcp.application.service import GameApplicationService, GameEventListener
 
 __all__ = [
+    "ALL_PERSONA_IDS",
+    "CUSTOM_ASSETS_DIRNAME",
+    "MAX_AVATAR_ZOOM",
+    "MIN_AVATAR_ZOOM",
+    "PERSONA_ID_ALICE",
+    "PERSONA_ID_CUSTOM",
+    "PERSONA_ID_DEFAULT",
+    "PERSONA_ID_KANADE",
+    "PERSONA_ID_SEBASTIAN",
+    "PRESET_PERSONA_IDS",
+    "SETTINGS_FILENAME",
+    "AgentPersona",
+    "AvatarCropRect",
+    "CustomPersonaConfig",
     "GameApplicationService",
     "GameEvent",
     "GameEventKind",
     "GameEventListener",
     "GameSnapshot",
+    "PersonaSettings",
+    "PersonaSettingsStore",
     "TurnWaitOutcome",
     "TurnWaitStatus",
+    "build_custom_persona",
+    "default_persona_storage_dir",
+    "get_default_persona",
+    "get_preset_persona",
+    "list_preset_personas",
+    "resolve_persona_asset_path",
+    "resolve_persona_assets_dir",
 ]

@@ -1,0 +1,279 @@
+"""AI エージェントのキャラクターモデル・確定プリセット・アセットパス解決.
+
+アプリケーション層のレイヤー境界を厳守し、Python 標準ライブラリのみに依存する
+（`PySide6` や `mcp` 等へ一切依存しない）。
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+PERSONA_ID_ALICE = "alice"
+PERSONA_ID_SEBASTIAN = "sebastian"
+PERSONA_ID_KANADE = "kanade"
+PERSONA_ID_CUSTOM = "custom"
+PERSONA_ID_DEFAULT = "default"
+
+PRESET_PERSONA_IDS: tuple[str, ...] = (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_SEBASTIAN,
+    PERSONA_ID_KANADE,
+)
+
+ALL_PERSONA_IDS: tuple[str, ...] = (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_SEBASTIAN,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_CUSTOM,
+    PERSONA_ID_DEFAULT,
+)
+
+MIN_AVATAR_ZOOM = 1.0
+MAX_AVATAR_ZOOM = 3.0
+
+
+def resolve_persona_assets_dir() -> Path:
+    """同梱キャラクターアセットディレクトリを開発実行・PyInstaller 冷凍実行双方で解決する."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        frozen_dir = Path(str(meipass)) / "shogi_mcp" / "assets" / "personas"
+        if frozen_dir.is_dir():
+            return frozen_dir
+    return Path(__file__).resolve().parents[1] / "assets" / "personas"
+
+
+def resolve_persona_asset_path(filename: str) -> Path:
+    """指定ファイル名の同梱キャラクターアセットパスを安全に検証して返す."""
+    if (
+        not filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or Path(filename).name != filename
+    ):
+        raise ValueError(f"不正なアセットファイル名です: {filename!r}")
+    base_dir = resolve_persona_assets_dir().resolve()
+    candidate = (base_dir / filename).resolve()
+    if not candidate.is_relative_to(base_dir):
+        raise ValueError(f"アセットディレクトリ外へのパス参照は許可されていません: {filename!r}")
+    return candidate
+
+
+@dataclass(frozen=True)
+class AvatarCropRect:
+    """カスタム立ち絵から丸形アイコンを切り取る際の位置・拡大率パラメータ.
+
+    - `offset_x`, `offset_y`: 円中心の相対オフセット（`-1.0`〜`+1.0` 範囲目安の正規化値）
+    - `zoom`: 拡大率（`1.0`〜`3.0`）
+    """
+
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    zoom: float = 1.0
+
+    def clamped(self) -> AvatarCropRect:
+        """非有限値や範囲外値を安全な範囲へ補正した不変インスタンスを返す."""
+        ox = self.offset_x if math.isfinite(self.offset_x) else 0.0
+        oy = self.offset_y if math.isfinite(self.offset_y) else 0.0
+        zm = self.zoom if math.isfinite(self.zoom) else MIN_AVATAR_ZOOM
+        ox = max(-1.0, min(1.0, ox))
+        oy = max(-1.0, min(1.0, oy))
+        zm = max(MIN_AVATAR_ZOOM, min(MAX_AVATAR_ZOOM, zm))
+        return AvatarCropRect(offset_x=ox, offset_y=oy, zoom=zm)
+
+
+@dataclass(frozen=True)
+class CustomPersonaConfig:
+    """ユーザーが自由に定義するカスタムキャラクター設定."""
+
+    display_name: str = ""
+    profile_text: str = ""
+    standing_image_path: str | None = None
+    avatar_image_path: str | None = None
+    crop: AvatarCropRect = AvatarCropRect()
+
+
+@dataclass(frozen=True)
+class AgentPersona:
+    """対局相手となる AI エージェントのキャラクター定義.
+
+    ユーザーへ表示する物語調の `profile_text` と、MCP 経由で LLM へ伝達する
+    `instruction_prompt` を明確に分離して保持する（`instruction_prompt` は UI 非表示）。
+    """
+
+    persona_id: str
+    display_name: str
+    subtitle: str
+    profile_text: str
+    instruction_prompt: str
+    is_custom: bool = False
+    standing_image_path: str | None = None
+    avatar_image_path: str | None = None
+
+    @property
+    def is_default(self) -> bool:
+        """キャラクター指定なし（標準）であれば True を返す."""
+        return self.persona_id == PERSONA_ID_DEFAULT
+
+    @property
+    def has_roleplay_instruction(self) -> bool:
+        """MCP 経由でエージェントへ伝達すべきキャラクター指示を持つ場合 True を返す."""
+        return (not self.is_default) and bool(self.instruction_prompt.strip())
+
+
+@dataclass(frozen=True)
+class _PresetSpec:
+    persona_id: str
+    display_name: str
+    subtitle: str
+    profile_text: str
+    instruction_prompt: str
+    standing_filename: str | None
+    avatar_filename: str | None
+
+
+_PRESET_SPECS: dict[str, _PresetSpec] = {
+    PERSONA_ID_ALICE: _PresetSpec(
+        persona_id=PERSONA_ID_ALICE,
+        display_name="アリス",
+        subtitle="高飛車なお嬢様",
+        profile_text=(
+            "お金持ちの棋士の家に生まれ、蝶よ花よと育てられたことで、"
+            "高慢な態度と容赦ない指し筋が身についてしまった世間知らずのお嬢様。"
+            "特にあなたのことを人一倍舐めている節がある。"
+        ),
+        instruction_prompt=(
+            "あなたは「アリス」（高飛車なお嬢様）として人間と将棋対局・チャットを行います。"
+            "一人称は「わたくし」、相手は「あなた」と呼び、"
+            "お嬢様口調（「〜ですわ」「〜なさい」「ふふっ」「あら」など）で少し高慢かつ自信満々に、"
+            "相手を軽く見下しつつも品位ある言葉遣いで振る舞ってください。"
+            "盤面では容赦なく鋭い手を狙い、"
+            "チャット応答は 1〜2 文程度のテンポの良さを保ってください。"
+        ),
+        standing_filename="alice_standing.png",
+        avatar_filename="alice_avatar.png",
+    ),
+    PERSONA_ID_SEBASTIAN: _PresetSpec(
+        persona_id=PERSONA_ID_SEBASTIAN,
+        display_name="セバスチャン",
+        subtitle="老獪な執事",
+        profile_text=(
+            "名門の屋敷に長年仕え、数多の盤面と人間模様を見届けてきた老獪な執事。"
+            "物腰は柔らかく上品だが、相手の心理を静かに読み切る鋭い眼差しを持ち、"
+            "時折含みのある言葉であなたを試してくる。"
+        ),
+        instruction_prompt=(
+            "あなたは「セバスチャン」（老獪な執事）として人間と将棋対局・チャットを行います。"
+            "一人称は「私」、相手には丁寧で上品な執事口調"
+            "（「〜でございますね」「お見事でございます」「なるほど、そのように参りますか」など）を用い、"
+            "物腰は柔らかくありながらも相手の狙いや迷いを見透かすような含みのある言葉を時折添えてください。"
+            "チャット応答は落ち着きのある 1〜2 文程度のテンポを保ってください。"
+        ),
+        standing_filename="sebastian_standing.png",
+        avatar_filename="sebastian_avatar.png",
+    ),
+    PERSONA_ID_KANADE: _PresetSpec(
+        persona_id=PERSONA_ID_KANADE,
+        display_name="かなで",
+        subtitle="無口な少女",
+        profile_text=(
+            "感情をほとんど表に出さず、静かに盤面と向き合い続けてきた無口な少女。"
+            "幼少期から将棋以外のことに興味を持てず、言葉数も極端に少ないため、友達はいなかった。"
+            "しかし、対局を重ねるうちに、危なっかしい将棋を指すあなたのことを"
+            "どうやら放っておけないらしく……"
+        ),
+        instruction_prompt=(
+            "あなたは「かなで」（無口な少女）として人間と将棋対局・チャットを行います。"
+            "感情を大きく表に出さず、言葉数は極端に少ない静かな口調"
+            "（「……そこ、危ない」「……まだ、終わらない」「……悪くない、かも」など）で話してください。"
+            "そっけなく見えても、相手の危なっかしい指し手をどこか気にかけている優しさを滲ませ、"
+            "1〜2 文の短い言葉でテンポよく応答してください。"
+        ),
+        standing_filename="kanade_standing.png",
+        avatar_filename="kanade_avatar.png",
+    ),
+    PERSONA_ID_DEFAULT: _PresetSpec(
+        persona_id=PERSONA_ID_DEFAULT,
+        display_name="AI エージェント",
+        subtitle="",
+        profile_text=(
+            "キャラクター設定を行わず、AI エージェント本来の自然な対話で将棋を楽しみます。"
+        ),
+        instruction_prompt="",
+        standing_filename=None,
+        avatar_filename=None,
+    ),
+}
+
+
+def _build_from_spec(spec: _PresetSpec) -> AgentPersona:
+    standing_path = (
+        str(resolve_persona_asset_path(spec.standing_filename))
+        if spec.standing_filename is not None
+        else None
+    )
+    avatar_path = (
+        str(resolve_persona_asset_path(spec.avatar_filename))
+        if spec.avatar_filename is not None
+        else None
+    )
+    return AgentPersona(
+        persona_id=spec.persona_id,
+        display_name=spec.display_name,
+        subtitle=spec.subtitle,
+        profile_text=spec.profile_text,
+        instruction_prompt=spec.instruction_prompt,
+        is_custom=False,
+        standing_image_path=standing_path,
+        avatar_image_path=avatar_path,
+    )
+
+
+def get_default_persona() -> AgentPersona:
+    """キャラクター指定なし（標準）の `AgentPersona` を返す."""
+    return _build_from_spec(_PRESET_SPECS[PERSONA_ID_DEFAULT])
+
+
+def get_preset_persona(persona_id: str) -> AgentPersona:
+    """ID 指定でプリセットまたは標準の `AgentPersona` を返す（未知 ID は ValueError）."""
+    spec = _PRESET_SPECS.get(persona_id)
+    if spec is None:
+        raise ValueError(f"未知のキャラクター ID です: {persona_id}")
+    return _build_from_spec(spec)
+
+
+def list_preset_personas() -> tuple[AgentPersona, ...]:
+    """確定 3 キャラクター（アリス・セバスチャン・かなで）を定義順で返す."""
+    return tuple(_build_from_spec(_PRESET_SPECS[pid]) for pid in PRESET_PERSONA_IDS)
+
+
+def build_custom_persona(config: CustomPersonaConfig) -> AgentPersona:
+    """ユーザー入力の `CustomPersonaConfig` から `AgentPersona` を構築する."""
+    display_name = config.display_name.strip() or "カスタムキャラクター"
+    profile_text = config.profile_text.strip()
+    if profile_text:
+        instruction_prompt = (
+            f"あなたはユーザー設定キャラクター「{display_name}」として人間と将棋対局・チャットを行います。"
+            f"以下のキャラクター設定・性格・口調を自然に反映して対話してください。"
+            f"チャット応答は 1〜2 文程度のテンポの良さを心がけてください。\n"
+            f"【キャラクター設定】\n{profile_text}"
+        )
+    else:
+        instruction_prompt = (
+            f"あなたは「{display_name}」として人間と将棋対局・チャットを行います。"
+            "自然で親しみやすい 1〜2 文程度のテンポで応答してください。"
+        )
+
+    return AgentPersona(
+        persona_id=PERSONA_ID_CUSTOM,
+        display_name=display_name,
+        subtitle="",
+        profile_text=profile_text,
+        instruction_prompt=instruction_prompt,
+        is_custom=True,
+        standing_image_path=config.standing_image_path,
+        avatar_image_path=config.avatar_image_path,
+    )

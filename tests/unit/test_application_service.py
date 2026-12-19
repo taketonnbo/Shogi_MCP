@@ -11,10 +11,14 @@ from pathlib import Path
 import pytest
 
 from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_SEBASTIAN,
     GameApplicationService,
     GameEvent,
     GameEventKind,
     TurnWaitStatus,
+    get_preset_persona,
 )
 from shogi_mcp.domain import (
     Game,
@@ -420,3 +424,46 @@ def test_application_layer_only_imports_stdlib_and_domain() -> None:
                 assert node.module is not None
                 root = node.module.split(".")[0]
                 assert root in allowed_roots or node.module.startswith(allowed_prefixes)
+
+
+def test_set_persona_emits_event_without_modifying_game_state() -> None:
+    """set_persona がスナップショット更新・PERSONA_CHANGED 通知を行い対局状態へ非干渉であること."""
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    assert svc.get_persona() == alice
+    assert svc.get_snapshot().agent_persona == alice
+
+    svc.apply_move(Participant.HUMAN, "7g7f", comment="初手です")
+    before = svc.get_snapshot()
+
+    events: list[GameEvent] = []
+    svc.subscribe(events.append)
+
+    updated = svc.set_persona(sebastian)
+    assert svc.get_persona() == sebastian
+    assert updated.agent_persona == sebastian
+    assert updated.revision == before.revision + 1
+
+    # 盤面・持ち駒・手番・手数・結果・チャット履歴へ一切干渉しない (CN-DOM-INV-005 / CN-APP-INV-003)
+    assert updated.game_id == before.game_id
+    assert updated.position == before.position
+    assert updated.sfen == before.sfen
+    assert updated.move_history == before.move_history
+    assert updated.current_participant is before.current_participant
+    assert updated.result == before.result
+    assert updated.chat_messages == before.chat_messages
+
+    assert len(events) == 1
+    assert events[0].kind is GameEventKind.PERSONA_CHANGED
+    assert events[0].snapshot.agent_persona == sebastian
+
+    # 新規対局を開始しても設定済みキャラクターが維持されること
+    restarted = svc.start_new_game(human_turn=Turn.GOTE, force=True)
+    assert restarted.agent_persona == sebastian
+    assert svc.get_persona() == sebastian
+
+    # 初期指定なし時は標準 (default) になる
+    default_svc = GameApplicationService()
+    assert default_svc.get_persona().persona_id == PERSONA_ID_DEFAULT

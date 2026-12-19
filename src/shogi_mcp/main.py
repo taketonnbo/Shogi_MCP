@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from shogi_mcp import __version__
-from shogi_mcp.application import GameApplicationService
+from shogi_mcp.application import GameApplicationService, PersonaSettingsStore
 from shogi_mcp.gui import (
     McpConnectionInfo,
     McpConnectionSignalBridge,
@@ -117,7 +117,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"設定エラー: {exc}", file=sys.stderr)
         return 2
 
-    service = GameApplicationService()
+    persona_store = PersonaSettingsStore()
+    initial_persona = persona_store.resolve_active_persona()
+    service = GameApplicationService(initial_persona=initial_persona)
     try:
         mcp_server = EmbeddedMcpServer(
             service,

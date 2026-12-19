@@ -1,0 +1,306 @@
+"""AI エージェントキャラクターモデル・永続化ストア・同梱アセットの単体テスト (#62)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_CUSTOM,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
+    AvatarCropRect,
+    CustomPersonaConfig,
+    PersonaSettings,
+    PersonaSettingsStore,
+    build_custom_persona,
+    default_persona_storage_dir,
+    get_default_persona,
+    get_preset_persona,
+    list_preset_personas,
+    resolve_persona_asset_path,
+    resolve_persona_assets_dir,
+)
+
+
+def test_preset_personas_match_confirmed_profiles_and_separate_instructions() -> None:
+    """3 プリセットの確定紹介文が一字一句一致し、内部指示プロンプトと明確分離されていること."""
+    presets = list_preset_personas()
+    assert [p.persona_id for p in presets] == [
+        PERSONA_ID_ALICE,
+        PERSONA_ID_SEBASTIAN,
+        PERSONA_ID_KANADE,
+    ]
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    assert alice.display_name == "アリス"
+    assert alice.subtitle == "高飛車なお嬢様"
+    assert alice.profile_text == (
+        "お金持ちの棋士の家に生まれ、蝶よ花よと育てられたことで、"
+        "高慢な態度と容赦ない指し筋が身についてしまった世間知らずのお嬢様。"
+        "特にあなたのことを人一倍舐めている節がある。"
+    )
+    assert alice.has_roleplay_instruction
+    assert alice.instruction_prompt != alice.profile_text
+    assert "わたくし" in alice.instruction_prompt
+    assert not alice.is_custom
+
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    assert sebastian.display_name == "セバスチャン"
+    assert sebastian.subtitle == "老獪な執事"
+    assert sebastian.profile_text == (
+        "名門の屋敷に長年仕え、数多の盤面と人間模様を見届けてきた老獪な執事。"
+        "物腰は柔らかく上品だが、相手の心理を静かに読み切る鋭い眼差しを持ち、"
+        "時折含みのある言葉であなたを試してくる。"
+    )
+    assert sebastian.has_roleplay_instruction
+    assert sebastian.instruction_prompt != sebastian.profile_text
+
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    assert kanade.display_name == "かなで"
+    assert kanade.subtitle == "無口な少女"
+    assert kanade.profile_text == (
+        "感情をほとんど表に出さず、静かに盤面と向き合い続けてきた無口な少女。"
+        "幼少期から将棋以外のことに興味を持てず、言葉数も極端に少ないため、友達はいなかった。"
+        "しかし、対局を重ねるうちに、危なっかしい将棋を指すあなたのことを"
+        "どうやら放っておけないらしく……"
+    )
+    assert kanade.has_roleplay_instruction
+    assert kanade.instruction_prompt != kanade.profile_text
+
+    default_p = get_default_persona()
+    assert default_p.persona_id == PERSONA_ID_DEFAULT
+    assert default_p.display_name == "AI エージェント"
+    assert default_p.is_default
+    assert default_p.instruction_prompt == ""
+    assert not default_p.has_roleplay_instruction
+
+    with pytest.raises(ValueError):
+        get_preset_persona("unknown_id")
+
+
+def test_bundled_preset_assets_exist_and_meipass_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """開発実行時に 3 キャラの立ち絵・丸形アイコン PNG が実在し、_MEIPASS も解決できること."""
+    for preset in list_preset_personas():
+        assert preset.standing_image_path is not None
+        assert preset.avatar_image_path is not None
+        standing = Path(preset.standing_image_path)
+        avatar = Path(preset.avatar_image_path)
+        assert standing.is_file(), f"立ち絵が存在しません: {standing}"
+        assert avatar.is_file(), f"丸形アイコンが存在しません: {avatar}"
+        assert standing.stat().st_size > 1024
+        assert avatar.stat().st_size > 1024
+
+    # PyInstaller 冷凍実行 (_MEIPASS) 時のパス解決を検証
+    fake_meipass = tmp_path / "meipass_bundle"
+    frozen_assets = fake_meipass / "shogi_mcp" / "assets" / "personas"
+    frozen_assets.mkdir(parents=True)
+    (frozen_assets / "alice_standing.png").write_bytes(b"png")
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
+    assert resolve_persona_assets_dir() == frozen_assets
+    assert (
+        resolve_persona_asset_path("alice_standing.png")
+        == (frozen_assets / "alice_standing.png").resolve()
+    )
+
+    # パストラバーサル・絶対パス・空文字入力を拒否すること
+    for bad_name in ("", ".", "..", "../secret.txt", "sub/a.png", r"sub\a.png", "C:/Windows/a.ini"):
+        with pytest.raises(ValueError):
+            resolve_persona_asset_path(bad_name)
+
+
+def test_custom_persona_builder_and_crop_clamping() -> None:
+    """カスタムキャラクター構築とクロップ値の安全クランプが正しく動作すること."""
+    clamped = AvatarCropRect(offset_x=5.0, offset_y=-3.0, zoom=9.9).clamped()
+    assert clamped == AvatarCropRect(offset_x=1.0, offset_y=-1.0, zoom=3.0)
+
+    nan_clamped = AvatarCropRect(
+        offset_x=float("nan"),
+        offset_y=float("inf"),
+        zoom=float("-inf"),
+    ).clamped()
+    assert nan_clamped == AvatarCropRect(offset_x=0.0, offset_y=0.0, zoom=1.0)
+
+    custom = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="  黒猫の師匠  ",
+            profile_text="  語尾に『にゃ』をつけて厳しくも優しく指導する。  ",
+        )
+    )
+    assert custom.persona_id == PERSONA_ID_CUSTOM
+    assert custom.is_custom
+    assert custom.display_name == "黒猫の師匠"
+    assert custom.profile_text == "語尾に『にゃ』をつけて厳しくも優しく指導する。"
+    assert "黒猫の師匠" in custom.instruction_prompt
+    assert "語尾に『にゃ』" in custom.instruction_prompt
+
+    empty_custom = build_custom_persona(CustomPersonaConfig())
+    assert empty_custom.display_name == "カスタムキャラクター"
+    assert empty_custom.has_roleplay_instruction
+
+
+def test_persona_settings_store_roundtrip_and_image_import(tmp_path: Path) -> None:
+    """設定保存・再読み込み・カスタム立ち絵コピー・丸形アイコン保存が往復整合すること."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "appdata")
+    assert store.load() == PersonaSettings()
+    assert store.resolve_active_persona().persona_id == PERSONA_ID_DEFAULT
+
+    src_img = tmp_path / "source_standing.jpg"
+    src_img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-data")
+    copied_standing = store.import_custom_standing_image(src_img)
+    assert copied_standing.is_file()
+    assert copied_standing.parent == store.custom_assets_dir
+
+    saved_avatar = store.save_custom_avatar_bytes(b"\x89PNG\r\n\x1a\nfake-png-data")
+    assert saved_avatar.is_file()
+
+    settings = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="テスト師匠",
+            profile_text="いつも穏やかに励ましてくれる師匠。",
+            standing_image_path=str(copied_standing),
+            avatar_image_path=str(saved_avatar),
+            crop=AvatarCropRect(offset_x=0.25, offset_y=-0.15, zoom=1.8),
+        ),
+    )
+    store.save(settings)
+
+    reloaded = store.load()
+    assert reloaded == settings
+    active = store.resolve_active_persona()
+    assert active.persona_id == PERSONA_ID_CUSTOM
+    assert active.display_name == "テスト師匠"
+    assert active.standing_image_path == str(copied_standing)
+    assert active.avatar_image_path == str(saved_avatar)
+
+    # プリセット選択の保存・復元
+    alice_settings = PersonaSettings(
+        selected_persona_id=PERSONA_ID_ALICE,
+        custom=reloaded.custom,
+    )
+    store.save(alice_settings)
+    assert store.resolve_active_persona().persona_id == PERSONA_ID_ALICE
+
+
+def test_persona_settings_store_safe_fallbacks_on_corruption_and_missing_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """設定ファイル破損・未知 ID・参照画像欠落時に例外を出さず安全復帰すること."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "broken")
+    store.base_dir.mkdir(parents=True)
+
+    # 1. 不正 JSON
+    store.settings_path.write_text("{not valid json", encoding="utf-8")
+    assert store.load() == PersonaSettings()
+
+    # 2. ルートが辞書でない JSON
+    store.settings_path.write_text("[1, 2, 3]", encoding="utf-8")
+    assert store.load() == PersonaSettings()
+
+    # 3. 未知 ID と欠落画像パス、範囲外クロップ
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "invalid_xyz", '
+            '"custom": {"display_name": "残存名", "profile_text": "紹介文", '
+            '"standing_image_path": "C:/does/not/exist/standing.png", '
+            '"avatar_image_path": "C:/does/not/exist/avatar.png", '
+            '"crop": {"offset_x": 99, "offset_y": -99, "zoom": 0.1}}}'
+        ),
+        encoding="utf-8",
+    )
+    recovered = store.load()
+    assert recovered.selected_persona_id == PERSONA_ID_DEFAULT
+    assert recovered.custom.display_name == "残存名"
+    assert recovered.custom.standing_image_path is None
+    assert recovered.custom.avatar_image_path is None
+    assert recovered.custom.crop == AvatarCropRect(offset_x=1.0, offset_y=-1.0, zoom=1.0)
+
+    # 4. 非 UTF-8 バイト列破損と crop 内ブール値フォールバック
+    store.settings_path.write_bytes(b"\xff\xfe\x00invalid-utf8")
+    assert store.load() == PersonaSettings()
+
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "custom", '
+            '"custom": {"crop": {"offset_x": true, "offset_y": false, "zoom": true}}}'
+        ),
+        encoding="utf-8",
+    )
+    bool_recovered = store.load()
+    assert bool_recovered.custom.crop == AvatarCropRect(offset_x=0.0, offset_y=0.0, zoom=1.0)
+
+    # 5. 管理ディレクトリ外・相対パス・UNC パスの参照を除外すること
+    outside_img = tmp_path / "outside.png"
+    outside_img.write_bytes(b"\x89PNG\r\n\x1a\noutside")
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "custom", '
+            f'"custom": {{"standing_image_path": "{outside_img.as_posix()}", '
+            '"avatar_image_path": "\\\\\\\\server\\\\share\\\\avatar.png"}}'
+        ),
+        encoding="utf-8",
+    )
+    isolated = store.load()
+    assert isolated.custom.standing_image_path is None
+    assert isolated.custom.avatar_image_path is None
+
+    # 6. 既定ストレージディレクトリの APPDATA 解決
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert default_persona_storage_dir() == tmp_path / "Roaming" / "Shogi_MCP"
+
+
+def test_import_custom_standing_image_atomic_replace_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """拡張子変更時の旧ファイル削除・未許可拡張子拒否・失敗時の既存画像保全を検証する."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "store")
+
+    # 不存在ファイル・未許可拡張子・空アイコンバイト列を拒否
+    with pytest.raises(FileNotFoundError):
+        store.import_custom_standing_image(tmp_path / "missing.png")
+
+    bad_ext = tmp_path / "note.txt"
+    bad_ext.write_text("not an image", encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.import_custom_standing_image(bad_ext)
+
+    with pytest.raises(ValueError):
+        store.save_custom_avatar_bytes(b"")
+
+    # 1. 初回 JPG 取り込み
+    jpg_src = tmp_path / "first.jpg"
+    jpg_src.write_bytes(b"first-jpeg")
+    first_dest = store.import_custom_standing_image(jpg_src)
+    assert first_dest.name == "custom_standing.jpg"
+    assert first_dest.read_bytes() == b"first-jpeg"
+
+    # 2. コピー途中失敗時も既存の custom_standing.jpg が失われないこと
+    png_src = tmp_path / "second.png"
+    png_src.write_bytes(b"second-png")
+
+    def _boom(_src: Path, _dst: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("shogi_mcp.application.persona_store.shutil.copy2", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        store.import_custom_standing_image(png_src)
+    assert first_dest.is_file()
+    assert first_dest.read_bytes() == b"first-jpeg"
+    assert list(store.custom_assets_dir.glob(".custom_standing_*")) == []
+
+    # 3. 正常な拡張子変更取り込み後は旧 .jpg が削除され .png へ切り替わること
+    monkeypatch.undo()
+    second_dest = store.import_custom_standing_image(png_src)
+    assert second_dest.name == "custom_standing.png"
+    assert second_dest.read_bytes() == b"second-png"
+    assert not first_dest.exists()

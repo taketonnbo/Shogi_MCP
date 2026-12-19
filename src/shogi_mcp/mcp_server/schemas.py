@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from shogi_mcp.application import GameSnapshot, TurnWaitOutcome, TurnWaitStatus
+from shogi_mcp.application import (
+    AgentPersona,
+    GameSnapshot,
+    TurnWaitOutcome,
+    TurnWaitStatus,
+)
 from shogi_mcp.domain import CapturedPieces, ChatMessage, Participant, format_captured_ja
 
 
@@ -83,6 +88,21 @@ def serialize_chat_message(message: ChatMessage) -> dict[str, str]:
     }
 
 
+def serialize_agent_persona(persona: AgentPersona) -> dict[str, Any] | None:
+    """設定中 AI キャラクター情報を MCP ツール応答向け辞書へ変換する.
+
+    標準（キャラクター指定なし）の場合は `None` を返し、キャラクター設定時は
+    `id` / `name` / `roleplay_instruction` を含める。
+    """
+    if not persona.has_roleplay_instruction:
+        return None
+    return {
+        "id": persona.persona_id,
+        "name": persona.display_name,
+        "roleplay_instruction": persona.instruction_prompt,
+    }
+
+
 def serialize_game_state(
     snapshot: GameSnapshot,
     *,
@@ -143,6 +163,7 @@ def serialize_game_state(
         },
         "result": result_payload,
         "recent_chat": recent_chat,
+        "agent_persona": serialize_agent_persona(snapshot.agent_persona),
         "next_action": build_game_state_next_action(snapshot),
     }
 
