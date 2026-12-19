@@ -19,6 +19,7 @@ from shogi_mcp.gui import (
     NewGameDialog,
     ShogiMainWindow,
     StrengthSelectorWidget,
+    build_app_stylesheet,
 )
 
 
@@ -145,7 +146,7 @@ def test_main_window_strength_selector_sync_persistence_and_non_destructive_swit
 
 
 def test_game_header_fits_narrow_screen_and_keeps_move_info_visible(qtbot: Any) -> None:
-    """AI 接続済み＋応答待ち状態でも 1120px で直前手が見切れず 960px 画面へ収縮できること."""
+    """実アプリ QSS 適用・AI 接続済み＋応答待ち状態でも 960px 画面へ収縮し直前手が見えること."""
     mcp_info = McpConnectionInfo(
         running=True,
         host="127.0.0.1",
@@ -157,6 +158,7 @@ def test_game_header_fits_narrow_screen_and_keeps_move_info_visible(qtbot: Any) 
     )
     service = GameApplicationService(initial_human_turn=Turn.GOTE)
     window = ShogiMainWindow(service, mcp_info=mcp_info)
+    window.setStyleSheet(build_app_stylesheet())
     qtbot.addWidget(window)
     window.show()
     window.show_game_view()
