@@ -107,7 +107,8 @@
       "code_patterns": [
         "scripts/collect_licenses.py",
         "scripts/build_installer.py",
-        "packaging/**"
+        "packaging/**",
+        "src/shogi_mcp/assets/**"
       ],
       "primary_specs": [
         "設計/詳細設計/非機能設計/配布・インストーラー・ライセンス設計書.md"

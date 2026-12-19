@@ -30,7 +30,7 @@ flowchart LR
 | `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働・安全な終了回収に加え、`get_connection_state()` / `subscribe_connection_state()` で接続状態スナップショット取得・購読を提供する |
 | `activity_tracker`（`McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware`） | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
 | `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 7 公開ツールを登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
-| `schemas` | MCP Server | 対局スナップショット・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
+| `schemas` | MCP Server | 対局スナップショット（設定中キャラクター `agent_persona` を含む）・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
 | `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
 
 ---
@@ -71,7 +71,7 @@ sequenceDiagram
 - **非ブロッキング待機・チャット即時通知とキャンセル伝播**:
   - `wait_for_turn` は `asyncio.to_thread` で `GameApplicationService.wait_for_agent_turn` を実行し、MCP サーバの `asyncio` イベントループおよび GUI メインスレッドをブロックしない。
   - `GameApplicationService.send_chat` が `Participant.HUMAN` のメッセージを追加した際は `Condition.notify_all()` で待機スレッドを即座に起床させ、`SERVER_SHUTDOWN` / `CANCELLED` / `GAME_RESTARTED` / `GAME_FINISHED` / `TURN_ARRIVED` より低い優先度で `TurnWaitStatus.CHAT_RECEIVED` と未読人間メッセージ一覧を返却する（エージェント既読インデックス `_agent_seen_chat_index` により既読メッセージの再通知・エージェント自身の発言による誤起床・再待機間の連続送信取りこぼしを防止する）。
-  - `_SERVER_INSTRUCTIONS`・各公開ツール（`get_game_state` / `make_move` / `send_chat_message` / `wait_for_turn`）の `description`・`GameApplicationService.wait_for_agent_turn` の `reason` および `schemas.py` の `next_action` 案内フィールドに、初回接続時の人間手番待ち・着手／チャット送信後・`turn_arrived`・`chat_received`・`game_restarted`（人間先手／エージェント先手）・`timeout` 各ケースで MCP クライアント側へ応答終了せず `wait_for_turn` 待機ループを維持する行動指針を明記する（`game_finished` / `server_shutdown` / `cancelled` 到達時のみ待機ループを終了する）。
+  - `_SERVER_INSTRUCTIONS`・各公開ツール（`get_game_state` / `make_move` / `send_chat_message` / `wait_for_turn`）の `description`・`GameApplicationService.wait_for_agent_turn` の `reason` および `schemas.py` の `next_action` 案内フィールドに、初回接続時の人間手番待ち・着手／チャット送信後・`turn_arrived`・`chat_received`・`game_restarted`（人間先手／エージェント先手）・`timeout` 各ケースで MCP クライアント側へ応答終了せず `wait_for_turn` 待機ループを維持する行動指針を明記する（`game_finished` / `server_shutdown` / `cancelled` 到達時のみ待機ループを終了する）。あわせて `_SERVER_INSTRUCTIONS` には、`game_state.agent_persona` が `null` でない場合に `agent_persona.roleplay_instruction` に従ってキャラクター口調で対話する指針（将棋ルール厳守・合法手選択・待機継続プロトコルを最優先）を明記する。
   - クライアント切断やタスクキャンセル時は `except BaseException` で `cancel_event.set()` を発火し、待機スレッドを最大 0.1 秒以内に終了させる。
 - **ネットワーク閉域と Windows 排他ポート**:
   - `validate_bind_host` および `validate_bridge_url` はホスト名を小文字正規化したうえで、明示許可なしではループバック（`127.0.0.1`, `localhost`, `::1`）以外を拒否する（小文字正規化により MCP SDK の DNS Rebinding 保護を有効維持する）。
@@ -92,7 +92,7 @@ sequenceDiagram
 
 | ツール名 | 主な入力 | 返却概要 |
 | :--- | :--- | :--- |
-| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話・次アクション案内（`next_action`） |
+| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話・設定中キャラクター（`agent_persona`: 標準時 `null`、設定時 `{id, name, roleplay_instruction}`）・次アクション案内（`next_action`） |
 | `get_legal_moves` | なし | 現在局面の全合法手 USI 配列と件数 |
 | `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋`next_action`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
 | `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態。終局済み時は `accepted=false`＋`error_code: "game_already_finished"` |
