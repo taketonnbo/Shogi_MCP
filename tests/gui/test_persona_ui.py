@@ -404,3 +404,71 @@ def test_new_game_dialog_cancel_preserves_disk_images_and_readjust_crop_works(
     selector._crop_dialog_runner = _confirm_crop
     qtbot.mouseClick(selector.adjust_crop_button, Qt.MouseButton.LeftButton)
     assert selector.settings.custom.crop == AvatarCropRect(0.5, 0.5, 2.2)
+
+
+def test_same_extension_image_replacement_in_new_game_dialog_refreshes_home_view(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """同一拡張子(.png)かつ同一クロップ値で立ち絵を差し替えた場合もホーム画像と通知が更新されること."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "replace_store")
+    blue_png = tmp_path / "blue.png"
+    red_png = tmp_path / "red.png"
+    blue_img = QImage(200, 200, QImage.Format.Format_ARGB32)
+    blue_img.fill(QColor(0, 0, 255))
+    assert blue_img.save(str(blue_png))
+    red_img = QImage(200, 200, QImage.Format.Format_ARGB32)
+    red_img.fill(QColor(255, 0, 0))
+    assert red_img.save(str(red_png))
+
+    saved_standing = store.import_custom_standing_image(blue_png)
+    saved_avatar = store.save_custom_avatar_bytes(qimage_to_png_bytes(blue_img))
+    initial = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="同拡張子テスト",
+            profile_text="青から赤へ差し替え",
+            standing_image_path=str(saved_standing),
+            avatar_image_path=str(saved_avatar),
+            crop=AvatarCropRect(0.0, 0.0, 1.0),
+        ),
+    )
+    store.save(initial)
+
+    service = GameApplicationService(initial_persona=store.resolve_active_persona())
+    window = ShogiMainWindow(service, persona_store=store)
+    qtbot.addWidget(window)
+    window.show()
+
+    before_color = (
+        window.home_view.persona_selector.custom_avatar_label.pixmap().toImage().pixelColor(24, 24)
+    )
+    assert before_color.blue() > 200 and before_color.red() < 50
+
+    received_persona_events: list[object] = []
+    service.subscribe(
+        lambda ev: (
+            received_persona_events.append(ev) if ev.kind.value == "persona_changed" else None
+        )
+    )
+
+    # NewGameDialog 実行時に red.png へ同一クロップ値で差し替えて「対局開始」確定する
+    def fake_exec(dlg: NewGameDialog) -> int:
+        dlg.persona_selector._image_file_picker = lambda _parent: str(red_png)
+        dlg.persona_selector._crop_dialog_runner = lambda _parent, _src, _init: (
+            AvatarCropRect(0.0, 0.0, 1.0),
+            red_img,
+        )
+        qtbot.mouseClick(dlg.persona_selector.select_standing_button, Qt.MouseButton.LeftButton)
+        assert dlg.has_staged_persona_images
+        return int(NewGameDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(NewGameDialog, "exec", fake_exec)
+    window._on_new_game_clicked()
+
+    after_color = (
+        window.home_view.persona_selector.custom_avatar_label.pixmap().toImage().pixelColor(24, 24)
+    )
+    assert after_color.red() > 200 and after_color.blue() < 50
+    assert len(received_persona_events) == 1
