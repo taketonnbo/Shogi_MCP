@@ -1,10 +1,10 @@
 //! Quiescence search to eliminate horizon effect on tactical captures, promotions, and checks.
 
 use crate::eval::evaluate;
-use crate::eval::material::board_material;
+use crate::eval::material::{board_material, hand_material};
 use crate::movegen::generate_legal_moves_into;
 use crate::position::Position;
-use crate::search::limits::{INF_SCORE, MATE_SCORE, MAX_PLY, SearchControl};
+use crate::search::limits::{INF_SCORE, MATE_SCORE, MAX_PLY, SearchControl, clamp_eval};
 use crate::search::ordering::MoveOrderer;
 use crate::types::Move;
 
@@ -28,14 +28,14 @@ pub fn qsearch(
     }
 
     if ply >= MAX_PLY {
-        return evaluate(pos);
+        return clamp_eval(evaluate(pos));
     }
 
     let in_check = pos.in_check();
     let mut stand_pat = -INF_SCORE;
 
     if !in_check {
-        stand_pat = evaluate(pos);
+        stand_pat = clamp_eval(evaluate(pos));
         if stand_pat >= beta {
             return beta;
         }
@@ -47,7 +47,7 @@ pub fn qsearch(
         }
     } else if qdepth >= MAX_QDEPTH + 4 {
         // Hard cap even under prolonged checks to avoid runaway extensions
-        return evaluate(pos);
+        return clamp_eval(evaluate(pos));
     }
 
     let mut moves: Vec<Move> = Vec::with_capacity(64);
@@ -70,8 +70,12 @@ pub fn qsearch(
 
     for mv in moves {
         // Conservative delta pruning for non-check captures/promotions
+        // In Shogi, capturing a piece both removes it from the opponent's board and adds its
+        // unpromoted form to the capturer's hand.
         if !in_check && !mv.is_promote() {
-            let cap_gain = mv.captured().map_or(0, |pt| board_material(pt).eg);
+            let cap_gain = mv.captured().map_or(0, |pt| {
+                board_material(pt).eg + hand_material(pt.unpromote()).eg
+            });
             if stand_pat + cap_gain + DELTA_MARGIN < alpha {
                 continue;
             }

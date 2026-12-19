@@ -9,7 +9,7 @@ use crate::eval::evaluate;
 use crate::movegen::generate_legal_moves_into;
 use crate::position::{Position, RepetitionStatus};
 use crate::search::limits::{
-    INF_SCORE, MATE_SCORE, MATE_THRESHOLD, MAX_PLY, SearchControl, SearchLimits,
+    INF_SCORE, MATE_SCORE, MATE_THRESHOLD, MAX_PLY, SearchControl, SearchLimits, clamp_eval,
 };
 use crate::search::mate::find_mate_in_3;
 use crate::search::multipv::{PvLine, Score, SearchResult};
@@ -127,31 +127,42 @@ impl Searcher {
         }
 
         // 2. Fast forced mate-in-1 / mate-in-3 solver for single-PV play
-        if multi_pv_req == 1
-            && !control.poll_stop()
-            && let Some(mate_pv) = find_mate_in_3(&mut work_pos, &mut control)
-        {
-            let plies = mate_pv.len() as i32;
-            let raw_score = MATE_SCORE - plies;
-            let best = mate_pv[0];
-            let line = PvLine {
-                rank: 1,
-                score: Score::Mate(plies),
-                raw_score,
-                pv: mate_pv,
-                depth: plies as u8,
-                nodes: control.nodes(),
-            };
-            let result = SearchResult {
-                best_move: Some(best),
-                lines: vec![line],
-                depth: plies as u8,
-                nodes: control.nodes(),
-                elapsed_ms: control.elapsed_ms(),
-                from_book: false,
-            };
-            on_iteration(&result);
-            return result;
+        // Only run when depth budget >= 3 and node budget is ample, using an isolated sub-budget
+        // so that mate-solver misses never starve depth-1 iterative deepening.
+        let run_mate_solver = multi_pv_req == 1
+            && max_depth >= 3
+            && limits.max_nodes.is_none_or(|n| n >= 2_000)
+            && !control.poll_stop();
+        if run_mate_solver {
+            let mate_node_cap = limits
+                .max_nodes
+                .map_or(20_000, |n| (n / 4).clamp(500, 20_000));
+            let mut mate_control = control.sub_budget(mate_node_cap);
+            let found = find_mate_in_3(&mut work_pos, &mut mate_control);
+            control.add_nodes(mate_control.nodes());
+            if let Some(mate_pv) = found {
+                let plies = mate_pv.len() as i32;
+                let raw_score = MATE_SCORE - plies;
+                let best = mate_pv[0];
+                let line = PvLine {
+                    rank: 1,
+                    score: Score::Mate(plies),
+                    raw_score,
+                    pv: sanitize_pv(&work_pos, &mate_pv),
+                    depth: plies as u8,
+                    nodes: control.nodes(),
+                };
+                let result = SearchResult {
+                    best_move: Some(best),
+                    lines: vec![line],
+                    depth: plies as u8,
+                    nodes: control.nodes(),
+                    elapsed_ms: control.elapsed_ms(),
+                    from_book: false,
+                };
+                on_iteration(&result);
+                return result;
+            }
         }
 
         self.tt.new_search();
@@ -177,7 +188,7 @@ impl Searcher {
 
         // 3. Iterative deepening loop
         for depth in 1..=max_depth {
-            if depth > 1 && control.poll_stop() {
+            if control.poll_stop() {
                 break;
             }
 
@@ -258,6 +269,9 @@ impl Searcher {
                             });
                         }
                     }
+                }
+                for line in &mut iter_lines {
+                    line.pv = sanitize_pv(&work_pos, &line.pv);
                 }
                 best_lines = iter_lines;
                 if depth_completed {
@@ -416,7 +430,7 @@ impl Searcher {
         }
 
         if ply >= MAX_PLY - 1 {
-            return evaluate(pos);
+            return clamp_eval(evaluate(pos));
         }
 
         let in_check = pos.in_check();

@@ -1,19 +1,22 @@
 //! Fast tactical mate-in-1 and mate-in-3 solver for endgame precision.
 
 use crate::movegen::{generate_legal_moves, generate_legal_moves_into, has_any_legal_move};
-use crate::position::Position;
+use crate::position::{Position, RepetitionStatus};
 use crate::search::limits::SearchControl;
 use crate::types::Move;
 
 /// Searches for an immediate checkmate in 1 ply (1 手詰み).
 ///
-/// Returns `Some(mating_move)` if a legal checking move leaves the opponent with zero legal moves.
+/// Returns `Some(mating_move)` if a legal checking move leaves the opponent with zero legal moves
+/// without triggering a repetition / perpetual-check violation.
 #[must_use]
 pub fn find_mate_in_1(pos: &mut Position) -> Option<Move> {
     let moves = generate_legal_moves(pos);
     for mv in moves {
         let undo = pos.make_move(mv);
-        let is_mate = pos.in_check() && !has_any_legal_move(pos);
+        let is_mate = pos.repetition_status() == RepetitionStatus::None
+            && pos.in_check()
+            && !has_any_legal_move(pos);
         pos.unmake_move(mv, undo);
         if is_mate {
             return Some(mv);
@@ -40,6 +43,10 @@ pub fn find_mate_in_3(pos: &mut Position, control: &mut SearchControl) -> Option
             return None;
         }
         let undo = pos.make_move(mv);
+        if pos.repetition_status() != RepetitionStatus::None {
+            pos.unmake_move(mv, undo);
+            continue;
+        }
         let gives_check = pos.in_check();
         if gives_check {
             if !has_any_legal_move(pos) {
@@ -76,7 +83,16 @@ pub fn find_mate_in_3(pos: &mut Position, control: &mut SearchControl) -> Option
                 return None;
             }
             let undo2 = pos.make_move(def);
-            let mate1 = find_mate_in_1_checked(pos, control);
+            let rep = pos.repetition_status();
+            let mate1 = if matches!(
+                rep,
+                RepetitionStatus::Draw | RepetitionStatus::PerpetualCheckLose
+            ) {
+                // Defender escaped via repetition draw or attacker's perpetual-check foul
+                None
+            } else {
+                find_mate_in_1_checked(pos, control)
+            };
             pos.unmake_move(def, undo2);
 
             if control.is_aborted() {
@@ -112,7 +128,9 @@ fn find_mate_in_1_checked(pos: &mut Position, control: &mut SearchControl) -> Op
             return None;
         }
         let undo = pos.make_move(mv);
-        let is_mate = pos.in_check() && !has_any_legal_move(pos);
+        let is_mate = pos.repetition_status() == RepetitionStatus::None
+            && pos.in_check()
+            && !has_any_legal_move(pos);
         pos.unmake_move(mv, undo);
         if is_mate {
             return Some(mv);

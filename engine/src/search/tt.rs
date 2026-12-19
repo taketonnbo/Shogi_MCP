@@ -36,6 +36,8 @@ struct TtEntry {
     bound_gen: u8, // low 2 bits = Bound, high 6 bits = generation
 }
 
+const _: () = assert!(size_of::<TtEntry>() == 16);
+
 impl Default for TtEntry {
     fn default() -> Self {
         Self {
@@ -164,10 +166,9 @@ impl TranspositionTable {
         let idx = (hash as usize) & self.mask;
         let existing = self.entries[idx];
         let replace = existing.bound() == Bound::None
-            || existing.key != hash
             || existing.generation() != self.generation
             || depth >= existing.depth
-            || bound == Bound::Exact;
+            || (existing.key == hash && bound == Bound::Exact);
 
         if replace {
             let stored_move = if !best_move.is_none() {

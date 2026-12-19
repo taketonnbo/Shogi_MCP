@@ -16,6 +16,23 @@ pub const MATE_SCORE: i32 = 29_000;
 /// Threshold above which a score represents a forced mate (`|score| >= MATE_THRESHOLD`).
 pub const MATE_THRESHOLD: i32 = 28_000;
 
+/// Maximum magnitude allowed for static (non-mate) evaluation scores so they never collide
+/// with the forced-mate score band (`±MATE_THRESHOLD`).
+pub const MAX_EVAL_SCORE: i32 = MATE_THRESHOLD - 1_000;
+
+/// Clamps a static evaluation score into `[-MAX_EVAL_SCORE, MAX_EVAL_SCORE]`.
+#[inline]
+#[must_use]
+pub const fn clamp_eval(score: i32) -> i32 {
+    if score > MAX_EVAL_SCORE {
+        MAX_EVAL_SCORE
+    } else if score < -MAX_EVAL_SCORE {
+        -MAX_EVAL_SCORE
+    } else {
+        score
+    }
+}
+
 /// Resource and termination constraints for a single search invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchLimits {
@@ -150,6 +167,30 @@ impl SearchControl {
     #[must_use]
     pub const fn is_aborted(&self) -> bool {
         self.aborted
+    }
+
+    /// Creates a child `SearchControl` sharing the same start time and stop flag
+    /// with a capped node budget (used for bounded auxiliary solvers like mate-in-3).
+    #[must_use]
+    pub fn sub_budget(&self, max_sub_nodes: u64) -> Self {
+        let effective_nodes = match self.max_nodes {
+            Some(total) => total.saturating_sub(self.nodes).min(max_sub_nodes),
+            None => max_sub_nodes,
+        };
+        Self {
+            start: self.start,
+            max_nodes: Some(effective_nodes.max(1)),
+            max_time_ms: self.max_time_ms,
+            stop_flag: Arc::clone(&self.stop_flag),
+            nodes: 0,
+            aborted: false,
+        }
+    }
+
+    /// Adds nodes visited by a sub-budgeted auxiliary solver into the total counter.
+    #[inline]
+    pub fn add_nodes(&mut self, extra: u64) {
+        self.nodes = self.nodes.saturating_add(extra);
     }
 
     /// Returns total nodes visited so far.
