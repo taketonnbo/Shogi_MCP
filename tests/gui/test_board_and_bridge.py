@@ -56,8 +56,23 @@ def _advance_to_pawn_in_hand(service: GameApplicationService) -> GameSnapshot:
     return service.get_snapshot()
 
 
+def _relative_luminance(hex_color: str) -> float:
+    """WCAG 2.1 相対輝度を算出する."""
+    rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """WCAG 2.1 コントラスト比を算出する."""
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
 def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_files() -> None:
-    """`theme.py` が唯一のカラー正本であり、和モダン QSS と他 GUI の Hex 禁止を満たすこと."""
+    """`theme.py` が唯一のカラー正本であり、和モダン QSS・コントラスト・Hex 禁止を満たすこと."""
     qss = build_app_stylesheet()
     assert len(THEME_TOKENS) >= 50
     assert THEME_TOKENS["surface-window"] == "#F7F4EE"
@@ -68,6 +83,18 @@ def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_
     assert THEME_TOKENS["text-primary"] == "#262A30"
     assert token_color("accent-primary").isValid()
     assert token_color("accent-primary", alpha=128).alpha() == 128
+
+    # 主要ステータスバッジの WCAG AA コントラスト基準（4.5:1 以上）を検証
+    for fg_key, bg_key in (
+        ("text-on-accent", "status-human"),
+        ("text-on-accent", "status-agent-wait"),
+        ("text-on-accent", "status-finished"),
+        ("status-connected-text", "status-connected-bg"),
+        ("status-waiting-text", "status-waiting-bg"),
+        ("status-error-text", "status-error-bg"),
+    ):
+        ratio = _contrast_ratio(THEME_TOKENS[fg_key], THEME_TOKENS[bg_key])
+        assert ratio >= 4.5, f"{fg_key} on {bg_key} contrast ratio too low: {ratio:.2f}"
 
     for selector in (
         'QFrame[panelRole="homeCard"]',
@@ -488,6 +515,16 @@ def test_board_responsive_resize_preserves_aspect_ratio_centering_and_renders(qt
     assert max(ratios) - min(ratios) < 0.02
     assert widths[3] > widths[1] > widths[0]
 
+    # minimumSizeHint 未満の極小リサイズでも盤面矩形がウィジェット境界内へ収まり描画できること
+    for tiny_w, tiny_h in ((120, 120), (140, 160)):
+        board.resize(tiny_w, tiny_h)
+        assert not board.grab().isNull()
+        tiny_rect = board.board_rect()
+        assert tiny_rect.left() >= 0.0
+        assert tiny_rect.top() >= 0.0
+        assert tiny_rect.right() <= float(tiny_w) + 0.5
+        assert tiny_rect.bottom() <= float(tiny_h) + 0.5
+
 
 def test_board_renders_promoted_pieces_last_move_and_capture_guides(qtbot: Any) -> None:
     """成駒（朱色）・直前手ハイライト・相手駒取りの合法手リングを含む描画が安全に完了すること."""
@@ -553,22 +590,28 @@ def test_captured_widget_komadai_mini_pieces_and_count_badges(qtbot: Any) -> Non
     assert rook_btn.isVisible() and rook_btn.count == 1 and rook_btn.badge_text == ""
     assert pawn_btn.isVisible() and pawn_btn.count == 2 and pawn_btn.badge_text == "×2"
     assert not gold_btn.isVisible()
+    assert pawn_btn.testAttribute(Qt.WidgetAttribute.WA_Hover)
+    assert pawn_btn.tile_bg_token() == "hand-btn-bg"
 
-    # クリックで選択・再クリックで解除、描画クラッシュなし
+    # クリックで選択・フォーカス描画・再クリックで解除、描画クラッシュなし
     qtbot.mouseClick(pawn_btn, Qt.MouseButton.LeftButton)
     assert widget.selected_piece is PieceType.PAWN
     assert pawn_btn.is_selected is True
     assert pawn_btn.property("selected") == "true"
+    assert pawn_btn.tile_bg_token() == "hand-btn-selected"
+    pawn_btn.setFocus()
     assert not widget.grab().isNull()
 
     qtbot.mouseClick(pawn_btn, Qt.MouseButton.LeftButton)
     assert widget.selected_piece is None
     assert pawn_btn.is_selected is False
     assert pawn_btn.property("selected") == "false"
+    assert pawn_btn.tile_bg_token() == "hand-btn-bg"
 
-    # 操作不可（相手手番／相手駒台）でも描画が安全に完了すること
+    # 操作不可（相手手番／相手駒台）は無効専用トークンへ切り替わり描画が安全に完了すること
     widget.update_captured(captured, interactive=False)
     assert not pawn_btn.isEnabled()
+    assert pawn_btn.tile_bg_token() == "surface-disabled"
     assert not widget.grab().isNull()
 
 
