@@ -1,0 +1,270 @@
+"""キャラクター選択 UI・カスタム立ち絵丸形トリミング・ホーム統合の GUI テスト (#63)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QLabel, QLineEdit, QPlainTextEdit, QPushButton, QWidget
+
+from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_CUSTOM,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
+    AvatarCropRect,
+    GameApplicationService,
+    PersonaSettings,
+    PersonaSettingsStore,
+    get_preset_persona,
+    list_preset_personas,
+)
+from shogi_mcp.domain import Turn
+from shogi_mcp.gui import (
+    AvatarCropDialog,
+    NewGameDialog,
+    PersonaAssetLoader,
+    PersonaSelectorWidget,
+    ShogiMainWindow,
+)
+
+
+def _collect_all_visible_text(root: QWidget) -> str:
+    """配下のラベル・ボタン・入力欄から UI 上の文字列をすべて収集する."""
+    chunks: list[str] = []
+    for label in root.findChildren(QLabel):
+        chunks.append(label.text())
+    for btn in root.findChildren(QPushButton):
+        chunks.append(btn.text())
+        chunks.append(btn.toolTip())
+    for edit in root.findChildren(QLineEdit):
+        chunks.append(edit.text())
+        chunks.append(edit.placeholderText())
+    for plain in root.findChildren(QPlainTextEdit):
+        chunks.append(plain.toPlainText())
+        chunks.append(plain.placeholderText())
+    return "\n".join(chunks)
+
+
+def _create_sample_standing_image(path: Path, width: int = 300, height: int = 400) -> QImage:
+    """位置差分を判定しやすい 2 色グラデーション風のテスト立ち絵 PNG を生成する."""
+    img = QImage(width, height, QImage.Format.Format_ARGB32)
+    img.fill(QColor(220, 180, 140))
+    for y in range(height // 2):
+        for x in range(width):
+            img.setPixelColor(x, y, QColor(80, 140, 210))
+    for y in range(height // 2, height):
+        for x in range(width):
+            img.setPixelColor(x, y, QColor(190, 90, 80))
+    assert img.save(str(path))
+    return img
+
+
+def test_persona_selector_switches_five_modes_and_hides_internal_prompts(
+    qtbot: Any,
+) -> None:
+    """5 択切替・確定紹介文表示・内部プロンプトおよび「プリセット」文言非露出を検証する."""
+    selector = PersonaSelectorWidget()
+    qtbot.addWidget(selector)
+    selector.show()
+
+    presets = list_preset_personas()
+    for preset in presets:
+        qtbot.mouseClick(selector.persona_buttons[preset.persona_id], Qt.MouseButton.LeftButton)
+        assert selector.settings.selected_persona_id == preset.persona_id
+        assert selector.detail_stack.currentWidget() is selector.info_page
+        assert selector.detail_name_label.text() == preset.display_name
+        assert selector.detail_subtitle_label.text() == preset.subtitle
+        assert selector.detail_profile_label.text() == preset.profile_text
+
+        all_text = _collect_all_visible_text(selector)
+        assert "プリセット" not in all_text
+        assert preset.instruction_prompt not in all_text
+        assert "わたくし" not in all_text
+
+    # 標準モード
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_DEFAULT], Qt.MouseButton.LeftButton)
+    assert selector.settings.selected_persona_id == PERSONA_ID_DEFAULT
+    assert selector.detail_stack.currentWidget() is selector.info_page
+    assert "プリセット" not in _collect_all_visible_text(selector)
+
+    # カスタムモード
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+    assert selector.settings.selected_persona_id == PERSONA_ID_CUSTOM
+    assert selector.detail_stack.currentWidget() is selector.custom_page
+    assert not selector.adjust_crop_button.isEnabled()
+    assert "プリセット" not in _collect_all_visible_text(selector)
+
+
+def test_avatar_crop_dialog_pan_zoom_clamp_export_and_cancel(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """丸形トリミングの移動・ズーム・クランプ・透過円形出力・キャンセル非破壊を検証する."""
+    img_path = tmp_path / "standing.png"
+    src_img = _create_sample_standing_image(img_path)
+
+    dialog = AvatarCropDialog(src_img, output_size=256)
+    qtbot.addWidget(dialog)
+    dialog.show()
+
+    # ズーム 2.0x へ変更し大きくドラッグしても [-1.0, 1.0] に安全クランプされる
+    dialog.zoom_slider.setValue(200)
+    assert dialog.current_crop.zoom == 2.0
+    assert dialog.zoom_value_label.text() == "2.00x"
+
+    dialog.canvas.pan_by_pixels(5000.0, 5000.0)
+    assert dialog.current_crop.offset_x == -1.0
+    assert dialog.current_crop.offset_y == -1.0
+    top_cropped = dialog.canvas.render_cropped_avatar(output_size=256)
+
+    dialog.canvas.pan_by_pixels(-9000.0, -9000.0)
+    assert dialog.current_crop.offset_x == 1.0
+    assert dialog.current_crop.offset_y == 1.0
+    bottom_cropped = dialog.canvas.render_cropped_avatar(output_size=256)
+
+    # 上端クロップ（青系）と下端クロップ（赤系）で中心画素が異なること
+    assert top_cropped.pixelColor(128, 128) != bottom_cropped.pixelColor(128, 128)
+
+    # リセットボタンで初期位置へ戻る
+    qtbot.mouseClick(dialog.reset_button, Qt.MouseButton.LeftButton)
+    assert dialog.current_crop == AvatarCropRect(offset_x=0.0, offset_y=0.0, zoom=1.0)
+
+    # キャンセル時は cropped_avatar_image が None のまま
+    qtbot.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
+    assert dialog.cropped_avatar_image is None
+
+    # 決定時は 256x256 透過円形 PNG 向け QImage が生成される（四隅透明・中央不透明）
+    dialog2 = AvatarCropDialog(
+        src_img, initial_crop=AvatarCropRect(0.2, -0.5, 1.8), output_size=256
+    )
+    qtbot.addWidget(dialog2)
+    qtbot.mouseClick(dialog2.confirm_button, Qt.MouseButton.LeftButton)
+    exported = dialog2.cropped_avatar_image
+    assert exported is not None
+    assert exported.width() == 256
+    assert exported.height() == 256
+    assert exported.pixelColor(0, 0).alpha() == 0
+    assert exported.pixelColor(255, 255).alpha() == 0
+    assert exported.pixelColor(128, 128).alpha() == 255
+
+
+def test_custom_standing_image_picker_and_persistence_roundtrip(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """カスタム立ち絵選択→トリミング→永続化→再起動復元がホーム画面とサービスへ同期すること."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "appdata")
+    sample_path = tmp_path / "my_character.png"
+    _create_sample_standing_image(sample_path)
+
+    crop_invocations: list[AvatarCropRect] = []
+
+    def fake_crop_runner(
+        _parent: QWidget,
+        source_image: QImage,
+        initial_crop: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        crop_invocations.append(initial_crop)
+        dlg = AvatarCropDialog(source_image, initial_crop=AvatarCropRect(0.1, -0.4, 1.6))
+        qtbot.addWidget(dlg)
+        qtbot.mouseClick(dlg.confirm_button, Qt.MouseButton.LeftButton)
+        assert dlg.cropped_avatar_image is not None
+        return (dlg.current_crop, dlg.cropped_avatar_image)
+
+    service = GameApplicationService()
+    window = ShogiMainWindow(service, persona_store=store)
+    qtbot.addWidget(window)
+    window.show()
+
+    selector = window.home_view.persona_selector
+    selector._image_file_picker = lambda _parent: str(sample_path)
+    selector._crop_dialog_runner = fake_crop_runner
+
+    # カスタムを選択して名前・紹介文・立ち絵を設定
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+    selector.custom_name_edit.setText("将棋の魔女")
+    selector.custom_profile_edit.setPlainText("不思議な言い回しでヒントをくれる魔女。")
+    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+
+    assert len(crop_invocations) == 1
+    assert selector.adjust_crop_button.isEnabled()
+
+    # サービスおよび永続化ストアへ即時反映されていること
+    active = service.get_persona()
+    assert active.persona_id == PERSONA_ID_CUSTOM
+    assert active.display_name == "将棋の魔女"
+    assert active.standing_image_path is not None and Path(active.standing_image_path).is_file()
+    assert active.avatar_image_path is not None and Path(active.avatar_image_path).is_file()
+
+    reloaded = store.load()
+    assert reloaded.selected_persona_id == PERSONA_ID_CUSTOM
+    assert reloaded.custom.display_name == "将棋の魔女"
+    assert reloaded.custom.crop == AvatarCropRect(0.1, -0.4, 1.6)
+
+    # アプリ再起動相当: 新サービス＋新ウィンドウで同じカスタムキャラクターが復元される
+    restarted_service = GameApplicationService(initial_persona=store.resolve_active_persona())
+    restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
+    qtbot.addWidget(restarted_window)
+    assert restarted_window.persona_settings.selected_persona_id == PERSONA_ID_CUSTOM
+    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == "将棋の魔女"
+    assert restarted_window.home_view.persona_selector.adjust_crop_button.isEnabled()
+
+    # 破損・読込不可ファイル選択時は既存画像を破壊せずエラーを表示する
+    bad_file = tmp_path / "broken.png"
+    bad_file.write_bytes(b"not-a-valid-png")
+    selector._image_file_picker = lambda _parent: str(bad_file)
+    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+    assert selector.custom_error_label.isVisible()
+    assert selector.settings.custom.standing_image_path == active.standing_image_path
+
+
+def test_bridge_persona_changed_and_new_game_dialog_integration(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """GameSignalBridge.persona_changed 同期と NewGameDialog のキャラ選択連動を検証する."""
+    store = PersonaSettingsStore(base_dir=tmp_path / "appdata2")
+    service = GameApplicationService()
+    window = ShogiMainWindow(service, persona_store=store)
+    qtbot.addWidget(window)
+    window.show()
+
+    # サービス側からの set_persona がブリッジ経由でホーム選択へ同期される
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    service.set_persona(kanade)
+    qtbot.waitUntil(
+        lambda: window.home_view.persona_settings.selected_persona_id == PERSONA_ID_KANADE,
+        timeout=3000,
+    )
+    assert window.persona_settings.selected_persona_id == PERSONA_ID_KANADE
+
+    # NewGameDialog で手番とキャラクター（セバスチャン）を変更して確定できる
+    dlg = NewGameDialog(
+        default_turn=Turn.SENTE,
+        initial_persona_settings=PersonaSettings(selected_persona_id=PERSONA_ID_ALICE),
+        persona_store=store,
+        asset_loader=PersonaAssetLoader(),
+    )
+    qtbot.addWidget(dlg)
+    dlg.gote_radio.setChecked(True)
+    qtbot.mouseClick(
+        dlg.persona_selector.persona_buttons[PERSONA_ID_SEBASTIAN],
+        Qt.MouseButton.LeftButton,
+    )
+    assert dlg.selected_human_turn is Turn.GOTE
+    assert dlg.selected_persona_settings.selected_persona_id == PERSONA_ID_SEBASTIAN
+    assert "プリセット" not in _collect_all_visible_text(dlg)
+
+
+def test_new_persona_gui_modules_do_not_hardcode_hex_colors() -> None:
+    """theme.py 以外のキャラクター UI モジュールに Hex カラー直書きがないこと."""
+    gui_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "gui"
+    hex_pattern = re.compile(r"#[0-9A-Fa-f]{6}\b")
+    for name in ("persona_assets.py", "avatar_crop_dialog.py", "persona_selector_widget.py"):
+        content = (gui_dir / name).read_text(encoding="utf-8")
+        assert hex_pattern.search(content) is None, f"{name} に Hex カラー直書きが見つかりました"
