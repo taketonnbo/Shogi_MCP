@@ -20,7 +20,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import GameApplicationService, GameSnapshot
+from shogi_mcp.application import (
+    ALL_PERSONA_IDS,
+    PERSONA_ID_CUSTOM,
+    AgentPersona,
+    CustomPersonaConfig,
+    GameApplicationService,
+    GameSnapshot,
+    PersonaSettings,
+    PersonaSettingsStore,
+)
 from shogi_mcp.domain import (
     ChatMessage,
     GameResult,
@@ -42,6 +51,7 @@ from shogi_mcp.gui.mcp_status_widget import (
     refresh_widget_style,
 )
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
+from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +92,7 @@ class ShogiMainWindow(QMainWindow):
         service: GameApplicationService,
         *,
         mcp_info: McpConnectionInfo | None = None,
+        persona_store: PersonaSettingsStore | None = None,
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
@@ -93,6 +104,10 @@ class ShogiMainWindow(QMainWindow):
         self.resize(1120, 760)
 
         self._service = service
+        self._persona_store = persona_store
+        self._persona_asset_loader = PersonaAssetLoader()
+        self._persona_settings = self._build_initial_persona_settings(service, persona_store)
+        self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
         self._new_game_chooser: NewGameChooser = new_game_chooser or _default_new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
         self._on_close = on_close
@@ -110,10 +125,17 @@ class ShogiMainWindow(QMainWindow):
         self.setCentralWidget(self.view_stack)
 
         # Page 0: ホーム / スタート画面（起動時初期表示）
-        self.home_view = HomeView(mcp_info=mcp_info, parent=self.view_stack)
+        self.home_view = HomeView(
+            mcp_info=mcp_info,
+            initial_persona_settings=self._persona_settings,
+            persona_store=self._persona_store,
+            asset_loader=self._persona_asset_loader,
+            parent=self.view_stack,
+        )
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.home_view.start_game_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
+        self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
         self.view_stack.addWidget(self.home_view)
 
         # Page 1: 対局画面（全幅スリムヘッダー + レスポンシブ 2 カラム + 終局オーバーレイ）
@@ -257,9 +279,73 @@ class ShogiMainWindow(QMainWindow):
         self._bridge.snapshot_updated.connect(self._apply_snapshot)
         self._bridge.chat_added.connect(self._on_chat_added)
         self._bridge.game_finished.connect(self._on_game_finished)
+        self._bridge.persona_changed.connect(self._on_persona_changed)
 
         # 初期状態を描画
         self._apply_snapshot(service.get_snapshot())
+
+    @staticmethod
+    def _build_initial_persona_settings(
+        service: GameApplicationService,
+        persona_store: PersonaSettingsStore | None,
+    ) -> PersonaSettings:
+        """永続化ストアと `GameApplicationService` の初期キャラクターを整合して読み込む."""
+        stored = persona_store.load() if persona_store is not None else PersonaSettings()
+        active = service.get_persona()
+        if active.persona_id == PERSONA_ID_CUSTOM:
+            custom = CustomPersonaConfig(
+                display_name=active.display_name,
+                profile_text=active.profile_text,
+                standing_image_path=active.standing_image_path or stored.custom.standing_image_path,
+                avatar_image_path=active.avatar_image_path or stored.custom.avatar_image_path,
+                crop=stored.custom.crop,
+            )
+            return PersonaSettings(selected_persona_id=PERSONA_ID_CUSTOM, custom=custom)
+        if active.persona_id in ALL_PERSONA_IDS:
+            return PersonaSettings(selected_persona_id=active.persona_id, custom=stored.custom)
+        return stored
+
+    @property
+    def persona_settings(self) -> PersonaSettings:
+        """現在適用中のキャラクター設定を返す."""
+        return self._persona_settings
+
+    def _on_persona_settings_changed(self, settings: object) -> None:
+        """ホーム画面・新規対局ダイアログでのキャラクター変更をサービスとストアへ反映する."""
+        if not isinstance(settings, PersonaSettings):
+            return
+        self._persona_settings = settings
+        if self._persona_store is not None:
+            try:
+                self._persona_store.save(settings)
+            except OSError:
+                logger.exception("キャラクター設定の保存に失敗しました。")
+        persona = settings.resolve_active_persona()
+        if self._service.get_persona() != persona:
+            self._service.set_persona(persona)
+        if self.home_view.persona_settings != settings:
+            self.home_view.set_persona_settings(settings)
+
+    def _on_persona_changed(self, persona: object) -> None:
+        """`GameSignalBridge.persona_changed` 受信時にホーム画面のキャラクター表示を同期する."""
+        if not isinstance(persona, AgentPersona):
+            return
+        updated_custom = self._persona_settings.custom
+        if persona.persona_id == PERSONA_ID_CUSTOM:
+            updated_custom = CustomPersonaConfig(
+                display_name=persona.display_name,
+                profile_text=persona.profile_text,
+                standing_image_path=persona.standing_image_path,
+                avatar_image_path=persona.avatar_image_path,
+                crop=self._persona_settings.custom.crop,
+            )
+        synced = PersonaSettings(
+            selected_persona_id=persona.persona_id,
+            custom=updated_custom,
+        )
+        self._persona_settings = synced
+        if self.home_view.persona_settings != synced:
+            self.home_view.set_persona_settings(synced)
 
     @property
     def is_home_view_active(self) -> bool:
@@ -540,7 +626,21 @@ class ShogiMainWindow(QMainWindow):
         default_turn = (
             self._current_snapshot.human_turn if self._current_snapshot is not None else Turn.SENTE
         )
-        chosen_turn = self._new_game_chooser(self, default_turn)
+        chosen_turn: Turn | None
+        chosen_persona: PersonaSettings | None = None
+        if self._custom_new_game_chooser is not None:
+            chosen_turn = self._custom_new_game_chooser(self, default_turn)
+        else:
+            dialog_res = NewGameDialog.ask_with_persona(
+                self,
+                default_turn=default_turn,
+                initial_persona_settings=self._persona_settings,
+                persona_store=self._persona_store,
+                asset_loader=self._persona_asset_loader,
+            )
+            if dialog_res is None:
+                return
+            chosen_turn, chosen_persona = dialog_res
         if chosen_turn is None:
             return
 
@@ -552,6 +652,9 @@ class ShogiMainWindow(QMainWindow):
             )
             if not confirmed_reset:
                 return
+
+        if chosen_persona is not None and chosen_persona != self._persona_settings:
+            self._on_persona_settings_changed(chosen_persona)
 
         try:
             snapshot = self._service.start_new_game(

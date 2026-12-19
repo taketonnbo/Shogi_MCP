@@ -166,7 +166,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         app.setApplicationVersion(__version__)
         app.setStyleSheet(build_app_stylesheet())
 
-        window = ShogiMainWindow(service, mcp_info=mcp_info, on_close=shutdown_once)
+        window = ShogiMainWindow(
+            service,
+            mcp_info=mcp_info,
+            persona_store=persona_store,
+            on_close=shutdown_once,
+        )
         if mcp_info.running:
             mcp_bridge = create_mcp_connection_bridge(mcp_server, window)
         window.show()

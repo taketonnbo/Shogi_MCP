@@ -1,5 +1,6 @@
 """PySide6 デスクトップ UI 層."""
 
+from shogi_mcp.gui.avatar_crop_dialog import AvatarCropCanvas, AvatarCropDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import (
     ConnectionInfoListener,
@@ -25,11 +26,24 @@ from shogi_mcp.gui.mcp_status_widget import (
     McpStatusWidget,
 )
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
+from shogi_mcp.gui.persona_assets import (
+    PersonaAssetLoader,
+    compute_crop_source_rect,
+    qimage_to_png_bytes,
+    render_circular_avatar_image,
+)
+from shogi_mcp.gui.persona_selector_widget import (
+    CropDialogRunner,
+    ImageFilePicker,
+    PersonaSelectorWidget,
+)
 from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
 from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
 
 __all__ = [
+    "AvatarCropCanvas",
+    "AvatarCropDialog",
     "CapturedPiecesWidget",
     "ChatBubbleCard",
     "ChatFontSize",
@@ -39,10 +53,12 @@ __all__ = [
     "ConnectionBadgeState",
     "ConnectionInfoListener",
     "ConnectionInfoSubscriber",
+    "CropDialogRunner",
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
     "HomeView",
+    "ImageFilePicker",
     "McpConnectionDialog",
     "McpConnectionInfo",
     "McpConnectionSignalBridge",
@@ -50,6 +66,8 @@ __all__ = [
     "McpStatusWidget",
     "NewGameChooser",
     "NewGameDialog",
+    "PersonaAssetLoader",
+    "PersonaSelectorWidget",
     "PromotionChooser",
     "PromotionDialog",
     "ShogiBoardWidget",
@@ -57,8 +75,11 @@ __all__ = [
     "THEME_TOKENS",
     "build_app_stylesheet",
     "build_piece_polygon",
+    "compute_crop_source_rect",
     "draw_shogi_piece",
     "format_game_result_ja",
     "format_overlay_headline_ja",
+    "qimage_to_png_bytes",
+    "render_circular_avatar_image",
     "token_color",
 ]
