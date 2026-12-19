@@ -30,6 +30,11 @@ class Turn(StrEnum):
         """日本語表示名を返す."""
         return "先手" if self is Turn.SENTE else "後手"
 
+    @property
+    def symbol_ja(self) -> str:
+        """日本語棋譜表記の先後記号（先手='▲', 後手='△'）を返す."""
+        return "▲" if self is Turn.SENTE else "△"
+
     @classmethod
     def from_sfen(cls, char: str) -> Turn:
         """SFEN 手番文字から Turn を復元する."""
@@ -178,6 +183,9 @@ class Piece:
         return cls(owner=owner, piece_type=piece_type, promoted=promoted)
 
 
+_RANK_KANJI: tuple[str, ...] = ("一", "二", "三", "四", "五", "六", "七", "八", "九")
+
+
 @dataclass(frozen=True, order=True)
 class Square:
     """将棋盤のマス座標（筋 1〜9、段 1〜9）."""
@@ -213,6 +221,10 @@ class Square:
         """USI 座標表記（例: '7g'）を返す."""
         rank_char = chr(ord("a") + self.rank - 1)
         return f"{self.file}{rank_char}"
+
+    def to_ja(self) -> str:
+        """盤面座標と一致する日本語表記（筋: 1〜9、段: 一〜九、例: '7六'）を返す."""
+        return f"{self.file}{_RANK_KANJI[self.rank - 1]}"
 
     @classmethod
     def from_usi(cls, token: str) -> Square:
@@ -281,3 +293,4 @@ class ChatMessage:
     text: str
     timestamp: datetime
     move_usi: str | None = None
+    move_ja: str | None = None

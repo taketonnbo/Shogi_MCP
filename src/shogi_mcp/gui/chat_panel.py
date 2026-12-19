@@ -268,8 +268,9 @@ class ChatBubbleCard(QFrame):
         header_row.addWidget(self.sender_label)
 
         self.move_tag_label: QLabel | None = None
-        if message.move_usi:
-            tag = QLabel(f"指し手: {message.move_usi}", self)
+        move_display = message.move_ja or message.move_usi
+        if move_display:
+            tag = QLabel(f"指し手: {move_display}", self)
             tag.setProperty("badgeRole", "moveTag")
             header_row.addWidget(tag)
             self.move_tag_label = tag
