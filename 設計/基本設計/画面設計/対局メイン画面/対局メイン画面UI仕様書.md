@@ -52,7 +52,7 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）として、左カ�
 | 将棋盤枠・マス | `ShogiBoardWidget` | `panelRole="boardFrame"`, `labelRole="coord"`, `btnRole="boardCell"`, `cellState`, `pieceOwner`, `promoted` | 52×52 固定グリッド、後手時反転 |
 | 持ち駒パネル | `CapturedPiecesWidget` | `panelRole="card"`, `btnRole="handPiece"`, `selected="true" / "false"` | 相手側は常時非操作、自分側は自手番のみ有効 |
 | 対話チャットパネル | `ChatPanel` | `panelRole="card"`, `chatRole="human" / "agent"`（`chat-human-bg`, `chat-agent-bg`）, `btnRole="primary"` | Enter キーまたは「送信」ボタンで送信 |
-| MCP 接続状態パネル | `McpStatusWidget` | `panelRole="card"`, `mcpRole="running" / "stopped"`（`status-mcp-ok`, `status-mcp-stopped`）, `btnRole="secondary"` | Read-Only 入力欄＋クリップボードコピー |
+| MCP 接続状態パネル | `McpStatusWidget` | `panelRole="card"`, `mcpRole="running" / "stopped"`（`status-mcp-ok`, `status-mcp-stopped`）, `labelRole="muted"`, `btnRole="secondary"` | 稼働状態・AI エージェント接続状態（クライアント名・アクティブセッション数）をリアルタイム反映、Read-Only 入力欄＋クリップボードコピー |
 
 ---
 
