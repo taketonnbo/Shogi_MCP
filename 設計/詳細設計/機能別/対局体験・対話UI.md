@@ -20,15 +20,25 @@ flowchart TD
 
     McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
-    MainWin --> HomeView["HomeView<br/>(ホーム画面・手番選択カード)"]
+    MainWin --> HomeView["HomeView<br/>(ホーム画面・手番＆キャラ選択)"]
     MainWin --> McpBadge["McpStatusBadge<br/>(3段階接続ステータスバッジ)"]
     MainWin --> McpDialog["McpConnectionDialog<br/>(2段カード付き接続設定モーダル)"]
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
-    MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・未接続案内バー)"]
+    MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> NewGameDlg["NewGameDialog"]
+    MainWin --> ProfileDlg["PersonaProfileDialog<br/>(閲覧専用プロフィールモーダル)"]
     HomeView --> McpBadge
+    HomeView --> PersonaSel["PersonaSelectorWidget<br/>(5択キャラ選択・カスタム編集)"]
+    NewGameDlg --> PersonaSel
+    PersonaSel --> CropDlg["AvatarCropDialog<br/>(PySide6丸形トリミング)"]
+    PersonaSel --> PersonaAssets["PersonaAssetLoader<br/>(立ち絵・丸形アイコンキャッシュ)"]
+    ProfileDlg --> PersonaAssets
+    Chat --> PersonaAssets
+    CropDlg --> PersonaAssets
+    PersonaAssets --> Theme
+    CropDlg --> Theme
     Board --> PromoDlg["PromotionDialog"]
     Board --> PieceRender["piece_renderer.py<br/>五角形黄楊風駒描画"]
     Captured --> PieceRender
@@ -49,7 +59,7 @@ flowchart TD
 ```
 
 - **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`ChatPanel` の未接続案内バー・`McpConnectionDialog` を一括同期更新する。
-- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`game_over_overlay.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
+- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`game_over_overlay.py`・`persona_assets.py`・`avatar_crop_dialog.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
 
@@ -93,7 +103,7 @@ sequenceDiagram
 ### 4.1 `GameSignalBridge` および `McpConnectionSignalBridge` のライフサイクル・順序保証
 - **対局イベント転送（`GameSignalBridge`）**:
   - `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。
-  - 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished` を取りこぼさず配信する。
+  - 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished`・`persona_changed`（`GameEventKind.PERSONA_CHANGED` 時に `snapshot.agent_persona` を配信）を取りこぼさず配信する。
 - **MCP 接続状態転送（`McpConnectionSignalBridge`）**:
   - `main.py` から購読登録関数（`ConnectionInfoSubscriber`）を受け取り、MCP バックグラウンドスレッドからの `McpConnectionInfo` 更新を `_BridgeLifetime` 配下で `Qt.ConnectionType.QueuedConnection` 経由の `connection_info_updated` シグナルへ安全に転送する（`ShogiMainWindow.update_mcp_connection_info` へ接続）。
 - **破棄安全**: 両ブリッジとも `dispose()` の明示呼び出し（冪等）に加え、`QObject.destroyed` シグナルへ `self` を強参照しない `_BridgeLifetime.dispose()` を接続し、親破棄時の購読リークと `RuntimeError` 競合を防止する。
@@ -107,11 +117,17 @@ sequenceDiagram
 - **対局画面 2 カラムレイアウト・駒台幅整列・終局オーバーレイ管理**:
   - `game_view` は全幅スリムヘッダー配下に `board_column`（stretch `58`）と `ChatPanel`（stretch `42`）の 2 カラムを配置し、左カラム中央の `ShogiBoardWidget` へ stretch `1` を与えて最大化時も盤面を中央拡大する。`board_widget` のリサイズイベントを `eventFilter` で捕捉し、上下駒台レイアウトの左右マージンを盤面描画幅に合わせて更新する（`setFixedWidth` を使わずウィンドウ縮小を妨げない）。
   - `GameOverOverlay` は `game_view` の子ウィジェットとして生成し、`WA_DeleteOnClose` を使わず親ライフサイクルへ統合する。`eventFilter` で `game_view` のリサイズに全面追従させ、可視状態での表示時および `show_game_view()` 復帰時に `setFocus(PopupFocusReason)` でキーボードフォーカスを取得して `Escape` クローズと背面入力遮断を担保する。`ShogiMainWindow._overlay_shown_game_id` によって同一 `game_id` での重複表示および「閉じる」後のチャット受信による意図しない再表示を抑止する（新規対局開始時に自動非表示・リセット）。
-- **吹き出しチャット・文字サイズ切替・複数行一体型コンポーザーおよび未接続案内バー（`ChatPanel` / `ChatBubbleCard` / `ChatFontSize` / `ChatInputEdit`）**:
-  - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、スクロール領域ビューポートのリサイズに合わせてバブル最大幅（約 82%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `_pending_scroll_to_bottom` フラグ配下で `rangeChanged` および `QTimer.singleShot(0, self, self._scroll_to_bottom)` により破棄安全に最下部へ自動スクロールする（ユーザー手動スクロール時は追従解除、履歴クリア時は `hide()` 後に `deleteLater()` で残像防止）。
+- **吹き出しチャット・丸形アイコン・文字サイズ切替・複数行一体型コンポーザーおよび未接続案内バー（`ChatPanel` / `ChatBubbleCard` / `ChatFontSize` / `ChatInputEdit`）**:
+  - 各 `ChatMessage` を左右寄せ行コンテナ内の `ChatBubbleCard` として描画し、AI 発言行の左横には直径 36px のクリック可能丸形アイコンボタン（`btnRole="personaAvatar"`）を上揃え配置する。チャット上部ヘッダー左上にもクリック可能な丸形アイコン＋キャラクター名チップ（`btnRole="personaHeaderChip"`、パネル幅に応じて `QFontMetrics.elidedText` で動的省略表示）を配置し、AI 発言 0 件時でもプロフィールを開ける。`ChatPanel.set_persona()` によりヘッダー・全 AI 吹き出し左横アイコン・送信者名・入力欄プレースホルダーを一括同期する。
+  - スクロール領域ビューポートのリサイズに合わせてバブル最大幅（AI アバター幅考慮の約 84%）を追従更新する。`ChatMessage.move_usi` が付与された指し手コメントには指し手タグ（`badgeRole="moveTag"`）を表示し、追加時は `_pending_scroll_to_bottom` フラグ配下で `rangeChanged` および `QTimer.singleShot(0, self, self._scroll_to_bottom)` により破棄安全に最下部へ自動スクロールする（ユーザー手動スクロール時は追従解除、履歴クリア時は `hide()` 後に `deleteLater()` で残像防止）。
   - `ChatFontSize`（`SMALL`=13px / `MEDIUM`=15px（既定） / `LARGE`=17px / `XLARGE`=20px、メタ情報 `max(11, round(body_px * 0.78))`）をヘッダー右上のセグメント切替 UI（`panelRole="fontSizeSegment"`, `btnRole="fontSizeOption"`）から切り替え可能とし、`ChatPanel.set_font_size()` で既存 `ChatBubbleCard.apply_font_size()`・入力欄 `QFont` ピクセルサイズおよび 3 行相当高さ再計算・レイアウト再計算および `QSettings`（キー `chat/font_size`、テスト注入可能）への永続化を行う（未保存・不正値時は `MEDIUM` へフォールバック）。
   - 下部入力領域は `QFrame[panelRole="chatComposer"]` 内に `ChatInputEdit`（`QPlainTextEdit` 派生、`inputMethodEvent` で IME 変換未確定中を追跡し `Enter` 送信・`Shift+Enter` 改行・フォーカス通知を実装）・水平区切り線（`panelRole="chatComposerDivider"`）・ヒントラベル（`labelRole="composerHint"`）・`QPainter` 高 DPI 紙飛行機アイコン付き「送信」ピルボタン（`btnRole="chatSend"`, `token_color("text-on-accent")` / `token_color("text-disabled")` 使用）を一体配置し、フォーカス連動で `composer_frame` の `focused` プロパティを切り替えて枠線を強調する。
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
+- **キャラクター選択・カスタム画像ローダー・丸形トリミングおよび閲覧専用プロフィールモーダル（`PersonaAssetLoader` / `AvatarCropDialog` / `PersonaSelectorWidget` / `PersonaProfileDialog`）**:
+  - `PersonaAssetLoader`（`persona_assets.py`）は Qt グローバル `QPixmapCache` 干渉を避ける `QImage` 経由読込（`_load_pixmap_from_file()`）を用いて、立ち絵およびアンチエイリアス付き丸形アイコン `QPixmap` を画像ファイル経路／フォールバック経路でキャッシュ分離して生成し、画像未設定・欠落時は `token_color()` による和モダン調プレースホルダーを描画する。
+  - `AvatarCropDialog` / `AvatarCropCanvas`（`avatar_crop_dialog.py`）は外部画像ライブラリ非依存の純粋 PySide6 実装（`QImage` / `QPainter` / `QPainterPath` + `OddEvenFill`）とし、`compute_crop_source_rect()` によるクランプ計算で円内への画像外空白混入を構造的に防止する。確定時は 256×256 透過 PNG 向け `QImage` を返し、キャンセル時は既存設定を変更しない。
+  - `PersonaSelectorWidget`（`persona_selector_widget.py`）は `HomeView` および `NewGameDialog`（遅延ステージングモード `defer_store_writes=True` でキャンセル時ディスク非破壊）で共有され、アリス・セバスチャン・かなで・カスタム・標準の 5 択切替と詳細パネルを提供する（内部プロンプトと「プリセット」文言は UI 非露出）。変更時は `ShogiMainWindow._on_persona_settings_changed()` が `PersonaSettingsStore.save()` および `GameApplicationService.set_persona()` へ即時反映し、`ShogiMainWindow._sync_persona_widgets()` と `GameSignalBridge.persona_changed` 経由でホーム画面・`ChatPanel`・相手駒台（タイトルおよびミニ丸形アイコン）・開いているプロフィールモーダルを同期する。
+  - `PersonaProfileDialog`（`persona_profile_dialog.py`）は `ShogiMainWindow.open_persona_profile_dialog()` から親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()` ウィンドウモーダル）で表示する閲覧専用モーダルであり、立ち絵・キャラクター名・肩書き・スクロール対応紹介文・「閉じる」ボタンのみを表示して対局進行・MCP 自動応答を一切妨害しない（`CN-PLAY-INV-002`, `CN-PLAY-INV-003`）。
 - **ネストイベントループ保護**:
   - `PromotionDialog` 復帰後に呼び出し前の `game_id`・`position` 一致および `_can_human_act()` を再検証し、待機中の対局切替を跨いだ誤適用を防ぐ。
   - 新規対局ボタン押下時は事前確認に加え、`NewGameDialog` 復帰後に `is_game_in_progress()` が真へ変化していた場合も再度確認を挟み、進行中対局の無断破棄を防止する（`CN-APP-INV-003`）。
@@ -135,6 +151,6 @@ sequenceDiagram
 | フェーズ | 処理内容 | 異常時・保護動作 |
 | :--- | :--- | :--- |
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
-| 依存組立・MCP 自動起動 | `GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
-| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow`（初期表示: ホーム画面）を表示。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。購読登録直前の接続取りこぼしを防止 |
+| 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクターを読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
+| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
 | 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `service.shutdown()` → `mcp_server.stop()`） | 接続状態購読の確実な解除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・バックグラウンドスレッドの残留なし停止（`CN-APP-003`） |

@@ -153,11 +153,24 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "PySide6.QtPdf",
         "qpdf.dll",
         "_filter_toc",
+        "shogi_mcp/assets/personas",
+        "GUI_DATAS",
         'name="Shogi_MCP"',
         'name="shogi-mcp-bridge"',
         "COLLECT(",
     ):
         assert token in spec_text, f"shogi_mcp.spec に {token} が見当たりません"
+
+    personas_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "personas"
+    for fname in (
+        "alice_standing.png",
+        "alice_avatar.png",
+        "sebastian_standing.png",
+        "sebastian_avatar.png",
+        "kanade_standing.png",
+        "kanade_avatar.png",
+    ):
+        assert (personas_dir / fname).is_file(), f"同梱アセットが欠落しています: {fname}"
 
     iss_text = iss_path.read_text(encoding="utf-8")
     for token in (

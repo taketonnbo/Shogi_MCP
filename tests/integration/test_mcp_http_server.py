@@ -12,7 +12,15 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from shogi_mcp.application import GameApplicationService
+from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_CUSTOM,
+    CustomPersonaConfig,
+    GameApplicationService,
+    build_custom_persona,
+    get_default_persona,
+    get_preset_persona,
+)
 from shogi_mcp.domain import GameEndReason, Participant, Turn
 from shogi_mcp.mcp_server import EmbeddedMcpServer, validate_bind_host
 
@@ -802,3 +810,98 @@ async def test_mcp_instructions_tool_descriptions_and_next_action_guidance() -> 
             )
             assert invalid_wait["status"] == "invalid_parameter"
             assert "wait_for_turn" in invalid_wait["next_action"]
+
+
+async def test_mcp_http_exposes_agent_persona_in_state_wait_and_instructions() -> None:
+    """get_game_state / wait_for_turn の agent_persona と _SERVER_INSTRUCTIONS を検証する."""
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            init_result = await session.initialize()
+            instructions = init_result.instructions or ""
+            assert "agent_persona" in instructions
+            assert "roleplay_instruction" in instructions
+            assert "将棋ルール厳守" in instructions
+            assert "wait_for_turn" in instructions
+
+            # 1. プリセット (アリス) 設定時: state・next_action・ツール説明すべてに指示が露出する
+            tools_res = await session.list_tools()
+            tool_desc = {t.name: (t.description or "") for t in tools_res.tools}
+            for name in (
+                "get_game_state",
+                "make_move",
+                "resign",
+                "wait_for_turn",
+                "send_chat_message",
+            ):
+                assert "agent_persona" in tool_desc[name]
+
+            state_alice = _extract_payload(await session.call_tool("get_game_state", {}))
+            persona_payload = state_alice["agent_persona"]
+            assert isinstance(persona_payload, dict)
+            assert persona_payload["id"] == PERSONA_ID_ALICE
+            assert persona_payload["name"] == "アリス"
+            assert "わたくし" in persona_payload["roleplay_instruction"]
+            assert "キャラクター厳守" in state_alice["next_action"]
+            assert "アリス" in state_alice["next_action"]
+            assert "わたくし" in state_alice["next_action"]
+
+            # 1b. chat_received 時もトップレベル agent_persona と next_action へ露出する
+            t_chat = threading.Timer(
+                0.05, lambda: svc.send_chat(Participant.HUMAN, "どうせ俺に勝てるわけないじゃん")
+            )
+            t_chat.start()
+            try:
+                wait_chat = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_chat.cancel()
+            assert wait_chat["status"] == "chat_received"
+            assert wait_chat["agent_persona"]["id"] == PERSONA_ID_ALICE
+            assert "キャラクター厳守" in wait_chat["next_action"]
+            assert "アリス" in wait_chat["next_action"]
+
+            chat_reply = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message", {"message": "ふふっ、随分と大きな口を叩きますのね。"}
+                )
+            )
+            assert chat_reply["accepted"] is True
+            assert chat_reply["agent_persona"]["id"] == PERSONA_ID_ALICE
+            assert "キャラクター厳守" in chat_reply["next_action"]
+
+            # 2. カスタムキャラクターへ切替後、wait_for_turn レスポンスにも反映されること
+            custom = build_custom_persona(
+                CustomPersonaConfig(
+                    display_name="将棋仙人",
+                    profile_text="古風な口調『〜じゃ』で静かに語る老仙人。",
+                )
+            )
+            svc.set_persona(custom)
+            t_move = threading.Timer(0.05, lambda: svc.apply_move(Participant.HUMAN, "7g7f"))
+            t_move.start()
+            try:
+                wait_custom = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_move.cancel()
+            assert wait_custom["status"] == "turn_arrived"
+            assert wait_custom["agent_persona"]["id"] == PERSONA_ID_CUSTOM
+            assert "将棋仙人" in wait_custom["next_action"]
+            assert "〜じゃ" in wait_custom["next_action"]
+            wait_persona = wait_custom["game_state"]["agent_persona"]
+            assert wait_persona["id"] == PERSONA_ID_CUSTOM
+            assert wait_persona["name"] == "将棋仙人"
+            assert "〜じゃ" in wait_persona["roleplay_instruction"]
+
+            # 3. 標準 (キャラクター指定なし) 時は None (JSON null) で next_action にも付与されない
+            svc.set_persona(get_default_persona())
+            state_default = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state_default["agent_persona"] is None
+            assert "キャラクター厳守" not in state_default["next_action"]

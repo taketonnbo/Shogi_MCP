@@ -10,6 +10,12 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 SRC_DIR = PROJECT_ROOT / "src"
+PERSONA_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "personas"
+GUI_DATAS = (
+    [(str(PERSONA_ASSETS_DIR), "shogi_mcp/assets/personas")]
+    if PERSONA_ASSETS_DIR.is_dir()
+    else []
+)
 
 EXCLUDED_MODULES = [
     "PySide6.QtWebEngineCore",
@@ -59,7 +65,7 @@ gui_a = Analysis(  # noqa: F821
     [str(PROJECT_ROOT / "packaging" / "run_gui.py")],
     pathex=[str(SRC_DIR)],
     binaries=[],
-    datas=[],
+    datas=GUI_DATAS,
     hiddenimports=HIDDEN_IMPORTS,
     hookspath=[],
     hooksconfig={},

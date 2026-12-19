@@ -8,10 +8,12 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from shogi_mcp.application import PersonaSettings, PersonaSettingsStore
 from shogi_mcp.domain import Turn
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
@@ -19,6 +21,8 @@ from shogi_mcp.gui.mcp_status_widget import (
     refresh_widget_style,
     resolve_connection_badge_state,
 )
+from shogi_mcp.gui.persona_assets import PersonaAssetLoader
+from shogi_mcp.gui.persona_selector_widget import PersonaSelectorWidget
 
 
 class HomeView(QWidget):
@@ -27,12 +31,16 @@ class HomeView(QWidget):
     start_game_requested = Signal(object)
     resume_game_requested = Signal()
     open_mcp_settings_requested = Signal()
+    persona_settings_changed = Signal(object)
 
     def __init__(
         self,
         mcp_info: McpConnectionInfo | None = None,
         *,
         default_turn: Turn = Turn.SENTE,
+        initial_persona_settings: PersonaSettings | None = None,
+        persona_store: PersonaSettingsStore | None = None,
+        asset_loader: PersonaAssetLoader | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -65,10 +73,16 @@ class HomeView(QWidget):
         header_layout.addWidget(self.mcp_badge)
         root.addWidget(header)
 
-        # 中央カード領域
-        body_container = QWidget(self)
+        # 中央カード領域（ウィンドウ高さに依存せず崩れないスクロール対応）
+        self.body_scroll = QScrollArea(self)
+        self.body_scroll.setProperty("scrollRole", "homeScroll")
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        body_container = QWidget(self.body_scroll)
         body_outer = QVBoxLayout(body_container)
-        body_outer.setContentsMargins(24, 24, 24, 24)
+        body_outer.setContentsMargins(24, 18, 24, 18)
         body_outer.addStretch(1)
 
         center_row = QHBoxLayout()
@@ -76,11 +90,11 @@ class HomeView(QWidget):
 
         self.home_card = QFrame(body_container)
         self.home_card.setProperty("panelRole", "homeCard")
-        self.home_card.setMinimumWidth(520)
-        self.home_card.setMaximumWidth(640)
+        self.home_card.setMinimumWidth(560)
+        self.home_card.setMaximumWidth(740)
         card_layout = QVBoxLayout(self.home_card)
-        card_layout.setContentsMargins(28, 26, 28, 26)
-        card_layout.setSpacing(18)
+        card_layout.setContentsMargins(26, 22, 26, 22)
+        card_layout.setSpacing(16)
 
         # タイトル領域
         title_box = QVBoxLayout()
@@ -161,6 +175,23 @@ class HomeView(QWidget):
         turn_section.addLayout(turn_cards_row)
         card_layout.addLayout(turn_section)
 
+        # キャラクター選択セクション（アリス・セバスチャン・かなで・カスタム・標準）
+        persona_section = QVBoxLayout()
+        persona_section.setSpacing(8)
+        persona_heading = QLabel("対局相手を選択", self.home_card)
+        persona_heading.setProperty("labelRole", "sectionTitle")
+        persona_section.addWidget(persona_heading)
+
+        self.persona_selector = PersonaSelectorWidget(
+            initial_settings=initial_persona_settings,
+            persona_store=persona_store,
+            asset_loader=asset_loader,
+            parent=self.home_card,
+        )
+        self.persona_selector.settings_changed.connect(self.persona_settings_changed.emit)
+        persona_section.addWidget(self.persona_selector)
+        card_layout.addLayout(persona_section)
+
         # アクションボタン領域（プライマリ「対局を開始する」＋条件付き「進行中の対局に戻る」）
         action_box = QVBoxLayout()
         action_box.setSpacing(10)
@@ -187,7 +218,8 @@ class HomeView(QWidget):
         body_outer.addLayout(center_row)
         body_outer.addStretch(1)
 
-        root.addWidget(body_container, 1)
+        self.body_scroll.setWidget(body_container)
+        root.addWidget(self.body_scroll, 1)
 
         self.set_selected_turn(default_turn)
         self.update_connection_info(mcp_info)
@@ -206,6 +238,15 @@ class HomeView(QWidget):
     def has_active_game(self) -> bool:
         """進行中の対局へ復帰可能な状態かどうかを返す."""
         return self._has_active_game
+
+    @property
+    def persona_settings(self) -> PersonaSettings:
+        """現在ホーム画面で選択中のキャラクター設定を返す."""
+        return self.persona_selector.settings
+
+    def set_persona_settings(self, settings: PersonaSettings) -> None:
+        """外部からのキャラクター変更をホーム画面の選択 UI へ同期する."""
+        self.persona_selector.set_settings(settings, emit=False)
 
     def set_selected_turn(self, turn: Turn) -> None:
         """手番選択カードの選択状態を更新する."""

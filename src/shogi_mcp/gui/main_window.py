@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QCursor, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -20,7 +20,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import GameApplicationService, GameSnapshot
+from shogi_mcp.application import (
+    ALL_PERSONA_IDS,
+    PERSONA_ID_CUSTOM,
+    AgentPersona,
+    CustomPersonaConfig,
+    GameApplicationService,
+    GameSnapshot,
+    PersonaSettings,
+    PersonaSettingsStore,
+)
 from shogi_mcp.domain import (
     ChatMessage,
     GameResult,
@@ -42,6 +51,8 @@ from shogi_mcp.gui.mcp_status_widget import (
     refresh_widget_style,
 )
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
+from shogi_mcp.gui.persona_assets import PersonaAssetLoader
+from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +69,6 @@ def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
         QMessageBox.StandardButton.No,
     )
     return reply == QMessageBox.StandardButton.Yes
-
-
-def _default_new_game_chooser(parent: QWidget | None, default_turn: Turn) -> Turn | None:
-    return NewGameDialog.ask(parent, default_turn=default_turn)
 
 
 def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
@@ -82,6 +89,7 @@ class ShogiMainWindow(QMainWindow):
         service: GameApplicationService,
         *,
         mcp_info: McpConnectionInfo | None = None,
+        persona_store: PersonaSettingsStore | None = None,
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
@@ -93,7 +101,10 @@ class ShogiMainWindow(QMainWindow):
         self.resize(1120, 760)
 
         self._service = service
-        self._new_game_chooser: NewGameChooser = new_game_chooser or _default_new_game_chooser
+        self._persona_store = persona_store
+        self._persona_asset_loader = PersonaAssetLoader()
+        self._persona_settings = self._build_initial_persona_settings(service, persona_store)
+        self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
         self._on_close = on_close
         self._closed_once = False
@@ -103,17 +114,28 @@ class ShogiMainWindow(QMainWindow):
         self._current_snapshot: GameSnapshot | None = None
         self._mcp_info: McpConnectionInfo | None = mcp_info
         self._mcp_dialog: McpConnectionDialog | None = None
+        self._persona_profile_dialog: PersonaProfileDialog | None = None
+        self._last_synced_persona: AgentPersona | None = None
+        self._last_synced_agent_turn: Turn | None = None
         self._game_session_started = False
+        self._initial_position_applied = False
 
         # 中央ウィジェット: QStackedWidget（ホーム画面 ⇄ 対局画面）
         self.view_stack = QStackedWidget(self)
         self.setCentralWidget(self.view_stack)
 
         # Page 0: ホーム / スタート画面（起動時初期表示）
-        self.home_view = HomeView(mcp_info=mcp_info, parent=self.view_stack)
+        self.home_view = HomeView(
+            mcp_info=mcp_info,
+            initial_persona_settings=self._persona_settings,
+            persona_store=self._persona_store,
+            asset_loader=self._persona_asset_loader,
+            parent=self.view_stack,
+        )
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.home_view.start_game_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
+        self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
         self.view_stack.addWidget(self.home_view)
 
         # Page 1: 対局画面（全幅スリムヘッダー + レスポンシブ 2 カラム + 終局オーバーレイ）
@@ -231,7 +253,12 @@ class ShogiMainWindow(QMainWindow):
         main_layout.addWidget(self.board_column, 58)
 
         # 右カラム（約 42%）: フルハイト吹き出し対話チャット（棋譜タブなし）
-        self.chat_panel = ChatPanel(self.game_body, mcp_info=mcp_info)
+        self.chat_panel = ChatPanel(
+            self.game_body,
+            mcp_info=mcp_info,
+            initial_persona=service.get_persona(),
+            asset_loader=self._persona_asset_loader,
+        )
         self.chat_panel.setMinimumWidth(300)
         main_layout.addWidget(self.chat_panel, 42)
 
@@ -251,15 +278,173 @@ class ShogiMainWindow(QMainWindow):
         self.board_widget.move_requested.connect(self._on_human_move)
         self.chat_panel.message_submitted.connect(self._on_human_chat)
         self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
+        self.chat_panel.persona_icon_clicked.connect(self.open_persona_profile_dialog)
+        self.agent_captured_widget.persona_icon_clicked.connect(self.open_persona_profile_dialog)
 
         # アプリケーションサービス -> メインスレッド Qt シグナルブリッジ
         self._bridge = GameSignalBridge(service, parent=self)
         self._bridge.snapshot_updated.connect(self._apply_snapshot)
         self._bridge.chat_added.connect(self._on_chat_added)
         self._bridge.game_finished.connect(self._on_game_finished)
+        self._bridge.persona_changed.connect(self._on_persona_changed)
 
         # 初期状態を描画
         self._apply_snapshot(service.get_snapshot())
+
+    @staticmethod
+    def _build_initial_persona_settings(
+        service: GameApplicationService,
+        persona_store: PersonaSettingsStore | None,
+    ) -> PersonaSettings:
+        """永続化ストアと `GameApplicationService` の初期キャラクターを整合して読み込む."""
+        stored = persona_store.load() if persona_store is not None else PersonaSettings()
+        active = service.get_persona()
+        if persona_store is not None and stored.resolve_active_persona() == active:
+            return stored
+        if active.persona_id == PERSONA_ID_CUSTOM:
+            custom = CustomPersonaConfig(
+                display_name=active.display_name,
+                profile_text=active.profile_text,
+                standing_image_path=active.standing_image_path or stored.custom.standing_image_path,
+                avatar_image_path=active.avatar_image_path or stored.custom.avatar_image_path,
+                crop=stored.custom.crop,
+            )
+            return PersonaSettings(selected_persona_id=PERSONA_ID_CUSTOM, custom=custom)
+        if active.persona_id in ALL_PERSONA_IDS:
+            return PersonaSettings(selected_persona_id=active.persona_id, custom=stored.custom)
+        return stored
+
+    @property
+    def persona_settings(self) -> PersonaSettings:
+        """現在適用中のキャラクター設定を返す."""
+        return self._persona_settings
+
+    @property
+    def active_persona_profile_dialog(self) -> PersonaProfileDialog | None:
+        """現在表示中のキャラクタープロフィールモーダルを返す（未表示時は None）."""
+        if self._persona_profile_dialog is not None and self._persona_profile_dialog.isVisible():
+            return self._persona_profile_dialog
+        return None
+
+    def open_persona_profile_dialog(self) -> PersonaProfileDialog:
+        """閲覧専用キャラクタープロフィールモーダルを開く（非ブロッキングウィンドウモーダル）."""
+        persona = self._service.get_persona()
+        if self._persona_profile_dialog is None:
+            self._persona_profile_dialog = PersonaProfileDialog(
+                persona,
+                asset_loader=self._persona_asset_loader,
+                parent=self,
+            )
+        dialog = self._persona_profile_dialog
+        dialog.update_persona(persona)
+        if not dialog.isVisible():
+            dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _sync_persona_widgets(
+        self,
+        persona: AgentPersona,
+        *,
+        agent_turn: Turn | None = None,
+        force: bool = False,
+    ) -> None:
+        """キャラクターまたは相手手番に変化があるときのみ対局画面ウィジェットを同期する."""
+        resolved_turn = (
+            agent_turn
+            if agent_turn is not None
+            else (
+                self._current_snapshot.agent_turn
+                if self._current_snapshot is not None
+                else Turn.GOTE
+            )
+        )
+        persona_changed = force or (persona != self._last_synced_persona)
+        turn_changed = force or (resolved_turn != self._last_synced_agent_turn)
+        if not persona_changed and not turn_changed:
+            return
+
+        if persona_changed:
+            self.chat_panel.set_persona(persona)
+            self.agent_captured_widget.set_persona_avatar(
+                self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
+                tooltip=f"{persona.display_name} のプロフィールを表示",
+            )
+            if (
+                self._persona_profile_dialog is not None
+                and self._persona_profile_dialog.isVisible()
+            ):
+                self._persona_profile_dialog.update_persona(persona)
+
+        if persona_changed or turn_changed:
+            short_name = (
+                persona.display_name
+                if len(persona.display_name) <= 12
+                else f"{persona.display_name[:11]}…"
+            )
+            self.agent_captured_widget.set_title(
+                f"{short_name}（{resolved_turn.display_ja}）の持ち駒"
+            )
+            self.agent_captured_widget.setToolTip(
+                f"{persona.display_name}（{resolved_turn.display_ja}）の持ち駒"
+            )
+
+        self._last_synced_persona = persona
+        self._last_synced_agent_turn = resolved_turn
+
+    def _on_persona_settings_changed(
+        self,
+        settings: object,
+        *,
+        force_refresh: bool = False,
+    ) -> None:
+        """ホーム画面・新規対局ダイアログでのキャラクター変更をサービスとストアへ反映する."""
+        if not isinstance(settings, PersonaSettings):
+            return
+        self._persona_settings = settings
+        if force_refresh:
+            self._persona_asset_loader.clear_cache()
+        if self._persona_store is not None:
+            try:
+                self._persona_store.save(settings)
+            except OSError:
+                logger.exception("キャラクター設定の保存に失敗しました。")
+        persona = settings.resolve_active_persona()
+        if force_refresh or self._service.get_persona() != persona:
+            self._service.set_persona(persona)
+        if force_refresh or self.home_view.persona_settings != settings:
+            self.home_view.set_persona_settings(settings)
+        # 同一パス画像の上書き差し替え・再トリミング時もチャット／駒台アイコンを確実に再描画する
+        self._sync_persona_widgets(persona, force=True)
+
+    def _on_persona_changed(self, persona: object) -> None:
+        """`GameSignalBridge.persona_changed` 受信時にホーム画面・対局画面の表示を同期する."""
+        if not isinstance(persona, AgentPersona):
+            return
+        # 古い遅延イベントを無視する
+        if persona != self._service.get_persona():
+            return
+        self._sync_persona_widgets(persona)
+        # ローカル編集中テキストの自己エコーバックによる入力欄上書きを防止する
+        if self._persona_settings.resolve_active_persona() == persona:
+            return
+        updated_custom = self._persona_settings.custom
+        if persona.persona_id == PERSONA_ID_CUSTOM:
+            updated_custom = CustomPersonaConfig(
+                display_name=persona.display_name,
+                profile_text=persona.profile_text,
+                standing_image_path=persona.standing_image_path,
+                avatar_image_path=persona.avatar_image_path,
+                crop=self._persona_settings.custom.crop,
+            )
+        synced = PersonaSettings(
+            selected_persona_id=persona.persona_id,
+            custom=updated_custom,
+        )
+        self._persona_settings = synced
+        if self.home_view.persona_settings != synced:
+            self.home_view.set_persona_settings(synced)
 
     @property
     def is_home_view_active(self) -> bool:
@@ -413,9 +598,7 @@ class ShogiMainWindow(QMainWindow):
 
         # 盤面および双方持ち駒の更新
         self.board_widget.update_snapshot(snapshot)
-        self.agent_captured_widget.set_title(
-            f"AI エージェント（{snapshot.agent_turn.display_ja}）の持ち駒"
-        )
+        self._sync_persona_widgets(snapshot.agent_persona, agent_turn=snapshot.agent_turn)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
 
         self.agent_captured_widget.update_captured(
@@ -540,7 +723,21 @@ class ShogiMainWindow(QMainWindow):
         default_turn = (
             self._current_snapshot.human_turn if self._current_snapshot is not None else Turn.SENTE
         )
-        chosen_turn = self._new_game_chooser(self, default_turn)
+        chosen_turn: Turn | None
+        pending_dialog: NewGameDialog | None = None
+        if self._custom_new_game_chooser is not None:
+            chosen_turn = self._custom_new_game_chooser(self, default_turn)
+        else:
+            pending_dialog = NewGameDialog(
+                default_turn=default_turn,
+                initial_persona_settings=self._persona_settings,
+                persona_store=self._persona_store,
+                asset_loader=self._persona_asset_loader,
+                parent=self,
+            )
+            if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
+                return
+            chosen_turn = pending_dialog.selected_human_turn
         if chosen_turn is None:
             return
 
@@ -552,6 +749,16 @@ class ShogiMainWindow(QMainWindow):
             )
             if not confirmed_reset:
                 return
+
+        if pending_dialog is not None:
+            had_staged = pending_dialog.has_staged_persona_images
+            try:
+                chosen_persona = pending_dialog.commit_staged_persona_images(self._persona_store)
+            except (OSError, ValueError) as exc:
+                self.statusBar().showMessage(f"キャラクター画像の保存に失敗しました: {exc}", 5000)
+                return
+            if had_staged or chosen_persona != self._persona_settings:
+                self._on_persona_settings_changed(chosen_persona, force_refresh=had_staged)
 
         try:
             snapshot = self._service.start_new_game(
@@ -583,10 +790,81 @@ class ShogiMainWindow(QMainWindow):
         except ShogiError as exc:
             self.statusBar().showMessage(str(exc), 5000)
 
+    def ensure_visible_on_screen(
+        self,
+        *,
+        center: bool = False,
+        resize_to_fit: bool = True,
+        available_geometry: QRect | None = None,
+    ) -> None:
+        """ウィンドウ外枠（タイトルバー含む）が表示先スクリーンの利用可能領域内へ収まるよう補正する."""
+        avail = available_geometry
+        if avail is None:
+            screen = (
+                self.screen()
+                or QGuiApplication.screenAt(QCursor.pos())
+                or QGuiApplication.primaryScreen()
+            )
+            if screen is None:
+                return
+            avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            return
+
+        frame = self.frameGeometry()
+        client = self.geometry()
+        frame_extra_w = max(0, frame.width() - client.width())
+        frame_extra_h = max(0, frame.height() - client.height())
+
+        if resize_to_fit:
+            max_client_w = max(320, avail.width() - frame_extra_w)
+            max_client_h = max(240, avail.height() - frame_extra_h)
+            if self.width() > max_client_w or self.height() > max_client_h:
+                self.resize(min(self.width(), max_client_w), min(self.height(), max_client_h))
+                frame = self.frameGeometry()
+                client = self.geometry()
+
+        fw = max(self.width() + frame_extra_w, frame.width())
+        fh = max(self.height() + frame_extra_h, frame.height())
+
+        if center:
+            target_x = avail.left() + max(0, (avail.width() - fw) // 2)
+            target_y = avail.top() + max(0, (avail.height() - fh) // 2)
+            self.move(target_x, target_y)
+            return
+
+        if (
+            frame.left() < avail.left()
+            or frame.top() < avail.top()
+            or frame.right() > avail.right()
+            or frame.bottom() > avail.bottom()
+        ):
+            max_x = max(avail.left(), avail.right() - fw + 1)
+            max_y = max(avail.top(), avail.bottom() - fh + 1)
+            target_x = max(avail.left(), min(frame.left(), max_x))
+            target_y = max(avail.top(), min(frame.top(), max_y))
+            self.move(target_x, target_y)
+
+    def _clamp_initial_frame_on_screen(self) -> None:
+        """表示直後のフレーム確定・異種 DPI 適用後にタイトルバー見切れを最終補正する."""
+        if not self.isVisible() or self.isMaximized() or self.isFullScreen():
+            return
+        self.ensure_visible_on_screen(center=False, resize_to_fit=False)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """初回表示時に画面中央かつ利用可能領域内へ収まる位置へ安全配置する."""
+        super().showEvent(event)
+        if not self._initial_position_applied and not event.spontaneous():
+            self._initial_position_applied = True
+            self.ensure_visible_on_screen(center=True, resize_to_fit=True)
+            QTimer.singleShot(0, self, self._clamp_initial_frame_on_screen)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         """ウィンドウ終了時にシグナル購読解除と外部リソース停止を安全に実行する (CN-APP-003)."""
         if self._mcp_dialog is not None and self._mcp_dialog.isVisible():
             self._mcp_dialog.reject()
+        if self._persona_profile_dialog is not None and self._persona_profile_dialog.isVisible():
+            self._persona_profile_dialog.reject()
         self._bridge.dispose()
         if not self._closed_once:
             self._closed_once = True

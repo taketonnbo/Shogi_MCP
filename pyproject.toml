@@ -32,6 +32,7 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/shogi_mcp"]
+artifacts = ["src/shogi_mcp/assets/**"]
 
 [tool.ruff]
 target-version = "py313"

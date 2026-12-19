@@ -5,7 +5,16 @@ from __future__ import annotations
 from functools import partial
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QEnterEvent, QFont, QFontMetricsF, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import (
+    QEnterEvent,
+    QFont,
+    QFontMetricsF,
+    QIcon,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from shogi_mcp.domain import HAND_PIECE_ORDER, CapturedPieces, PieceType
@@ -192,6 +201,7 @@ class CapturedPiecesWidget(QFrame):
     """木目調駒台上に持ち駒を表示し、人間の手番中のみ打ち駒選択を受け付けるウィジェット."""
 
     piece_selected = Signal(object)
+    persona_icon_clicked = Signal()
 
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -204,6 +214,15 @@ class CapturedPiecesWidget(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 6)
         layout.setSpacing(6)
+
+        self.persona_avatar_button = QPushButton("", self)
+        self.persona_avatar_button.setProperty("btnRole", "komadaiAvatar")
+        self.persona_avatar_button.setFixedSize(24, 24)
+        self.persona_avatar_button.setIconSize(QSize(20, 20))
+        self.persona_avatar_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.persona_avatar_button.setVisible(False)
+        self.persona_avatar_button.clicked.connect(self.persona_icon_clicked.emit)
+        layout.addWidget(self.persona_avatar_button)
 
         self._title_label = QLabel(title, self)
         self._title_label.setProperty("labelRole", "komadaiTitle")
@@ -226,9 +245,26 @@ class CapturedPiecesWidget(QFrame):
         """現在選択中の持ち駒種を返す."""
         return self._selected_piece
 
+    @property
+    def title_text(self) -> str:
+        """現在の持ち駒パネル見出し文字列を返す."""
+        return self._title_label.text()
+
     def set_title(self, title: str) -> None:
         """持ち駒パネルの見出しを更新する."""
         self._title_label.setText(title)
+
+    def set_persona_avatar(self, pixmap: QPixmap | None, *, tooltip: str = "") -> None:
+        """相手駒台ヘッダー左横のミニ丸形アイコンを設定する（None で非表示）."""
+        if pixmap is None or pixmap.isNull():
+            self.persona_avatar_button.setIcon(QIcon())
+            self.persona_avatar_button.setToolTip("")
+            self.persona_avatar_button.setVisible(False)
+            return
+        self.persona_avatar_button.setIcon(QIcon(pixmap))
+        self.persona_avatar_button.setToolTip(tooltip)
+        self.persona_avatar_button.setAccessibleName(tooltip)
+        self.persona_avatar_button.setVisible(True)
 
     def update_captured(
         self,

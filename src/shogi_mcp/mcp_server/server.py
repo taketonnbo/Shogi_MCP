@@ -14,6 +14,7 @@ from shogi_mcp.application import GameApplicationService
 from shogi_mcp.domain import Participant, ShogiError
 from shogi_mcp.mcp_server.schemas import (
     build_game_state_next_action,
+    serialize_agent_persona,
     serialize_chat_message,
     serialize_game_state,
     serialize_legal_moves,
@@ -51,6 +52,15 @@ _SERVER_INSTRUCTIONS = (
     "- `game_finished` / `server_shutdown` / `cancelled`: ここで待機ループを終了する"
     "（`game_finished` 時は必要に応じて `send_chat_message` で"
     "感想メッセージを送ってから終了してよい）。"
+    "【キャラクター対話ロールプレイ指針】"
+    "`get_game_state` の `agent_persona` や `wait_for_turn` の `game_state.agent_persona` が "
+    "`null` でない場合は、"
+    "`send_chat_message` や `make_move` の `comment` で `agent_persona.name` および "
+    "`agent_persona.roleplay_instruction` に従い、そのキャラクターの性格・口調になりきって"
+    "自然なテンポで人間と対話してください。"
+    "`agent_persona` が `null` の場合はキャラクター指定なしとして自然な口調で対話してください。"
+    "ただし、いかなるキャラクター設定であっても将棋ルール厳守・合法手選択および "
+    "`wait_for_turn` 待機継続プロトコルを最優先とします。"
 )
 
 _MAX_WAIT_TIMEOUT_SEC = 3600.0
@@ -74,7 +84,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         name="get_game_state",
         description=(
             "現在の将棋盤面（人間可読テキストと SFEN）・双方の持ち駒・手番・手数・"
-            "直前の指し手・対局ステータス・終局結果・直近の対話メッセージを取得します。"
+            "直前の指し手・対局ステータス・終局結果・直近の対話メッセージ・設定中キャラクター"
+            "（`agent_persona`）を取得します。"
+            "`agent_persona` が `null` でない場合は、以降のすべてのチャット・コメントで必ず "
+            "`agent_persona.roleplay_instruction` の性格・口調になりきって対話してください。"
             "確認の結果 `is_agent_turn` が `false`（人間の手番）かつ未終局"
             "（`status != 'finished'`）の場合は、MCP クライアント側へ応答終了せず、"
             "必要なら `send_chat_message` で挨拶した直後に即座に `wait_for_turn` を"
@@ -97,7 +110,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         name="make_move",
         description=(
             "エージェントの手番で USI 形式の指し手（例: '7g7f', '8h2b+', 'P*5e'）を着手します。"
-            "任意の対話コメントを添えられます。非合法手や手番違反時は局面を変更せず、"
+            "任意の対話コメントを添えられます（`agent_persona` が設定されている場合は通常の AI "
+            "口調を使わず、必ず `agent_persona.roleplay_instruction` の口調・性格になりきって "
+            "`comment` を作成してください）。非合法手や手番違反時は局面を変更せず、"
             "拒否理由と現在局面の合法手一覧を返却します。"
             "着手成功後（`accepted == true` かつ `game_state.status != 'finished'`）は、"
             "MCP クライアント側へ応答終了せず即座に `wait_for_turn` を呼び出して"
@@ -131,7 +146,11 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
 
     @mcp.tool(
         name="resign",
-        description="エージェントが投了し、エージェントの負けとして終局を確定します。",
+        description=(
+            "エージェントが投了し、エージェントの負けとして終局を確定します。"
+            "`agent_persona` が設定されている場合は、投了時の `comment` も必ずそのキャラクターの"
+            "口調・性格になりきって作成してください。"
+        ),
     )
     def resign(comment: str = "") -> dict[str, Any]:
         try:
@@ -153,7 +172,11 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         name="wait_for_turn",
         description=(
             "人間の着手またはエージェント先手での新規対局開始により、エージェントの手番が到来するまで"
-            "非ブロッキング待機し、最新局面・合法手一覧・人間の直前コメントを自動返却します。"
+            "非ブロッキング待機し、最新局面・合法手一覧・人間の直前コメント・設定中キャラクター"
+            "（`agent_persona`）を自動返却します。"
+            "`agent_persona` が `null` でない場合は、通常の AI 口調を使わず必ず "
+            "`agent_persona.roleplay_instruction` の口調・性格になりきって返信・コメントを作成"
+            "してください。"
             "初回待機時・`turn_arrived`・`chat_received`・`game_restarted`・`timeout` の"
             "いずれの場合も、`game_finished` / `server_shutdown` / `cancelled` に到達するまで"
             "MCP クライアント側へ返答して待機ループを終了してはなりません。"
@@ -208,6 +231,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "対局中いつでも人間へ対話メッセージを送信します。"
             "盤面・持ち駒・手番・手数・対局結果には一切影響しません。"
+            "`agent_persona` が設定されている場合は通常の AI 口調を絶対に使わず、必ず "
+            "`agent_persona.roleplay_instruction` のキャラクター性格・一人称・口調になりきって "
+            "`message` を作成してください。"
             "送信完了後も対局継続中（未終局）であれば、MCP クライアント側へ応答終了せず"
             "即座に `wait_for_turn` を呼び出して待機を継続してください。"
         ),
@@ -219,6 +245,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             return {
                 "accepted": True,
                 "message": serialize_chat_message(chat_msg),
+                "agent_persona": serialize_agent_persona(snapshot.agent_persona),
                 "next_action": build_game_state_next_action(snapshot),
             }
         except ValueError as exc:
