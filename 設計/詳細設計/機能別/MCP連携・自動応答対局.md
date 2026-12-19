@@ -71,7 +71,7 @@ sequenceDiagram
 - **非ブロッキング待機・チャット即時通知とキャンセル伝播**:
   - `wait_for_turn` は `asyncio.to_thread` で `GameApplicationService.wait_for_agent_turn` を実行し、MCP サーバの `asyncio` イベントループおよび GUI メインスレッドをブロックしない。
   - `GameApplicationService.send_chat` が `Participant.HUMAN` のメッセージを追加した際は `Condition.notify_all()` で待機スレッドを即座に起床させ、`SERVER_SHUTDOWN` / `CANCELLED` / `GAME_RESTARTED` / `GAME_FINISHED` / `TURN_ARRIVED` より低い優先度で `TurnWaitStatus.CHAT_RECEIVED` と未読人間メッセージ一覧を返却する（エージェント既読インデックス `_agent_seen_chat_index` により既読メッセージの再通知・エージェント自身の発言による誤起床・再待機間の連続送信取りこぼしを防止する）。
-  - `_SERVER_INSTRUCTIONS` および `wait_for_turn` のツール説明に、`status == "chat_received"` 受信時は `make_move` を呼ばずに `send_chat_message` で返信後に再び `wait_for_turn` へ戻る応答フローを明記する。
+  - `_SERVER_INSTRUCTIONS`・各公開ツール（`get_game_state` / `make_move` / `send_chat_message` / `wait_for_turn`）の `description`・`GameApplicationService.wait_for_agent_turn` の `reason` および `schemas.py` の `next_action` 案内フィールドに、初回接続時の人間手番待ち・着手／チャット送信後・`turn_arrived`・`chat_received`・`game_restarted`（人間先手／エージェント先手）・`timeout` 各ケースで MCP クライアント側へ応答終了せず `wait_for_turn` 待機ループを維持する行動指針を明記する（`game_finished` / `server_shutdown` / `cancelled` 到達時のみ待機ループを終了する）。
   - クライアント切断やタスクキャンセル時は `except BaseException` で `cancel_event.set()` を発火し、待機スレッドを最大 0.1 秒以内に終了させる。
 - **ネットワーク閉域と Windows 排他ポート**:
   - `validate_bind_host` および `validate_bridge_url` はホスト名を小文字正規化したうえで、明示許可なしではループバック（`127.0.0.1`, `localhost`, `::1`）以外を拒否する（小文字正規化により MCP SDK の DNS Rebinding 保護を有効維持する）。
@@ -92,10 +92,10 @@ sequenceDiagram
 
 | ツール名 | 主な入力 | 返却概要 |
 | :--- | :--- | :--- |
-| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話 |
+| `get_game_state` | `chat_limit: int = 20` | 盤面テキスト・SFEN・持ち駒・手番・手数・直前手・ステータス・終局結果・直近対話・次アクション案内（`next_action`） |
 | `get_legal_moves` | なし | 現在局面の全合法手 USI 配列と件数 |
-| `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
+| `make_move` | `move_usi: str`, `comment: str = ""` | 合法時は `accepted=true`＋`next_action`＋更新後状態、非合法／手番違反／終局時は `accepted=false`＋`error_code`＋`reason`＋`legal_moves` |
 | `resign` | `comment: str = ""` | エージェント投了による終局確定と更新後状態。終局済み時は `accepted=false`＋`error_code: "game_already_finished"` |
-| `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `chat_received` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout` / `invalid_parameter`）・`reason`・最新状態・`legal_moves`・`recent_human_messages` |
-| `send_chat_message` | `message: str` | 局面非干渉で対話メッセージを追加し送信結果を返却。空白のみは `accepted=false`＋`error_code: "invalid_message"` |
+| `wait_for_turn` | `timeout_sec: float = 120.0`, `expected_game_id: int \| None = None` | `status`（`turn_arrived` / `chat_received` / `game_finished` / `game_restarted` / `server_shutdown` / `cancelled` / `timeout` / `invalid_parameter`）・`reason`・`next_action`・最新状態・`legal_moves`・`recent_human_messages` |
+| `send_chat_message` | `message: str` | 局面非干渉で対話メッセージを追加し送信結果（`accepted=true`＋`message`＋`next_action`）を返却。空白のみは `accepted=false`＋`error_code: "invalid_message"` |
 | `get_chat_messages` | `limit: int = 20` | 時系列順の対話履歴と件数 |

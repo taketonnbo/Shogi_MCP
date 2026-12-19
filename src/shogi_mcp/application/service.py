@@ -348,13 +348,26 @@ class GameApplicationService:
                     recent_human = tuple(
                         m for m in snap.chat_messages if m.sender is Participant.HUMAN
                     )
-                    if (not snap.is_finished) and snap.current_participant is Participant.AGENT:
+                    if snap.is_finished:
+                        assert snap.result is not None
+                        reason = (
+                            f"新規対局が開始され既に終局しています: {snap.result.summary_ja} "
+                            "必要に応じて `send_chat_message` で感想を送ったあと待機ループを"
+                            "終了してください。"
+                        )
+                    elif snap.current_participant is Participant.AGENT:
                         reason = (
                             "新規対局が開始され、エージェントの先手番になりました。"
-                            "初手を着手してください。"
+                            "ユーザーへ応答して終了せず、初手を `make_move` で着手したあと、"
+                            "続けて `wait_for_turn` を呼び出して待機へ戻ってください。"
                         )
                     else:
-                        reason = "新規対局が開始されたため待機を解除しました。"
+                        reason = (
+                            "新規対局が開始され、人間の手番になりました。"
+                            "待機を終了してユーザーへ返答せず、必要なら `send_chat_message` で"
+                            "挨拶したうえで即座に `wait_for_turn` を再呼び出しして"
+                            "人間の初手を待機してください。"
+                        )
                     return TurnWaitOutcome(
                         status=TurnWaitStatus.GAME_RESTARTED,
                         snapshot=snap,
@@ -388,7 +401,12 @@ class GameApplicationService:
                     return TurnWaitOutcome(
                         status=TurnWaitStatus.TURN_ARRIVED,
                         snapshot=snap,
-                        reason="エージェントの手番です。合法手から次の指し手を選択してください。",
+                        reason=(
+                            "エージェントの手番です。合法手から次の指し手を選んで"
+                            " `make_move`（または `resign`）を実行し、未終局であれば"
+                            "ユーザーへ応答終了せず即座に `wait_for_turn` を呼び出して"
+                            "次の手番を待機してください。"
+                        ),
                         recent_human_messages=new_human,
                     )
 
@@ -405,8 +423,9 @@ class GameApplicationService:
                         reason=(
                             "人間の手番中に人間から新しい対話メッセージが届きました。"
                             "現在は人間の手番のため `make_move` は呼ばず、"
-                            "`send_chat_message` で返答したあと再び `wait_for_turn` を"
-                            "呼び出して手番を待機してください。"
+                            "MCP クライアント側へ返答終了せずに `send_chat_message` で"
+                            "アプリ内へ返答したあと、即座に `wait_for_turn` を"
+                            "再呼び出しして手番を待機してください。"
                         ),
                         recent_human_messages=unread_human,
                     )
@@ -418,7 +437,11 @@ class GameApplicationService:
                         return TurnWaitOutcome(
                             status=TurnWaitStatus.TIMEOUT,
                             snapshot=self._build_snapshot_locked(),
-                            reason="手番待機がタイムアウトしました。再度待機してください。",
+                            reason=(
+                                "手番待機がタイムアウトしましたが対局は継続中です。"
+                                "待機を終了してユーザーへ返答せず、即座に `wait_for_turn` を"
+                                "再呼び出しして待機を継続してください。"
+                            ),
                         )
                     wait_slice = min(remaining, 0.1) if cancel_event is not None else remaining
                 else:

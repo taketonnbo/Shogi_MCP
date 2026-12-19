@@ -346,6 +346,8 @@ async def test_mcp_http_chat_received_during_human_turn_and_continue_wait() -> N
                 t_chat.cancel()
 
             assert chat_wait["status"] == "chat_received"
+            assert "send_chat_message" in chat_wait["next_action"]
+            assert "wait_for_turn" in chat_wait["next_action"]
             assert chat_wait["game_state"]["status"] == "human_turn"
             assert chat_wait["game_state"]["is_agent_turn"] is False
             assert chat_wait["game_state"]["move_number"] == 0
@@ -651,3 +653,152 @@ async def test_unknown_and_expired_session_id_post_never_notifies_connected() ->
                 assert not any(ev.agent_connected for ev in observed)
         finally:
             unsub()
+
+
+async def test_mcp_instructions_tool_descriptions_and_next_action_guidance() -> None:
+    """初回接続・新規対局・タイムアウト・着手・チャット後の待機継続ガイダンスを検証する (#57)."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            # 1. initialize の instructions に自律待機継続ルールと各ステータス指針がある
+            init_res = await session.initialize()
+            assert init_res.instructions is not None
+            for keyword in (
+                "wait_for_turn",
+                "get_game_state",
+                "send_chat_message",
+                "make_move",
+                "turn_arrived",
+                "chat_received",
+                "game_restarted",
+                "timeout",
+                "game_finished",
+            ):
+                assert keyword in init_res.instructions
+
+            # 2. 各公開ツールの description に wait_for_turn 継続指示が含まれる
+            tools_res = await session.list_tools()
+            tools_by_name = {t.name: t for t in tools_res.tools}
+            for tool_name in (
+                "get_game_state",
+                "make_move",
+                "send_chat_message",
+                "wait_for_turn",
+            ):
+                desc = tools_by_name[tool_name].description
+                assert desc is not None
+                assert "wait_for_turn" in desc
+            wait_desc = tools_by_name["wait_for_turn"].description
+            assert wait_desc is not None
+            assert "game_restarted" in wait_desc
+            assert "timeout" in wait_desc
+            assert "chat_received" in wait_desc
+
+            # 3. get_game_state（人間手番・未終局）で next_action が wait_for_turn を案内する
+            state_human = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state_human["status"] == "human_turn"
+            assert state_human["is_agent_turn"] is False
+            assert "wait_for_turn" in state_human["next_action"]
+
+            # 4. send_chat_message（未終局・人間手番）でも next_action が wait_for_turn を案内する
+            chat_res = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "よろしくお願いします！"})
+            )
+            assert chat_res["accepted"] is True
+            assert "wait_for_turn" in chat_res["next_action"]
+
+            # 5. wait_for_turn の timeout 時に reason / next_action が待機継続を案内する
+            timeout_res = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": 0.02})
+            )
+            assert timeout_res["status"] == "timeout"
+            assert "wait_for_turn" in timeout_res["reason"]
+            assert "wait_for_turn" in timeout_res["next_action"]
+
+            # 6. wait_for_turn の game_restarted（人間先手）で再待機を案内する
+            t_human_restart = threading.Timer(
+                0.05, lambda: svc.start_new_game(human_turn=Turn.SENTE, force=True)
+            )
+            t_human_restart.start()
+            try:
+                restarted_human = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_human_restart.cancel()
+            assert restarted_human["status"] == "game_restarted"
+            assert restarted_human["game_state"]["is_agent_turn"] is False
+            assert "wait_for_turn" in restarted_human["reason"]
+            assert "wait_for_turn" in restarted_human["next_action"]
+
+            # 7. game_restarted（エージェント先手）で make_move -> wait_for_turn を案内する
+            t_agent_restart = threading.Timer(
+                0.05, lambda: svc.start_new_game(human_turn=Turn.GOTE, force=True)
+            )
+            t_agent_restart.start()
+            try:
+                restarted_agent = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_agent_restart.cancel()
+            assert restarted_agent["status"] == "game_restarted"
+            assert restarted_agent["game_state"]["is_agent_turn"] is True
+            assert "make_move" in restarted_agent["reason"]
+            assert "wait_for_turn" in restarted_agent["reason"]
+            assert "make_move" in restarted_agent["next_action"]
+            assert "wait_for_turn" in restarted_agent["next_action"]
+
+            # 8. make_move 成功後（未終局）に next_action が wait_for_turn を案内する
+            move_res = _extract_payload(
+                await session.call_tool("make_move", {"move_usi": "7g7f", "comment": "初手です"})
+            )
+            assert move_res["accepted"] is True
+            assert move_res["game_state"]["status"] == "human_turn"
+            assert "wait_for_turn" in move_res["next_action"]
+
+            # 9. 人間の着手による turn_arrived 時の reason / next_action を確認
+            t_human_move = threading.Timer(0.05, lambda: svc.apply_move(Participant.HUMAN, "3c3d"))
+            t_human_move.start()
+            try:
+                turn_res = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_human_move.cancel()
+            assert turn_res["status"] == "turn_arrived"
+            assert "make_move" in turn_res["reason"]
+            assert "wait_for_turn" in turn_res["reason"]
+            assert "make_move" in turn_res["next_action"]
+            assert "wait_for_turn" in turn_res["next_action"]
+
+            # 10. 終局後（resign）の get_game_state / wait_for_turn では終了案内となる
+            resign_res = _extract_payload(await session.call_tool("resign", {}))
+            assert resign_res["accepted"] is True
+            finished_wait = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": 1.0})
+            )
+            assert finished_wait["status"] == "game_finished"
+            assert "終了" in finished_wait["next_action"]
+            assert "wait_for_turn" not in finished_wait["next_action"]
+
+            # 11. 古い expected_game_id で新対局が既に終局済みの場合も終了案内となる
+            stale_finished = _extract_payload(
+                await session.call_tool(
+                    "wait_for_turn", {"timeout_sec": 1.0, "expected_game_id": 1}
+                )
+            )
+            assert stale_finished["status"] == "game_restarted"
+            assert "終了" in stale_finished["reason"]
+            assert "終了" in stale_finished["next_action"]
+            assert "wait_for_turn" not in stale_finished["next_action"]
+
+            # 12. invalid_parameter 時も next_action で再呼び出しを案内する
+            invalid_wait = _extract_payload(
+                await session.call_tool("wait_for_turn", {"timeout_sec": -1.0})
+            )
+            assert invalid_wait["status"] == "invalid_parameter"
+            assert "wait_for_turn" in invalid_wait["next_action"]

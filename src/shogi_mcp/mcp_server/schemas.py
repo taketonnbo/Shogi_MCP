@@ -4,8 +4,68 @@ from __future__ import annotations
 
 from typing import Any
 
-from shogi_mcp.application import GameSnapshot, TurnWaitOutcome
+from shogi_mcp.application import GameSnapshot, TurnWaitOutcome, TurnWaitStatus
 from shogi_mcp.domain import CapturedPieces, ChatMessage, Participant, format_captured_ja
+
+
+def build_game_state_next_action(snapshot: GameSnapshot) -> str:
+    """現在局面に応じたエージェントの次アクション案内を生成する."""
+    if snapshot.is_finished:
+        return (
+            "対局は終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
+            "待機ループを終了してください。"
+        )
+    if snapshot.current_participant is Participant.AGENT:
+        return (
+            "現在エージェントの手番です。合法手から選んで `make_move`（または `resign`）を"
+            "実行し、未終局であれば直後に `wait_for_turn` を呼び出して待機を継続してください。"
+        )
+    return (
+        "現在人間の手番です。MCP クライアント側へ返答して終了せず、必要なら "
+        "`send_chat_message` で挨拶・会話した直後に即座に `wait_for_turn` を呼び出して"
+        "待機を継続してください。"
+    )
+
+
+def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
+    """待機結果ステータスに応じたエージェントの次アクション案内を生成する."""
+    status = outcome.status
+    if status is TurnWaitStatus.TURN_ARRIVED:
+        return (
+            "合法手から選択して `make_move`（または `resign`）を実行し、未終局であれば"
+            "ユーザーへ応答終了せず直後に `wait_for_turn` を再呼び出ししてください。"
+        )
+    if status is TurnWaitStatus.CHAT_RECEIVED:
+        return (
+            "`make_move` は呼ばず、MCP クライアント側へ返答終了せずに `send_chat_message` で"
+            "アプリ内へ返信した直後に即座に `wait_for_turn` を再呼び出ししてください。"
+        )
+    if status is TurnWaitStatus.GAME_RESTARTED:
+        if outcome.snapshot.is_finished:
+            return (
+                "新規対局は既に終局しています。必要に応じて `send_chat_message` で感想を送った"
+                "あと待機ループを終了してください。"
+            )
+        if outcome.snapshot.current_participant is Participant.AGENT:
+            return (
+                "MCP クライアント側へ返答して終了せず、初手を `make_move` で着手した直後に "
+                "`wait_for_turn` を呼び出して待機を継続してください。"
+            )
+        return (
+            "MCP クライアント側へ返答して終了せず、必要なら `send_chat_message` で挨拶した"
+            "直後に即座に `wait_for_turn` を再呼び出しして人間の初手を待機してください。"
+        )
+    if status is TurnWaitStatus.TIMEOUT:
+        return (
+            "対局は継続中です。MCP クライアント側へ返答して終了せず、即座に "
+            "`wait_for_turn` を再呼び出しして待機を継続してください。"
+        )
+    if status is TurnWaitStatus.GAME_FINISHED:
+        return (
+            "対局が終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
+            "待機ループを終了してください。"
+        )
+    return "待機ループを終了してください。"
 
 
 def serialize_captured(captured: CapturedPieces) -> dict[str, int]:
@@ -83,6 +143,7 @@ def serialize_game_state(
         },
         "result": result_payload,
         "recent_chat": recent_chat,
+        "next_action": build_game_state_next_action(snapshot),
     }
 
 
@@ -128,6 +189,7 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
     return {
         "status": outcome.status.value,
         "reason": outcome.reason,
+        "next_action": _build_wait_outcome_next_action(outcome),
         "game_state": serialize_game_state(outcome.snapshot),
         "legal_moves": legal,
         "legal_moves_count": len(legal),
