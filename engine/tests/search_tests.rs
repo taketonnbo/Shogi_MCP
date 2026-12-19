@@ -277,3 +277,99 @@ fn checkmate_position_returns_none_best_move() {
     assert_eq!(res.best_move, None);
     assert!(res.lines.is_empty());
 }
+
+#[test]
+fn regression_pre_stopped_small_node_budget_pv_legality_and_repetition_mate_guard() {
+    use shogi_mcp_engine::search::limits::{MAX_EVAL_SCORE, SearchControl, clamp_eval};
+    use shogi_mcp_engine::search::{MAX_TT_MB, TranspositionTable, find_mate_in_3};
+
+    // 1. Pre-set stop_flag returns legal fallback immediately with 0 nodes
+    let start = Position::startpos();
+    let start_legal = generate_legal_moves(&start);
+    let mut searcher = Searcher::new(2);
+    let res_pre_stop = searcher.search(
+        &start,
+        SearchLimits {
+            max_depth: 6,
+            max_nodes: None,
+            max_time_ms: Some(5_000),
+            multi_pv: 2,
+            use_book: false,
+        },
+        Arc::new(AtomicBool::new(true)),
+    );
+    assert_eq!(res_pre_stop.nodes, 0);
+    assert_eq!(res_pre_stop.lines.len(), 2);
+    assert!(
+        res_pre_stop
+            .best_move
+            .is_some_and(|m| start_legal.contains(&m))
+    );
+
+    // 2. Bounded node budget on a midgame position with many checking drops (no mate-in-3)
+    // must still complete depth >= 1 (mate solver's sub-budget must not starve main search)
+    let midgame = Position::from_sfen(
+        "lnsg3nl/1r3kg2/p1pppp1pp/1p4p2/9/2P3P2/PP1PPP2P/1B3S1R1/LNSGK1GNL b GS 20",
+    )
+    .unwrap();
+    let res_small_nodes = searcher.search(
+        &midgame,
+        SearchLimits::with_nodes(2_500),
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert!(
+        res_small_nodes.depth >= 1,
+        "depth-1 should complete under bounded node budget"
+    );
+    assert!(res_small_nodes.best_move.is_some());
+    // Verify entire PV is legally playable step by step
+    let mut trace_pos = midgame.clone();
+    for &mv in &res_small_nodes.lines[0].pv {
+        let step_legal = generate_legal_moves(&trace_pos);
+        assert!(step_legal.contains(&mv), "PV contains illegal move {mv}");
+        trace_pos.make_move(mv);
+    }
+
+    // 3. Static eval clamp and TT memory clamping bounds
+    assert_eq!(clamp_eval(100_000), MAX_EVAL_SCORE);
+    assert_eq!(clamp_eval(-100_000), -MAX_EVAL_SCORE);
+    let tt_min = TranspositionTable::new(0);
+    assert!(tt_min.memory_bytes() <= 1024 * 1024);
+    assert!(tt_min.capacity() >= 1);
+    const { assert!(MAX_TT_MB == 256) };
+
+    // 4. Mate-in-3 solver must not treat a perpetual-check repetition line as forced mate
+    let mut rep_pos = Position::from_sfen("2p1kp3/5R3/3GG4/9/9/9/9/9/4K4 b - 1").unwrap();
+    let first = rep_pos.parse_usi_move("4b5b").unwrap();
+    rep_pos.make_move(first);
+    let cycle = ["5a6a", "5b6b", "6a5a", "6b5b"];
+    for _ in 0..2 {
+        for usi in cycle {
+            let mv = rep_pos.parse_usi_move(usi).unwrap();
+            rep_pos.make_move(mv);
+        }
+    }
+    // Advance White's 3rd escape so Black's next 6b5b would trigger 4th perpetual check (foul!)
+    for usi in ["5a6a", "5b6b", "6a5a"] {
+        let mv = rep_pos.parse_usi_move(usi).unwrap();
+        rep_pos.make_move(mv);
+    }
+    let limits = SearchLimits::with_nodes(5_000);
+    let mut ctrl = SearchControl::new(&limits, Arc::new(AtomicBool::new(false)));
+    let found = find_mate_in_3(&mut rep_pos, &mut ctrl);
+    let foul_move = rep_pos.parse_usi_move("6b5b").unwrap();
+    assert_ne!(
+        found.as_ref().and_then(|pv| pv.first()).copied(),
+        Some(foul_move),
+        "mate solver must reject the perpetual-check repetition move 6b5b"
+    );
+    assert_eq!(
+        found
+            .as_ref()
+            .and_then(|pv| pv.first())
+            .map(|m| m.to_usi())
+            .as_deref(),
+        Some("5c5b"),
+        "mate solver should still find the non-repeating genuine mate 5c5b"
+    );
+}
