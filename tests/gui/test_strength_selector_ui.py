@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtWidgets import QApplication
 
 from shogi_mcp.application import (
     EngineSettingsStore,
@@ -13,7 +14,12 @@ from shogi_mcp.application import (
     StrengthLevel,
 )
 from shogi_mcp.domain import Participant, Turn
-from shogi_mcp.gui import ShogiMainWindow, StrengthSelectorWidget
+from shogi_mcp.gui import (
+    McpConnectionInfo,
+    NewGameDialog,
+    ShogiMainWindow,
+    StrengthSelectorWidget,
+)
 
 
 def _current_level(widget: Any) -> StrengthLevel:
@@ -136,3 +142,80 @@ def test_main_window_strength_selector_sync_persistence_and_non_destructive_swit
     finally:
         window.close()
         service.shutdown()
+
+
+def test_game_header_fits_narrow_screen_and_keeps_move_info_visible(qtbot: Any) -> None:
+    """AI 接続済み＋応答待ち状態でも 1120px で直前手が見切れず 960px 画面へ収縮できること."""
+    mcp_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="Claude Desktop",
+        active_session_count=1,
+    )
+    service = GameApplicationService(initial_human_turn=Turn.GOTE)
+    window = ShogiMainWindow(service, mcp_info=mcp_info)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+    QApplication.processEvents()
+
+    try:
+        # 既定サイズ 1120x760 で move_info_label と強さセレクタの双方が十分な幅で表示されること
+        window.resize(1120, 760)
+        QApplication.processEvents()
+        assert window.move_info_label.isVisible()
+        assert window.move_info_label.width() >= 100
+        assert window.game_strength_selector.isVisible()
+
+        # 狭小画面 (960x640) へも最小幅超過なく収縮できること
+        small_avail = QRect(0, 0, 960, 640)
+        window.ensure_visible_on_screen(
+            center=True,
+            resize_to_fit=True,
+            available_geometry=small_avail,
+        )
+        QApplication.processEvents()
+        assert window.width() <= small_avail.width()
+        assert window.move_info_label.width() >= 100
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_new_game_dialog_strength_selection_accept_and_cancel(qtbot: Any) -> None:
+    """`NewGameDialog` での強さ変更（確定／キャンセル）が期待通り反映されること."""
+    dlg = NewGameDialog(
+        default_turn=Turn.SENTE,
+        initial_strength_level=StrengthLevel.TAKE,
+    )
+    qtbot.addWidget(dlg)
+    dlg.show()
+
+    assert _current_level(dlg.strength_selector) is StrengthLevel.TAKE
+    qtbot.mouseClick(
+        dlg.strength_selector.button_for(StrengthLevel.MATSU),
+        Qt.MouseButton.LeftButton,
+    )
+    assert dlg.selected_strength_level is StrengthLevel.MATSU
+
+    # キャンセル時は reject される
+    qtbot.mouseClick(dlg.cancel_button, Qt.MouseButton.LeftButton)
+    assert dlg.result() == NewGameDialog.DialogCode.Rejected
+
+    # 確定時は選択レベルが取得できる
+    dlg2 = NewGameDialog(
+        default_turn=Turn.GOTE,
+        initial_strength_level=StrengthLevel.TAKE,
+    )
+    qtbot.addWidget(dlg2)
+    dlg2.show()
+    qtbot.mouseClick(
+        dlg2.strength_selector.button_for(StrengthLevel.UME),
+        Qt.MouseButton.LeftButton,
+    )
+    qtbot.mouseClick(dlg2.start_button, Qt.MouseButton.LeftButton)
+    assert dlg2.result() == NewGameDialog.DialogCode.Accepted
+    assert dlg2.selected_strength_level is StrengthLevel.UME

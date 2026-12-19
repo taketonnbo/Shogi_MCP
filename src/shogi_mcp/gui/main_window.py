@@ -154,43 +154,68 @@ class ShogiMainWindow(QMainWindow):
         game_root.setContentsMargins(0, 0, 0, 0)
         game_root.setSpacing(0)
 
-        # 全幅スリムヘッダー: 左(←ホーム・アプリ名) / 中央(手番ピル・手数) / 右(バッジ・操作)
+        # 全幅 2 段スリムヘッダー:
+        # 上段: 左(←ホーム・アプリ名) / 中央(手番ピル) / 右(MCP バッジ・新規対局・投了)
+        # 下段: 左(経過手数・担当手番・直前手) / 右(AI 強さ 梅・竹・松セグメント)
         self.game_header = QFrame(self.game_view)
         self.game_header.setProperty("panelRole", "slimHeader")
-        game_header_layout = QHBoxLayout(self.game_header)
-        game_header_layout.setContentsMargins(10, 6, 12, 6)
-        game_header_layout.setSpacing(6)
+        game_header_root = QVBoxLayout(self.game_header)
+        game_header_root.setContentsMargins(10, 6, 10, 6)
+        game_header_root.setSpacing(4)
+
+        game_header_top = QHBoxLayout()
+        game_header_top.setContentsMargins(0, 0, 0, 0)
+        game_header_top.setSpacing(5)
 
         self.back_to_home_button = QPushButton("← ホーム", self.game_header)
         self.back_to_home_button.setProperty("btnRole", "ghost")
         self.back_to_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_to_home_button.clicked.connect(self.show_home_view)
-        game_header_layout.addWidget(self.back_to_home_button)
+        game_header_top.addWidget(self.back_to_home_button)
 
         self.game_app_icon_label = QLabel("☗", self.game_header)
         self.game_app_icon_label.setProperty("labelRole", "appIcon")
-        game_header_layout.addWidget(self.game_app_icon_label)
+        game_header_top.addWidget(self.game_app_icon_label)
 
         self.game_app_title_label = QLabel("Shogi_MCP", self.game_header)
         self.game_app_title_label.setProperty("labelRole", "headerTitle")
-        game_header_layout.addWidget(self.game_app_title_label)
+        game_header_top.addWidget(self.game_app_title_label)
 
-        game_header_layout.addStretch(1)
+        game_header_top.addStretch(1)
 
         self.turn_status_label = QLabel("あなたの手番", self.game_header)
         self.turn_status_label.setProperty("statusRole", "human_turn")
-        game_header_layout.addWidget(self.turn_status_label)
+        game_header_top.addWidget(self.turn_status_label)
+
+        game_header_top.addStretch(1)
+
+        self.game_mcp_badge = McpStatusBadge(mcp_info, self.game_header)
+        self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
+        game_header_top.addWidget(self.game_mcp_badge)
+
+        self.new_game_button = QPushButton("新規対局", self.game_header)
+        self.new_game_button.setProperty("btnRole", "secondary")
+        self.new_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_game_button.clicked.connect(self._on_new_game_clicked)
+        game_header_top.addWidget(self.new_game_button)
+
+        self.resign_button = QPushButton("投了", self.game_header)
+        self.resign_button.setProperty("btnRole", "danger")
+        self.resign_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resign_button.clicked.connect(self._on_resign_clicked)
+        game_header_top.addWidget(self.resign_button)
+
+        game_header_root.addLayout(game_header_top)
+
+        game_header_sub = QHBoxLayout()
+        game_header_sub.setContentsMargins(4, 0, 0, 0)
+        game_header_sub.setSpacing(8)
 
         self.move_info_label = QLabel("0手目 · あなた=先手", self.game_header)
         self.move_info_label.setProperty("labelRole", "moveCount")
-        self.move_info_label.setMinimumWidth(0)
-        self.move_info_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred,
-        )
-        game_header_layout.addWidget(self.move_info_label, 1)
+        game_header_sub.addWidget(self.move_info_label)
 
-        game_header_layout.addStretch(1)
+        game_header_sub.addStretch(1)
 
         # 対局中常時表示のコンパクト強さセレクタ（梅・竹・松: 非破壊切替 CN-PLAY-008）
         self.game_strength_selector = StrengthSelectorWidget(
@@ -199,23 +224,9 @@ class ShogiMainWindow(QMainWindow):
             parent=self.game_header,
         )
         self.game_strength_selector.strength_level_changed.connect(self._on_strength_level_selected)
-        game_header_layout.addWidget(self.game_strength_selector)
+        game_header_sub.addWidget(self.game_strength_selector)
 
-        self.game_mcp_badge = McpStatusBadge(mcp_info, self.game_header)
-        self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
-        game_header_layout.addWidget(self.game_mcp_badge)
-
-        self.new_game_button = QPushButton("新規対局", self.game_header)
-        self.new_game_button.setProperty("btnRole", "secondary")
-        self.new_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_game_button.clicked.connect(self._on_new_game_clicked)
-        game_header_layout.addWidget(self.new_game_button)
-
-        self.resign_button = QPushButton("投了", self.game_header)
-        self.resign_button.setProperty("btnRole", "danger")
-        self.resign_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.resign_button.clicked.connect(self._on_resign_clicked)
-        game_header_layout.addWidget(self.resign_button)
+        game_header_root.addLayout(game_header_sub)
 
         game_root.addWidget(self.game_header)
 

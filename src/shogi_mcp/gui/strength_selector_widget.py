@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.engine import (
+from shogi_mcp.application import (
     ALL_STRENGTH_LEVELS,
     DEFAULT_STRENGTH_LEVEL,
     StrengthLevel,
