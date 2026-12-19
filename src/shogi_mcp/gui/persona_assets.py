@@ -194,6 +194,14 @@ def _file_cache_signature(path_str: str | None) -> tuple[str, int, int] | None:
         return None
 
 
+def _load_pixmap_from_file(path_str: str) -> QPixmap:
+    """Qt グローバル `QPixmapCache` を経由せず `QImage` から直接 `QPixmap` を読み込む."""
+    image = QImage(path_str)
+    if image.isNull():
+        return QPixmap()
+    return QPixmap.fromImage(image)
+
+
 class PersonaAssetLoader:
     """キャラクターの立ち絵および丸形アイコン `QPixmap` を生成・キャッシュするローダー."""
 
@@ -221,7 +229,7 @@ class PersonaAssetLoader:
             cached = self._avatar_cache.get(file_key)
             if cached is not None:
                 return cached
-            loaded = QPixmap(path_candidate)
+            loaded = _load_pixmap_from_file(path_candidate)
             if not loaded.isNull():
                 pixmap = _make_circular_pixmap(loaded, diameter, dpr=dpr)
                 self._avatar_cache[file_key] = pixmap
@@ -265,7 +273,7 @@ class PersonaAssetLoader:
 
         pixmap: QPixmap | None = None
         if sig is not None and path_candidate is not None:
-            loaded = QPixmap(path_candidate)
+            loaded = _load_pixmap_from_file(path_candidate)
             if not loaded.isNull():
                 target_w = max(1, int(round(size.width() * dpr)))
                 target_h = max(1, int(round(size.height() * dpr)))
