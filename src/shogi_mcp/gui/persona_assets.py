@@ -1,0 +1,293 @@
+"""AI キャラクターの立ち絵・丸形アイコン画像ローダーおよび描画ヘルパー (#63)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QSize, Qt
+from PySide6.QtGui import QFont, QImage, QImageWriter, QPainter, QPainterPath, QPen, QPixmap
+
+from shogi_mcp.application import (
+    PERSONA_ID_CUSTOM,
+    PERSONA_ID_DEFAULT,
+    AgentPersona,
+    AvatarCropRect,
+)
+from shogi_mcp.gui.theme import token_color
+
+
+def compute_crop_source_rect(
+    image_width: int,
+    image_height: int,
+    crop: AvatarCropRect,
+) -> QRectF:
+    """円内に空白が入らないクランプ済み切り抜き正方形領域を元画像座標で算出する."""
+    w = float(max(1, image_width))
+    h = float(max(1, image_height))
+    clamped = crop.clamped()
+    base_side = min(w, h)
+    crop_side = max(1.0, base_side / clamped.zoom)
+    half_side = crop_side * 0.5
+
+    max_dx = max(0.0, (w - crop_side) * 0.5)
+    max_dy = max(0.0, (h - crop_side) * 0.5)
+    cx = (w * 0.5) + (clamped.offset_x * max_dx)
+    cy = (h * 0.5) + (clamped.offset_y * max_dy)
+
+    x0 = max(0.0, min(w - crop_side, cx - half_side))
+    y0 = max(0.0, min(h - crop_side, cy - half_side))
+    return QRectF(x0, y0, crop_side, crop_side)
+
+
+def render_circular_avatar_image(
+    source_image: QImage,
+    crop: AvatarCropRect,
+    *,
+    output_size: int = 256,
+) -> QImage:
+    """立ち絵 `QImage` から指定位置・倍率でアンチエイリアス付き丸形アイコン `QImage` を切り出す."""
+    size = max(16, output_size)
+    result = QImage(size, size, QImage.Format.Format_ARGB32)
+    result.fill(Qt.GlobalColor.transparent)
+    if source_image.isNull() or source_image.width() <= 0 or source_image.height() <= 0:
+        return result
+
+    src_rect = compute_crop_source_rect(source_image.width(), source_image.height(), crop)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    clip_path = QPainterPath()
+    clip_path.addEllipse(QRectF(0.0, 0.0, float(size), float(size)))
+    painter.setClipPath(clip_path)
+    painter.drawImage(QRectF(0.0, 0.0, float(size), float(size)), source_image, src_rect)
+    painter.end()
+    return result
+
+
+def qimage_to_png_bytes(image: QImage) -> bytes:
+    """`QImage` を PNG フォーマットのバイト列へエンコードする."""
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    try:
+        writer = QImageWriter(buf, QByteArray(b"PNG"))
+        if not writer.write(image):
+            raise ValueError(f"画像の PNG エンコードに失敗しました: {writer.errorString()}")
+        return bytes(buf.data().data())
+    finally:
+        buf.close()
+
+
+def _make_circular_pixmap(source: QPixmap, diameter: int, *, dpr: float = 2.0) -> QPixmap:
+    """任意の `QPixmap` を正方形中央クロップ＋アンチエイリアス円形マスクで丸形化する."""
+    px = max(1, int(round(diameter * dpr)))
+    out = QPixmap(px, px)
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    rect = QRectF(0.0, 0.0, float(diameter), float(diameter))
+    clip = QPainterPath()
+    clip.addEllipse(rect)
+    painter.setClipPath(clip)
+
+    sw = float(source.width())
+    sh = float(source.height())
+    side = min(sw, sh)
+    sx = (sw - side) * 0.5
+    sy = (sh - side) * 0.5
+    painter.drawPixmap(rect, source, QRectF(sx, sy, side, side))
+
+    painter.setClipping(False)
+    painter.setPen(QPen(token_color("persona-avatar-ring"), 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+    painter.end()
+    return out
+
+
+def _fallback_glyph(persona: AgentPersona) -> str:
+    if persona.persona_id == PERSONA_ID_DEFAULT:
+        return "☖"
+    name = persona.display_name.strip()
+    if persona.persona_id == PERSONA_ID_CUSTOM:
+        return name[0] if name else "自"
+    return name[0] if name else "棋"
+
+
+def _draw_fallback_avatar(persona: AgentPersona, diameter: int, *, dpr: float = 2.0) -> QPixmap:
+    """画像未設定・欠落時の和モダン調フォールバック丸形アイコンを描画する."""
+    px = max(1, int(round(diameter * dpr)))
+    out = QPixmap(px, px)
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    rect = QRectF(1.0, 1.0, float(diameter) - 2.0, float(diameter) - 2.0)
+    bg_token = (
+        "accent-primary-soft"
+        if persona.persona_id == PERSONA_ID_DEFAULT
+        else "persona-placeholder-bg"
+    )
+    fg_token = (
+        "status-connected-text"
+        if persona.persona_id == PERSONA_ID_DEFAULT
+        else "persona-placeholder-fg"
+    )
+    painter.setBrush(token_color(bg_token))
+    painter.setPen(QPen(token_color("persona-avatar-ring"), 1.2))
+    painter.drawEllipse(rect)
+
+    glyph = _fallback_glyph(persona)
+
+    font = QFont("Yu Gothic UI")
+    font.setBold(True)
+    font.setPixelSize(max(12, int(round(diameter * 0.44))))
+    painter.setFont(font)
+    painter.setPen(token_color(fg_token))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.end()
+    return out
+
+
+def _draw_fallback_standing(persona: AgentPersona, size: QSize, *, dpr: float = 2.0) -> QPixmap:
+    """立ち絵未設定・欠落時の和モダン調プレースホルダーを描画する."""
+    w = max(48, size.width())
+    h = max(64, size.height())
+    out = QPixmap(int(round(w * dpr)), int(round(h * dpr)))
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    rect = QRectF(1.0, 1.0, float(w) - 2.0, float(h) - 2.0)
+    painter.setBrush(token_color("persona-placeholder-bg"))
+    painter.setPen(QPen(token_color("border-default"), 1.0))
+    painter.drawRoundedRect(rect, 8.0, 8.0)
+
+    symbol = "☖" if persona.persona_id == PERSONA_ID_DEFAULT else "画像"
+    font = QFont("Yu Gothic UI")
+    font.setBold(True)
+    font.setPixelSize(max(14, int(round(min(w, h) * 0.28))))
+    painter.setFont(font)
+    painter.setPen(token_color("persona-placeholder-fg"))
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, symbol)
+    painter.end()
+    return out
+
+
+def _file_cache_signature(path_str: str | None) -> tuple[str, int, int] | None:
+    if not path_str:
+        return None
+    try:
+        stat = Path(path_str).stat()
+        return (path_str, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+
+
+def _load_pixmap_from_file(path_str: str) -> QPixmap:
+    """Qt グローバル `QPixmapCache` を経由せず `QImage` から直接 `QPixmap` を読み込む."""
+    image = QImage(path_str)
+    if image.isNull():
+        return QPixmap()
+    return QPixmap.fromImage(image)
+
+
+class PersonaAssetLoader:
+    """キャラクターの立ち絵および丸形アイコン `QPixmap` を生成・キャッシュするローダー."""
+
+    def __init__(self) -> None:
+        self._avatar_cache: dict[tuple[object, ...], QPixmap] = {}
+        self._standing_cache: dict[tuple[object, ...], QPixmap] = {}
+
+    def clear_cache(self) -> None:
+        """保持している画像キャッシュをすべて破棄する."""
+        self._avatar_cache.clear()
+        self._standing_cache.clear()
+
+    def load_avatar_pixmap(
+        self,
+        persona: AgentPersona,
+        diameter: int = 44,
+        *,
+        dpr: float = 2.0,
+    ) -> QPixmap:
+        """指定キャラクターのアンチエイリアス丸形アイコン `QPixmap` を返す."""
+        path_candidate = persona.avatar_image_path or persona.standing_image_path
+        sig = _file_cache_signature(path_candidate)
+        if sig is not None and path_candidate is not None:
+            file_key: tuple[object, ...] = ("file", sig, diameter, dpr)
+            cached = self._avatar_cache.get(file_key)
+            if cached is not None:
+                return cached
+            loaded = _load_pixmap_from_file(path_candidate)
+            if not loaded.isNull():
+                pixmap = _make_circular_pixmap(loaded, diameter, dpr=dpr)
+                self._avatar_cache[file_key] = pixmap
+                return pixmap
+
+        fallback_key: tuple[object, ...] = (
+            "fallback",
+            persona.persona_id,
+            _fallback_glyph(persona),
+            diameter,
+            dpr,
+        )
+        cached_fb = self._avatar_cache.get(fallback_key)
+        if cached_fb is not None:
+            return cached_fb
+
+        pixmap = _draw_fallback_avatar(persona, diameter, dpr=dpr)
+        self._avatar_cache[fallback_key] = pixmap
+        return pixmap
+
+    def load_standing_pixmap(
+        self,
+        persona: AgentPersona,
+        size: QSize,
+        *,
+        dpr: float = 2.0,
+    ) -> QPixmap:
+        """指定キャラクターの立ち絵 `QPixmap`（アスペクト比維持）を返す."""
+        path_candidate = persona.standing_image_path
+        sig = _file_cache_signature(path_candidate)
+        key: tuple[object, ...] = (
+            persona.persona_id,
+            sig,
+            size.width(),
+            size.height(),
+            dpr,
+        )
+        cached = self._standing_cache.get(key)
+        if cached is not None:
+            return cached
+
+        pixmap: QPixmap | None = None
+        if sig is not None and path_candidate is not None:
+            loaded = _load_pixmap_from_file(path_candidate)
+            if not loaded.isNull():
+                target_w = max(1, int(round(size.width() * dpr)))
+                target_h = max(1, int(round(size.height() * dpr)))
+                scaled = loaded.scaled(
+                    target_w,
+                    target_h,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                scaled.setDevicePixelRatio(dpr)
+                pixmap = scaled
+
+        if pixmap is None:
+            pixmap = _draw_fallback_standing(persona, size, dpr=dpr)
+
+        self._standing_cache[key] = pixmap
+        return pixmap
