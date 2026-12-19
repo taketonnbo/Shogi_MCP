@@ -71,7 +71,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [← ホーム] [☗] Shogi_MCP   [あなたの手番(先手)] 12手目·あなた=先手   [●AI] [新規][投了] |
+| [← ホーム] [☗] Shogi_MCP   [あなたの手番(先手)] 2手目·直前手 △3四歩(3三)  [●AI] [新規][投了] |
 +---------------------------------------------+-----------------------------------+
 |  [終局バナー: 終局時のみ上部表示]            | [●] キャラクター名  [小|中|大|特大] |
 |  +---------------------------------------+  | +-------------------------------+ |
@@ -79,7 +79,7 @@ flowchart LR
 |  +---------------------------------------+  | |                    [接続設定] | |
 |  |     9   8   7   6   5   4   3   2   1 |  | +-------------------------------+ |
 |  |   +---+---+---+---+---+---+---+---+---+  | [●] +---------------------+       |
-|  |   | 香| 桂| 銀| 金| 王| 金| 銀| 桂| 香|一| |     | キャラ [3c3d]  12:00|       |
+|  |   | 香| 桂| 銀| 金| 王| 金| 銀| 桂| 香|一| |     | キャラ [△3四歩(3三)] 12:00|       |
 |  |   |   | 飛|   |   |   |   |   | 角|   |二| |     | 3四歩と角道を開ける |       |
 |  |   | 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩| 歩|三| |     +---------------------+       |
 |  |   |   |   | ・|   |   | ・|   |   |   |四|       +-------------------------+ |
@@ -106,7 +106,7 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は左（`← ホーム`・アプリ名）、中央（手番ピル＋手数・直前手）、右（`McpStatusBadge`・`新規対局`・`投了`）のミニマル構成 |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は左（`← ホーム`・アプリ名）、中央（手番ピル＋手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕）、右（`McpStatusBadge`・`新規対局`・`投了`）のミニマル構成 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
 | 手番選択カード・開始／復帰ボタン | `HomeView` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="turnCard"`（`selected="true" / "false"`）, `btnRole="primary"`（「対局を開始する」）, `btnRole="secondary"`（「進行中の対局に戻る」） | 選択中 × ホバー分離。縦スクロール対応。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
@@ -114,7 +114,7 @@ flowchart LR
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画（stretch=1）、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece" / "komadaiAvatar"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*`, `persona-avatar-ring-hover` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側には選択中キャラクター名とクリック可能なミニ丸形アイコンを表示し、自分側は自手番のみ操作有効 |
-| 吹き出し対話チャットパネル・丸形アイコン・文字サイズ切替・一体型コンポーザー・未接続案内バー | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`, `ChatInputEdit`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment" / "chatComposer" / "chatComposerDivider"`, `focused="true" / "false"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody" / "composerHint"`, `badgeRole="moveTag"`, `btnRole="personaHeaderChip" / "personaAvatar" / "fontSizeOption" / "guideAction" / "chatSend"`, `selected="true" / "false"`, `QPlainTextEdit[inputRole="chatInput"]` | 右カラム全体へ配置（棋譜タブなし）。ヘッダー左上に現在キャラのクリック可能丸形アイコン＋キャラ名チップ（長名時は省略表示）、右上に `[小|中|大|特大]` 文字サイズ切替（既定: 中 15px、選択値永続化）。AI 発言吹き出しの左横に直径 36px のクリック可能丸形アイコンを上揃え配置し送信者名へキャラ名を反映。下部に 3 行相当の複数行一体型コンポーザー（プレースホルダー連動）。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示 |
+| 吹き出し対話チャットパネル・丸形アイコン・文字サイズ切替・一体型コンポーザー・未接続案内バー | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`, `ChatInputEdit`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment" / "chatComposer" / "chatComposerDivider"`, `focused="true" / "false"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody" / "composerHint"`, `badgeRole="moveTag"`, `btnRole="personaHeaderChip" / "personaAvatar" / "fontSizeOption" / "guideAction" / "chatSend"`, `selected="true" / "false"`, `QPlainTextEdit[inputRole="chatInput"]` | 右カラム全体へ配置（棋譜タブなし）。ヘッダー左上に現在キャラのクリック可能丸形アイコン＋キャラ名チップ（長名時は省略表示）、右上に `[小|中|大|特大]` 文字サイズ切替（既定: 中 15px、選択値永続化）。AI 発言吹き出しの左横に直径 36px のクリック可能丸形アイコンを上揃え配置し送信者名へキャラ名を反映、コメント付き着手時は日本語将棋表記の指し手タグを表示。下部に 3 行相当の複数行一体型コンポーザー（プレースホルダー連動）。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示 |
 | 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCard" / "overlayMeta"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle"`, `btnRole="primary" / "secondary"` | `game_view` の子ウィジェットとして全面リサイズ追従。終局バッジ・勝敗見出し・終局理由・総手数・3 ボタン（「もう一度対局する」「閉じる」「ホームへ戻る」） |
 
 ---
