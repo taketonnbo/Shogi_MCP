@@ -4,11 +4,13 @@ pub mod bitboard;
 pub mod board;
 pub mod book;
 pub mod eval;
+pub mod level;
 pub mod movegen;
 pub mod position;
 pub mod search;
 pub mod sfen;
 pub mod types;
+pub mod usi;
 pub mod zobrist;
 
 use std::io::{self, BufRead, Write};
@@ -40,17 +42,13 @@ pub struct UsiResponse {
     pub should_quit: bool,
 }
 
-/// Processes a single USI command line and returns the response lines and termination flag.
+/// Processes a single stateless USI command line (`usi` / `isready` / `quit`).
 #[must_use]
 pub fn handle_usi_line(line: &str) -> UsiResponse {
     let command = line.split_whitespace().next().unwrap_or("");
     match command {
         "usi" => UsiResponse {
-            lines: vec![
-                format!("id name {}", engine_id_name()),
-                format!("id author {ENGINE_AUTHOR}"),
-                "usiok".to_string(),
-            ],
+            lines: usi::usi_handshake_lines(),
             should_quit: false,
         },
         "isready" => UsiResponse {
@@ -66,6 +64,20 @@ pub fn handle_usi_line(line: &str) -> UsiResponse {
             should_quit: false,
         },
     }
+}
+
+/// Runs the full stateful USI protocol session over `reader` and `writer` until `quit` or EOF.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if reading from `reader` or writing/flushing to `writer` fails.
+pub fn run_usi_session<R, W>(reader: R, writer: W) -> io::Result<()>
+where
+    R: BufRead,
+    W: Write + Send + 'static,
+{
+    let mut engine = usi::UsiEngine::new();
+    engine.run_loop(reader, writer)
 }
 
 /// Runs the USI command loop over the given buffered reader and writer until `quit` or EOF.
@@ -167,13 +179,24 @@ mod tests {
         let res = handle_usi_line("usi\r\n");
         assert!(!res.should_quit);
         assert_eq!(
-            res.lines,
-            vec![
-                format!("id name {ENGINE_NAME} {ENGINE_VERSION}"),
-                format!("id author {ENGINE_AUTHOR}"),
-                "usiok".to_string(),
-            ]
+            res.lines.first().map(String::as_str),
+            Some(format!("id name {ENGINE_NAME} {ENGINE_VERSION}").as_str())
         );
+        assert_eq!(
+            res.lines.get(1).map(String::as_str),
+            Some(format!("id author {ENGINE_AUTHOR}").as_str())
+        );
+        assert!(
+            res.lines
+                .iter()
+                .any(|l| l.starts_with("option name USI_Hash "))
+        );
+        assert!(
+            res.lines
+                .iter()
+                .any(|l| l.starts_with("option name StrengthLevel "))
+        );
+        assert_eq!(res.lines.last().map(String::as_str), Some("usiok"));
     }
 
     #[test]
@@ -217,14 +240,12 @@ mod tests {
         let text = String::from_utf8(output).expect("output should be valid UTF-8");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines,
-            vec![
-                format!("id name {ENGINE_NAME} {ENGINE_VERSION}"),
-                format!("id author {ENGINE_AUTHOR}"),
-                "usiok".to_string(),
-                "readyok".to_string(),
-            ]
+            lines.first().copied(),
+            Some(format!("id name {ENGINE_NAME} {ENGINE_VERSION}").as_str())
         );
+        assert!(lines.contains(&"usiok"));
+        assert_eq!(lines.last().copied(), Some("readyok"));
+        assert_eq!(lines.iter().filter(|&&l| l == "readyok").count(), 1);
     }
 
     #[test]
