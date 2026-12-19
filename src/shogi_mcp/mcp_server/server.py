@@ -13,6 +13,7 @@ from shogi_mcp import __version__
 from shogi_mcp.application import GameApplicationService
 from shogi_mcp.domain import Participant, ShogiError
 from shogi_mcp.mcp_server.schemas import (
+    build_game_state_next_action,
     serialize_chat_message,
     serialize_game_state,
     serialize_legal_moves,
@@ -22,13 +23,34 @@ from shogi_mcp.mcp_server.schemas import (
 
 _SERVER_INSTRUCTIONS = (
     "Shogi_MCP は人間と対話しながら本将棋を対局するためのローカル MCP サーバです。"
-    "自分の手番を待つには `wait_for_turn` を呼び出してください。"
-    "`status == 'turn_arrived'` で手番が来たら、返却された `legal_moves` の中から USI 形式の"
-    "合法手を選んで `make_move` で着手（任意で `comment` を添付）します。"
-    "人間の手番中に人間からチャットが届いた場合は `status == 'chat_received'` と新規メッセージ"
-    "（`recent_human_messages`）が返却されます。このときは人間の手番のままなので `make_move` は"
-    "呼ばず、`send_chat_message` で返信したあと再び `wait_for_turn` を呼び出して待機に戻ります。"
-    "対局中の会話のみ送りたい場合は `send_chat_message`、投了する場合は `resign` を使用します。"
+    "【自律対局・待機継続ルール（厳守）】"
+    "対局開始時（初回接続時）および対局進行中は、終局（`game_finished`）・サーバ終了"
+    "（`server_shutdown`）・明示的キャンセル（`cancelled`）まで、"
+    "MCP クライアント側のチャットへ応答テキストを返してツール呼び出しループを終了してはなりません。"
+    "挨拶・雑談・感想・コメントは MCP クライアント側への返答ではなく、必ずアプリ内チャットツール"
+    "（`send_chat_message` または `make_move` の `comment`）で送信し、送信後ただちに "
+    "`wait_for_turn` を呼び出して待機を継続してください。"
+    "初回接続時に `get_game_state` で確認した結果、人間の手番（`is_agent_turn == false`）かつ"
+    "未終局だった場合も、ユーザーへ返答して終了せず、必要なら `send_chat_message` で対局挨拶を"
+    "送った直後に即座に `wait_for_turn` を呼び出して人間の初手を待機してください。"
+    "【`wait_for_turn` の返却ステータス別必須アクション】"
+    "- `turn_arrived`: 返却された `legal_moves` から USI 形式の合法手を選択して `make_move`"
+    "（任意で `comment` を添付）または `resign` を実行し、"
+    "未終局（`game_state.status != 'finished'`）であれば"
+    "ユーザーへ応答終了せず即座に `wait_for_turn` を再呼び出しする。"
+    "- `chat_received`: 人間の手番中に新規チャット（`recent_human_messages`）が届いた状態です。"
+    "`make_move` は呼ばず、`send_chat_message` でアプリ内へ返信した直後に即座に "
+    "`wait_for_turn` を再呼び出しする。"
+    "- `game_restarted`: 待機をやめてクライアント側へ返答せず、"
+    "`game_state.is_agent_turn` を確認する。"
+    "`true`（エージェント先手）なら初手を `make_move` で着手して直後に `wait_for_turn`、"
+    "`false`（人間先手）なら必要に応じ `send_chat_message` で挨拶したうえで即座に "
+    "`wait_for_turn` を再呼び出しする。"
+    "- `timeout`: 対局継続中（`game_state.status != 'finished'`）であれば"
+    "ユーザーへ返答して終了せず、即座に `wait_for_turn` を再呼び出しして待機を継続する。"
+    "- `game_finished` / `server_shutdown` / `cancelled`: ここで待機ループを終了する"
+    "（`game_finished` 時は必要に応じて `send_chat_message` で"
+    "感想メッセージを送ってから終了してよい）。"
 )
 
 _MAX_WAIT_TIMEOUT_SEC = 3600.0
@@ -53,6 +75,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "現在の将棋盤面（人間可読テキストと SFEN）・双方の持ち駒・手番・手数・"
             "直前の指し手・対局ステータス・終局結果・直近の対話メッセージを取得します。"
+            "確認の結果 `is_agent_turn` が `false`（人間の手番）かつ未終局"
+            "（`status != 'finished'`）の場合は、MCP クライアント側へ応答終了せず、"
+            "必要なら `send_chat_message` で挨拶した直後に即座に `wait_for_turn` を"
+            "呼び出して待機に入ってください。"
         ),
     )
     def get_game_state(chat_limit: int = 20) -> dict[str, Any]:
@@ -73,6 +99,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "エージェントの手番で USI 形式の指し手（例: '7g7f', '8h2b+', 'P*5e'）を着手します。"
             "任意の対話コメントを添えられます。非合法手や手番違反時は局面を変更せず、"
             "拒否理由と現在局面の合法手一覧を返却します。"
+            "着手成功後（`accepted == true` かつ `game_state.status != 'finished'`）は、"
+            "MCP クライアント側へ応答終了せず即座に `wait_for_turn` を呼び出して"
+            "次の手番・チャットを待機してください。"
         ),
     )
     def make_move(move_usi: str, comment: str = "") -> dict[str, Any]:
@@ -88,6 +117,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             return {
                 "accepted": True,
                 "applied_move": applied_usi,
+                "next_action": build_game_state_next_action(snapshot),
                 "game_state": serialize_game_state(snapshot),
             }
         except ShogiError as exc:
@@ -124,10 +154,14 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "人間の着手またはエージェント先手での新規対局開始により、エージェントの手番が到来するまで"
             "非ブロッキング待機し、最新局面・合法手一覧・人間の直前コメントを自動返却します。"
-            "人間の手番中に人間から新しい対話メッセージが届いた場合は `status == 'chat_received'` "
-            "と新規メッセージ（`recent_human_messages`）を即時返却するため、`make_move` は呼ばずに"
-            "`send_chat_message` で返信したあと再び `wait_for_turn` を呼び出して待機に戻ります。"
-            "待機中に終局・新規対局開始・アプリ終了が発生した場合は終了理由とともに安全に解除されます。"
+            "初回待機時・`turn_arrived`・`chat_received`・`game_restarted`・`timeout` の"
+            "いずれの場合も、`game_finished` / `server_shutdown` / `cancelled` に到達するまで"
+            "MCP クライアント側へ返答して待機ループを終了してはなりません。"
+            "`turn_arrived` 時は `make_move`（または `resign`）後に未終局なら即座に再待機、"
+            "`chat_received` 時は `make_move` を呼ばず `send_chat_message` で返信後に即座に再待機、"
+            "`game_restarted` 時は `game_state.is_agent_turn` が `true` なら初手 `make_move` 後に"
+            "再待機・`false` なら必要に応じ挨拶して即座に再待機、`timeout` 時は未終局なら"
+            "即座に `wait_for_turn` を再呼び出しして待機を継続してください。"
         ),
     )
     async def wait_for_turn(
@@ -145,6 +179,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 "reason": (
                     f"timeout_sec は 0 以上 {_MAX_WAIT_TIMEOUT_SEC:g} 以下の"
                     f"有限数値で指定してください: {timeout_sec}"
+                ),
+                "next_action": (
+                    f"timeout_sec に 0 以上 {_MAX_WAIT_TIMEOUT_SEC:g} 以下の数値を指定して "
+                    "`wait_for_turn` を再呼び出ししてください。"
                 ),
                 "game_state": serialize_game_state(snapshot),
                 "legal_moves": [m.to_usi() for m in snapshot.legal_moves],
@@ -170,14 +208,18 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "対局中いつでも人間へ対話メッセージを送信します。"
             "盤面・持ち駒・手番・手数・対局結果には一切影響しません。"
+            "送信完了後も対局継続中（未終局）であれば、MCP クライアント側へ応答終了せず"
+            "即座に `wait_for_turn` を呼び出して待機を継続してください。"
         ),
     )
     def send_chat_message(message: str) -> dict[str, Any]:
         try:
             chat_msg = service.send_chat(Participant.AGENT, message)
+            snapshot = service.get_snapshot()
             return {
                 "accepted": True,
                 "message": serialize_chat_message(chat_msg),
+                "next_action": build_game_state_next_action(snapshot),
             }
         except ValueError as exc:
             return {
