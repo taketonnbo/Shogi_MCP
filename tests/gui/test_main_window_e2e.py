@@ -1021,3 +1021,48 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
         assert komadai_center.green() > 140 and komadai_center.blue() < 130
     finally:
         window.close()
+
+
+def test_main_window_ensure_visible_on_screen_prevents_offscreen_titlebar(qtbot: Any) -> None:
+    """異種 DPI 等で画面外座標（負の left/top）へ出た場合も利用可能領域内へ安全補正されること."""
+    from PySide6.QtCore import QRect
+
+    service = GameApplicationService()
+    window = ShogiMainWindow(service)
+    qtbot.addWidget(window)
+    window.show()
+    QApplication.processEvents()
+
+    try:
+        # 1. 初回表示時にタイトルバーを含む外枠が利用可能領域外（負座標）になっていないこと
+        screen = window.screen() or QApplication.primaryScreen()
+        assert screen is not None
+        avail = screen.availableGeometry()
+        assert window.frameGeometry().top() >= avail.top()
+        assert window.frameGeometry().left() >= avail.left()
+
+        # 2. 画面外（left=-488, top=-31 相当）へずれた状態からクランプ補正で確実に画面内へ戻ること
+        mock_avail = QRect(0, 0, 1920, 1032)
+        window.move(-488, -31)
+        window.ensure_visible_on_screen(
+            center=False,
+            resize_to_fit=False,
+            available_geometry=mock_avail,
+        )
+        assert window.frameGeometry().left() >= mock_avail.left()
+        assert window.frameGeometry().top() >= mock_avail.top()
+
+        # 3. 狭小スクリーン指定時は利用可能サイズへ収縮しつつ中央配置されること
+        small_avail = QRect(1920, 0, 960, 640)
+        window.resize(1120, 760)
+        window.ensure_visible_on_screen(
+            center=True,
+            resize_to_fit=True,
+            available_geometry=small_avail,
+        )
+        assert window.width() <= small_avail.width()
+        assert window.height() <= small_avail.height()
+        assert window.frameGeometry().left() >= small_avail.left()
+        assert window.frameGeometry().top() >= small_avail.top()
+    finally:
+        window.close()
