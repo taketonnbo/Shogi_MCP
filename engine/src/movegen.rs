@@ -205,13 +205,9 @@ fn is_pawn_drop_mate(board: &Board, attacker: Color, drop_sq: Square) -> bool {
     let king_escapes = t.king_attacks[def_king.index()] & !def_own_bb;
 
     for escape_sq in king_escapes {
-        // Note: The newly dropped pawn at `drop_sq` only attacks `def_king` (not `escape_sq`),
-        // except `escape_sq == def_king` which is impossible. So `board.attackers_to` under
-        // `occ_no_def_king` accurately tests whether `attacker` attacks `escape_sq` after the drop!
-        //Wait: could the dropped pawn at `drop_sq` block an attacker's sliding piece?
-        // YES! `occ_no_def_king` INCLUDES `drop_sq`, so blocked sliders are handled accurately!
-        // And could the dropped pawn itself attack `escape_sq`? A pawn attacks only 1 square
-        // forward, which is `def_king`, never `escape_sq`!
+        // The dropped pawn at `drop_sq` attacks only `def_king` (never `escape_sq`),
+        // while `occ_no_def_king` includes `drop_sq` so slider rays blocked by the dropped pawn
+        // are accurately reflected.
         if !board.is_square_attacked(escape_sq, attacker, occ_no_def_king) {
             return false;
         }
@@ -293,32 +289,21 @@ mod tests {
             "P*5b should be legal when defender's silver can capture it"
         );
 
-        // If that capturing silver is pinned to the king by a Black rook on 9a, P*5b IS Uchifuzume!
-        let pos_pinned = Position::from_sfen("R2sks3/9/4G4/9/9/9/9/9/4K4 b P 1").unwrap();
-        // Wait: 4a silver is not pinned, so make 4a a rook (cannot capture 5b diagonally) and 6a a silver pinned by 9a rook!
-        let pos_pinned2 = Position::from_sfen("R2skr3/9/4G4/9/9/9/9/9/4K4 b P 1").unwrap();
-        let moves_pinned2 = generate_legal_moves(&pos_pinned2);
+        // If the only capturing silver (6a) is pinned to the king (5a) by a Black rook (9a),
+        // P*5b is Uchifuzume and must be forbidden.
+        let pos_pinned = Position::from_sfen("R2skr3/9/4G4/9/9/9/9/9/4K4 b P 1").unwrap();
+        let moves_pinned = generate_legal_moves(&pos_pinned);
         assert!(
-            !moves_pinned2.iter().any(|m| m.to_usi() == "P*5b"),
+            !moves_pinned.iter().any(|m| m.to_usi() == "P*5b"),
             "P*5b must be forbidden when the only capturer is pinned"
         );
-        // Suppress unused warning
-        let _ = pos_pinned;
     }
 
     #[test]
     fn uchifuzume_blocking_own_slider_allows_king_escape() {
-        // Black rook on 5i attacks 5b, White king on 5a, White pawns on 4a/6a, Black gold on 4c & 6c?
-        // Actually: Black rook on 5i pins/attacks through 5b to 5a? No, if rook is on 5i, 5a is already in check!
-        // Instead: Black bishop on 7d attacks 5b and 4a?
-        // Suppose Black bishop on 6c attacks 5b and 4a? Wait: 6c -> 5b -> 4a.
-        // If White king is at 5a, White rooks at 6a and 6b, White gold at 4b?
-        // Better: Black bishop at 7d attacks 6c -> 5b -> 4a. White king at 5a, White pawn at 6a, Black gold at 5c.
-        // Wait: with Black bishop at 7d and White king at 5a, dropping P*5b BLOCKS the bishop's ray to 4a!
-        // So White king CAN escape to 4a -> P*5b is NOT Uchifuzume!
+        // Black bishop at 7d attacks 4a via 6c-5b; dropping P*5b blocks that ray so White's king
+        // at 5a can escape to 4a, making P*5b legal.
         let pos = Position::from_sfen("3pk4/9/4G4/2B6/9/9/9/9/4K4 b P 1").unwrap();
-        // 6a=p, 5a=k, 4a=empty (was attacked by 7d bishop via 6c-5b-4a).
-        // 5c=G attacks 6b, 5b, 4b. So before drop, 4a is attacked by 7d bishop; after P*5b, 4a is SAFE!
         let moves = generate_legal_moves(&pos);
         assert!(
             moves.iter().any(|m| m.to_usi() == "P*5b"),

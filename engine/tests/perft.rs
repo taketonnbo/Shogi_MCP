@@ -119,4 +119,13 @@ fn perpetual_check_repetition_is_distinguished_from_normal_draw() {
     // Now it is White's turn, and Black (the opponent of side_to_move) gave continuous check!
     // So White wins (PerpetualCheckWin from White's perspective).
     assert_eq!(pos.repetition_status(), RepetitionStatus::PerpetualCheckWin);
+
+    // One more evasion (5a6a) brings back the 4th occurrence on Black's turn:
+    // Black (side_to_move) is the perpetual checker and loses.
+    let evade = pos.parse_usi_move("5a6a").unwrap();
+    pos.make_move(evade);
+    assert_eq!(
+        pos.repetition_status(),
+        RepetitionStatus::PerpetualCheckLose
+    );
 }
