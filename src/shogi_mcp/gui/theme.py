@@ -104,6 +104,17 @@ THEME_TOKENS: dict[str, str] = {
     "chat-agent-border": "#DDD5C7",
     "modal-bg": "#FBF9F5",
     "modal-border": "#CFC5B4",
+    # キャラクター選択・丸形アバター・トリミング UI
+    "persona-card-bg": "#FBF9F5",
+    "persona-card-hover": "#EFEAE0",
+    "persona-card-selected-bg": "#E6F2EC",
+    "persona-card-selected-hover": "#D5E9DF",
+    "persona-avatar-ring": "#CFC5B4",
+    "persona-avatar-ring-hover": "#2E7D5B",
+    "persona-placeholder-bg": "#EFEAE0",
+    "persona-placeholder-fg": "#5E6269",
+    "crop-canvas-bg": "#262A30",
+    "crop-guide-ring": "#FFFFFF",
 }
 
 
@@ -209,6 +220,24 @@ def build_app_stylesheet() -> str:
     QScrollArea[scrollRole="chatList"], QScrollArea[scrollRole="chatList"] > QWidget > QWidget {{
         background-color: transparent;
         border: none;
+    }}
+
+    QScrollArea[scrollRole="homeScroll"],
+    QScrollArea[scrollRole="homeScroll"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
+    }}
+
+    QFrame[panelRole="personaDetail"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QFrame[panelRole="personaPreviewBox"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
     }}
 
     QFrame[panelRole="boardFrame"] {{
@@ -732,6 +761,86 @@ def build_app_stylesheet() -> str:
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
         border-color: {t["border-default"]};
+    }}
+
+    /* キャラクター選択カード（Default / Hover / Pressed / Selected / Disabled 分離） */
+    QPushButton[btnRole="personaCard"] {{
+        background-color: {t["persona-card-bg"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 8px 6px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[btnRole="personaCard"]:hover {{
+        background-color: {t["persona-card-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="personaCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="personaCard"][selected="true"] {{
+        background-color: {t["persona-card-selected-bg"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="personaCard"][selected="true"]:hover {{
+        background-color: {t["persona-card-selected-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="personaCard"][selected="true"]:pressed {{
+        background-color: {t["persona-card-selected-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="personaCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="personaName"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 15px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="personaSubtitle"] {{
+        color: {t["status-connected-text"]};
+        font-weight: bold;
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="personaProfile"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QSlider::groove:horizontal {{
+        background: {t["border-default"]};
+        height: 6px;
+        border-radius: 3px;
+    }}
+    QSlider::sub-page:horizontal {{
+        background: {t["accent-primary"]};
+        height: 6px;
+        border-radius: 3px;
+    }}
+    QSlider::handle:horizontal {{
+        background: {t["surface-panel"]};
+        border: 2px solid {t["accent-primary"]};
+        width: 16px;
+        height: 16px;
+        margin: -6px 0;
+        border-radius: 9px;
+    }}
+    QSlider::handle:horizontal:hover {{
+        background: {t["accent-primary-soft"]};
+        border-color: {t["accent-primary-hover"]};
     }}
 
     /* 持ち駒ミニ五角形駒ボタン（選択中 × ホバー分離） */
