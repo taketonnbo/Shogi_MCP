@@ -50,4 +50,4 @@
 - **待機状態の安全解除と自律待機継続ガイダンス**:
   - 手番待機中に対局の終局・新規対局開始・アプリ／サーバ終了・クライアントキャンセル・タイムアウトが発生した場合、待機はハングせず明確な終了ステータス・理由（`reason`）・次アクション案内（`next_action`）を添えて安全に解除される。
   - MCP サーバの `instructions`・公開ツール説明（`get_game_state` / `make_move` / `send_chat_message` / `wait_for_turn`）・待機結果の `reason` および `next_action` により、初回接続時の人間手番待ち・着手やチャット送信後・新規対局開始（`game_restarted`）・タイムアウト（`timeout`）・チャット受信（`chat_received`）のいずれでも、終局または終了まで MCP クライアント側へ返答して待機ループを止めず `wait_for_turn` へ復帰する行動を明示的に案内する。
-  - `game_state.agent_persona` が設定されている場合、MCP サーバの `instructions` に従い `send_chat_message` や `make_move` の `comment` で指定キャラクターの性格・口調を反映した自然な対話を行う（ただし、いかなる設定であっても将棋ルール厳守・合法手選択および `wait_for_turn` 待機継続プロトコルを最優先とする）。
+  - `agent_persona` が設定されている場合、MCP サーバの `instructions` に加え、各公開ツール（`get_game_state` / `make_move` / `resign` / `wait_for_turn` / `send_chat_message`）のツール説明、`wait_for_turn` / `send_chat_message` 応答のトップレベル `agent_persona`、および各応答の `next_action` へロールプレイ厳守指示を直接埋め込むことで、`instructions` を参照しない MCP クライアント環境でも確実に指定キャラクターの性格・口調を反映した自然な対話を行わせる（ただし、いかなる設定であっても将棋ルール厳守・合法手選択および `wait_for_turn` 待機継続プロトコルを最優先とする）。
