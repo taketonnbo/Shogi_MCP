@@ -1,4 +1,4 @@
-"""Shogi_MCP 対局メインウィンドウ (CN-PLAY-001〜007, CN-PLAY-INV-001〜003, CN-APP-INV-003)."""
+"""Shogi_MCP 対局メインウィンドウ (CN-PLAY-001〜008, CN-PLAY-INV-001〜004, CN-APP-INV-003)."""
 
 from __future__ import annotations
 
@@ -25,10 +25,13 @@ from shogi_mcp.application import (
     PERSONA_ID_CUSTOM,
     AgentPersona,
     CustomPersonaConfig,
+    EngineSettings,
+    EngineSettingsStore,
     GameApplicationService,
     GameSnapshot,
     PersonaSettings,
     PersonaSettingsStore,
+    StrengthLevel,
 )
 from shogi_mcp.domain import (
     ChatMessage,
@@ -54,6 +57,7 @@ from shogi_mcp.gui.mcp_status_widget import (
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
+from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +95,7 @@ class ShogiMainWindow(QMainWindow):
         *,
         mcp_info: McpConnectionInfo | None = None,
         persona_store: PersonaSettingsStore | None = None,
+        engine_store: EngineSettingsStore | None = None,
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
@@ -103,8 +108,10 @@ class ShogiMainWindow(QMainWindow):
 
         self._service = service
         self._persona_store = persona_store
+        self._engine_store = engine_store
         self._persona_asset_loader = PersonaAssetLoader()
         self._persona_settings = self._build_initial_persona_settings(service, persona_store)
+        self._strength_level: StrengthLevel = service.get_strength_level()
         self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
         self._on_close = on_close
@@ -131,12 +138,14 @@ class ShogiMainWindow(QMainWindow):
             initial_persona_settings=self._persona_settings,
             persona_store=self._persona_store,
             asset_loader=self._persona_asset_loader,
+            initial_strength_level=self._strength_level,
             parent=self.view_stack,
         )
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.home_view.start_game_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
+        self.home_view.strength_level_changed.connect(self._on_strength_level_selected)
         self.view_stack.addWidget(self.home_view)
 
         # Page 1: 対局画面（全幅スリムヘッダー + レスポンシブ 2 カラム + 終局オーバーレイ）
@@ -149,8 +158,8 @@ class ShogiMainWindow(QMainWindow):
         self.game_header = QFrame(self.game_view)
         self.game_header.setProperty("panelRole", "slimHeader")
         game_header_layout = QHBoxLayout(self.game_header)
-        game_header_layout.setContentsMargins(14, 8, 16, 8)
-        game_header_layout.setSpacing(10)
+        game_header_layout.setContentsMargins(10, 6, 12, 6)
+        game_header_layout.setSpacing(6)
 
         self.back_to_home_button = QPushButton("← ホーム", self.game_header)
         self.back_to_home_button.setProperty("btnRole", "ghost")
@@ -174,9 +183,23 @@ class ShogiMainWindow(QMainWindow):
 
         self.move_info_label = QLabel("0手目 · あなた=先手", self.game_header)
         self.move_info_label.setProperty("labelRole", "moveCount")
-        game_header_layout.addWidget(self.move_info_label)
+        self.move_info_label.setMinimumWidth(0)
+        self.move_info_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
+        )
+        game_header_layout.addWidget(self.move_info_label, 1)
 
         game_header_layout.addStretch(1)
+
+        # 対局中常時表示のコンパクト強さセレクタ（梅・竹・松: 非破壊切替 CN-PLAY-008）
+        self.game_strength_selector = StrengthSelectorWidget(
+            initial_level=self._strength_level,
+            compact=True,
+            parent=self.game_header,
+        )
+        self.game_strength_selector.strength_level_changed.connect(self._on_strength_level_selected)
+        game_header_layout.addWidget(self.game_strength_selector)
 
         self.game_mcp_badge = McpStatusBadge(mcp_info, self.game_header)
         self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
@@ -288,6 +311,7 @@ class ShogiMainWindow(QMainWindow):
         self._bridge.chat_added.connect(self._on_chat_added)
         self._bridge.game_finished.connect(self._on_game_finished)
         self._bridge.persona_changed.connect(self._on_persona_changed)
+        self._bridge.strength_level_changed.connect(self._on_strength_level_changed)
 
         # 初期状態を描画
         self._apply_snapshot(service.get_snapshot())
@@ -319,6 +343,41 @@ class ShogiMainWindow(QMainWindow):
     def persona_settings(self) -> PersonaSettings:
         """現在適用中のキャラクター設定を返す."""
         return self._persona_settings
+
+    @property
+    def strength_level(self) -> StrengthLevel:
+        """現在適用中の AI 強さレベル（梅・竹・松）を返す."""
+        return self._strength_level
+
+    def _sync_strength_widgets(self, level: StrengthLevel) -> None:
+        """ホーム画面と対局画面ヘッダーの強さセレクタを最新値へ同期する."""
+        self._strength_level = level
+        if self.home_view.strength_level is not level:
+            self.home_view.set_strength_level(level)
+        if self.game_strength_selector.strength_level is not level:
+            self.game_strength_selector.set_strength_level(level, emit=False)
+
+    def _on_strength_level_selected(self, level: object) -> None:
+        """UI 操作による強さ変更を永続化ストアとサービスへ非破壊反映する (CN-PLAY-008)."""
+        if not isinstance(level, StrengthLevel):
+            return
+        self._sync_strength_widgets(level)
+        if self._engine_store is not None:
+            try:
+                self._engine_store.save(EngineSettings(strength_level=level))
+            except OSError:
+                logger.exception("エンジン強さ設定の保存に失敗しました。")
+        if self._service.get_strength_level() is not level:
+            self._service.set_strength_level(level)
+        self.statusBar().showMessage(f"AI の強さを「{level.label_ja}」に設定しました。", 4000)
+
+    def _on_strength_level_changed(self, level: object) -> None:
+        """`GameSignalBridge.strength_level_changed` 受信時に各画面の強さ表示を同期する."""
+        if not isinstance(level, StrengthLevel):
+            return
+        if level is not self._service.get_strength_level():
+            return
+        self._sync_strength_widgets(level)
 
     @property
     def active_persona_profile_dialog(self) -> PersonaProfileDialog | None:
@@ -600,6 +659,8 @@ class ShogiMainWindow(QMainWindow):
         # 盤面および双方持ち駒の更新
         self.board_widget.update_snapshot(snapshot)
         self._sync_persona_widgets(snapshot.agent_persona, agent_turn=snapshot.agent_turn)
+        if snapshot.strength_level is not self._strength_level:
+            self._sync_strength_widgets(snapshot.strength_level)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
 
         self.agent_captured_widget.update_captured(
@@ -736,6 +797,7 @@ class ShogiMainWindow(QMainWindow):
                 initial_persona_settings=self._persona_settings,
                 persona_store=self._persona_store,
                 asset_loader=self._persona_asset_loader,
+                initial_strength_level=self._strength_level,
                 parent=self,
             )
             if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
@@ -762,6 +824,8 @@ class ShogiMainWindow(QMainWindow):
                 return
             if had_staged or chosen_persona != self._persona_settings:
                 self._on_persona_settings_changed(chosen_persona, force_refresh=had_staged)
+            if pending_dialog.selected_strength_level is not self._strength_level:
+                self._on_strength_level_selected(pending_dialog.selected_strength_level)
 
         try:
             snapshot = self._service.start_new_game(

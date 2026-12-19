@@ -12,10 +12,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import PersonaSettings, PersonaSettingsStore
+from shogi_mcp.application import (
+    DEFAULT_STRENGTH_LEVEL,
+    PersonaSettings,
+    PersonaSettingsStore,
+    StrengthLevel,
+)
 from shogi_mcp.domain import Turn
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_selector_widget import PersonaSelectorWidget
+from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 
 
 class NewGameDialog(QDialog):
@@ -28,6 +34,7 @@ class NewGameDialog(QDialog):
         initial_persona_settings: PersonaSettings | None = None,
         persona_store: PersonaSettingsStore | None = None,
         asset_loader: PersonaAssetLoader | None = None,
+        initial_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -69,6 +76,20 @@ class NewGameDialog(QDialog):
         )
         layout.addWidget(self.persona_selector)
 
+        strength_row = QHBoxLayout()
+        strength_row.setSpacing(10)
+        strength_heading = QLabel("AI の強さ", self)
+        strength_heading.setProperty("labelRole", "sectionTitle")
+        strength_row.addWidget(strength_heading)
+        self.strength_selector = StrengthSelectorWidget(
+            initial_level=initial_strength_level,
+            compact=True,
+            parent=self,
+        )
+        strength_row.addWidget(self.strength_selector)
+        strength_row.addStretch(1)
+        layout.addLayout(strength_row)
+
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.start_button = QPushButton("対局開始", self)
@@ -92,6 +113,11 @@ class NewGameDialog(QDialog):
     def selected_persona_settings(self) -> PersonaSettings:
         """選択・編集されているキャラクター設定を返す."""
         return self.persona_selector.settings
+
+    @property
+    def selected_strength_level(self) -> StrengthLevel:
+        """選択されている AI の強さレベルを返す."""
+        return self.strength_selector.strength_level
 
     @property
     def has_staged_persona_images(self) -> bool:
