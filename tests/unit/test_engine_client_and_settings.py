@@ -328,6 +328,94 @@ def test_service_strength_level_non_destructive_and_lock_free_analysis() -> None
     assert stub.close_count == 1
 
 
+def test_usi_client_notify_new_game_and_close_do_not_block_on_hung_engine(
+    tmp_path: Path,
+) -> None:
+    """ハングエンジン解析中でも `notify_new_game()` / `close()` が長時間ブロックせず回収すること."""
+    hang_script = _write_fake_usi_script(
+        tmp_path,
+        "fake_hung_for_interrupt.py",
+        """
+        import sys, time
+        for raw in sys.stdin:
+            cmd = raw.strip()
+            if cmd == "usi":
+                print("usiok", flush=True)
+            elif cmd == "isready":
+                print("readyok", flush=True)
+            elif cmd == "go" or cmd.startswith("go "):
+                print("info depth 1 nodes 10 score cp 0 pv 7g7f", flush=True)
+                time.sleep(30)
+            elif cmd == "quit":
+                break
+        """,
+    )
+    client = UsiEngineClient(command=[sys.executable, "-u", str(hang_script)])
+    results: list[EngineAnalysisResult] = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            client.analyze(
+                create_initial_position(),
+                strength_level=StrengthLevel.MATSU,
+                timeout_sec=15.0,
+            )
+        )
+    )
+    worker.start()
+    try:
+        # 起動して探索開始されるまで短時間待つ
+        deadline = time.monotonic() + 3.0
+        while not client.is_running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.15)
+
+        # notify_new_game() は _io_lock 無制限待機せず即座に返ること (CN-ENG-INV-002)
+        t0 = time.monotonic()
+        client.notify_new_game()
+        notify_elapsed = time.monotonic() - t0
+        assert notify_elapsed < 0.5, f"notify_new_game がブロックしました: {notify_elapsed:.2f}s"
+
+        worker.join(timeout=3.0)
+        assert not worker.is_alive()
+        assert len(results) == 1
+        assert results[0].available is False
+        assert results[0].error_code == "cancelled"
+        assert client.is_running is False
+    finally:
+        t_close = time.monotonic()
+        client.close()
+        assert time.monotonic() - t_close < 2.5
+
+    # close() もハング解析中に有限時間でプロセスを強制回収して終了すること (CN-ENG-INV-004)
+    client2 = UsiEngineClient(command=[sys.executable, "-u", str(hang_script)])
+    results2: list[EngineAnalysisResult] = []
+    worker2 = threading.Thread(
+        target=lambda: results2.append(
+            client2.analyze(
+                create_initial_position(),
+                strength_level=StrengthLevel.TAKE,
+                timeout_sec=15.0,
+            )
+        )
+    )
+    worker2.start()
+    try:
+        deadline2 = time.monotonic() + 3.0
+        while not client2.is_running and time.monotonic() < deadline2:
+            time.sleep(0.05)
+        time.sleep(0.15)
+
+        t1 = time.monotonic()
+        client2.close()
+        close_elapsed = time.monotonic() - t1
+        assert close_elapsed < 2.5, f"close() が長時間ブロックしました: {close_elapsed:.2f}s"
+        worker2.join(timeout=3.0)
+        assert not worker2.is_alive()
+        assert client2.is_running is False
+    finally:
+        client2.close()
+
+
 def test_engine_layer_only_depends_on_domain_and_stdlib() -> None:
     """`engine` 層が PySide6 / mcp / gui / application / mcp_server へ依存しないこと."""
     engine_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "engine"

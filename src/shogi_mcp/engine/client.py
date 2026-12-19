@@ -214,6 +214,7 @@ class UsiEngineClient:
         self._reader_thread: threading.Thread | None = None
         self._closed = False
         self._cancel_requested = threading.Event()
+        self._pending_new_game = threading.Event()
         self._current_level: StrengthLevel | None = None
         self._current_multi_pv: int | None = None
 
@@ -400,8 +401,15 @@ class UsiEngineClient:
         deadline: float,
     ) -> bool:
         while True:
-            line, timed_out = self._read_line(out_queue, deadline)
-            if timed_out or line is None:
+            if self._closed or self._cancel_requested.is_set():
+                return False
+            slice_deadline = min(deadline, time.monotonic() + 0.1)
+            line, timed_out = self._read_line(out_queue, slice_deadline)
+            if timed_out:
+                if time.monotonic() >= deadline:
+                    return False
+                continue
+            if line is None:
                 return False
             if line.strip() == expected:
                 return True
@@ -432,14 +440,51 @@ class UsiEngineClient:
         effective_timeout = max(0.5, timeout_sec)
 
         with self._io_lock:
+            if self._closed:
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="engine_closed",
+                    error_message="エンジンは終了済みです。",
+                )
             self._cancel_requested.clear()
             ok, err_code, err_msg = self._ensure_started()
             if not ok:
+                if self._closed:
+                    return EngineAnalysisResult(
+                        available=False,
+                        strength_level=strength_level,
+                        error_code="engine_closed",
+                        error_message="エンジンは終了済みです。",
+                    )
+                if self._cancel_requested.is_set():
+                    return EngineAnalysisResult(
+                        available=False,
+                        strength_level=strength_level,
+                        error_code="cancelled",
+                        error_message="エンジン解析が中断されました。",
+                    )
                 return EngineAnalysisResult(
                     available=False,
                     strength_level=strength_level,
                     error_code=err_code,
                     error_message=err_msg,
+                )
+
+            if self._closed:
+                self._terminate_process()
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="engine_closed",
+                    error_message="エンジンは終了済みです。",
+                )
+            if self._cancel_requested.is_set():
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="cancelled",
+                    error_message="エンジン解析が中断されました。",
                 )
 
             out_queue = self._stdout_queue
@@ -448,7 +493,14 @@ class UsiEngineClient:
                 with contextlib.suppress(queue.Empty):
                     out_queue.get_nowait()
 
-            # オプション変更時のみ setoption + isready を送信
+            # 保留中の新規対局リセットがあれば適用する
+            if self._pending_new_game.is_set():
+                self._pending_new_game.clear()
+                if not self._send_line_unlocked("usinewgame"):
+                    self._terminate_process()
+                    return self._crashed_result(strength_level, "usinewgame 送信中に切断")
+
+            # オプション変更時のみ setoption を送信
             if self._current_level != strength_level:
                 if not self._send_line_unlocked(
                     f"setoption name StrengthLevel value {strength_level.value}"
@@ -465,6 +517,23 @@ class UsiEngineClient:
                     return self._crashed_result(strength_level, "MultiPV 設定中に切断")
                 self._current_multi_pv = requested_multi_pv
 
+            # `go` 送信直前にも終了・キャンセルを再確認し、先行 stop の無効化・無駄探索を防ぐ
+            if self._closed:
+                self._terminate_process()
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="engine_closed",
+                    error_message="エンジンは終了済みです。",
+                )
+            if self._cancel_requested.is_set():
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="cancelled",
+                    error_message="エンジン解析が中断されました。",
+                )
+
             sfen = position_to_sfen(position)
             go_cmd = f"go movetime {max(50, movetime_ms)}" if movetime_ms is not None else "go"
 
@@ -480,17 +549,66 @@ class UsiEngineClient:
             best_move_raw: str | None = None
             timed_out = False
             crashed = False
+            cancelled_abort = False
 
             while True:
-                line, is_timeout = self._read_line(out_queue, deadline)
+                if self._closed:
+                    self._terminate_process()
+                    return EngineAnalysisResult(
+                        available=False,
+                        strength_level=strength_level,
+                        error_code="engine_closed",
+                        error_message="エンジンは終了済みです。",
+                    )
+
+                if self._cancel_requested.is_set():
+                    cancelled_abort = True
+                    self._send_line_unlocked("stop")
+                    stop_deadline = time.monotonic() + 0.8
+                    while True:
+                        if self._closed:
+                            self._terminate_process()
+                            return EngineAnalysisResult(
+                                available=False,
+                                strength_level=strength_level,
+                                error_code="engine_closed",
+                                error_message="エンジンは終了済みです。",
+                            )
+                        s_slice = min(stop_deadline, time.monotonic() + 0.1)
+                        sline, stimeout = self._read_line(out_queue, s_slice)
+                        if stimeout:
+                            if time.monotonic() >= stop_deadline:
+                                self._terminate_process()
+                                break
+                            continue
+                        if sline is None:
+                            self._terminate_process()
+                            break
+                        if sline.startswith("bestmove "):
+                            parts = sline.split()
+                            if len(parts) >= 2:
+                                best_move_raw = parts[1]
+                            break
+                    break
+
+                slice_deadline = min(deadline, time.monotonic() + 0.1)
+                line, is_timeout = self._read_line(out_queue, slice_deadline)
                 if is_timeout:
+                    if time.monotonic() < deadline:
+                        continue
                     timed_out = True
                     # タイムアウト時は stop を送信して回収を試みる
                     self._send_line_unlocked("stop")
                     stop_deadline = time.monotonic() + 0.8
                     while True:
-                        sline, stimeout = self._read_line(out_queue, stop_deadline)
-                        if stimeout or sline is None:
+                        s_slice = min(stop_deadline, time.monotonic() + 0.1)
+                        sline, stimeout = self._read_line(out_queue, s_slice)
+                        if stimeout:
+                            if time.monotonic() >= stop_deadline:
+                                self._terminate_process()
+                                break
+                            continue
+                        if sline is None:
                             self._terminate_process()
                             break
                         if sline.startswith("bestmove "):
@@ -515,6 +633,15 @@ class UsiEngineClient:
                         best_move_raw = parts[1]
                     break
 
+            if self._closed:
+                self._terminate_process()
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    error_code="engine_closed",
+                    error_message="エンジンは終了済みです。",
+                )
+
             if crashed:
                 return self._crashed_result(
                     strength_level,
@@ -538,6 +665,19 @@ class UsiEngineClient:
             max_nodes = max((info.nodes for info in latest_by_rank.values()), default=0)
             max_elapsed = max((info.elapsed_ms for info in latest_by_rank.values()), default=0)
 
+            if cancelled_abort or self._cancel_requested.is_set():
+                return EngineAnalysisResult(
+                    available=False,
+                    strength_level=strength_level,
+                    candidates=candidates,
+                    best_move=verified_best,
+                    depth=max_depth,
+                    nodes=max_nodes,
+                    elapsed_ms=max_elapsed,
+                    error_code="cancelled",
+                    error_message="エンジン解析が中断されました。",
+                )
+
             if timed_out:
                 return EngineAnalysisResult(
                     available=False,
@@ -551,19 +691,6 @@ class UsiEngineClient:
                     error_message=(
                         f"エンジン解析がタイムアウト（{effective_timeout:.1f}秒）しました。"
                     ),
-                )
-
-            if self._cancel_requested.is_set():
-                return EngineAnalysisResult(
-                    available=False,
-                    strength_level=strength_level,
-                    candidates=candidates,
-                    best_move=verified_best,
-                    depth=max_depth,
-                    nodes=max_nodes,
-                    elapsed_ms=max_elapsed,
-                    error_code="cancelled",
-                    error_message="エンジン解析が中断されました。",
                 )
 
             return EngineAnalysisResult(
@@ -643,16 +770,30 @@ class UsiEngineClient:
         self._send_line_unlocked("stop")
 
     def notify_new_game(self) -> None:
-        """新規対局開始時に進行中解析を中断し、起動済みエンジンへ `usinewgame` を送る."""
+        """新規対局開始時に進行中解析を非ブロッキング中断し、`usinewgame` を適用・予約する.
+
+        GUI メインスレッドから呼ばれても `_io_lock` を無制限待機しない (CN-ENG-INV-002)。
+        解析実行中でロックを即時取得できない場合は中断要求のみ送出し、次回 `analyze()` 冒頭で
+        `usinewgame` を適用する。
+        """
+        self._pending_new_game.set()
         self.cancel_current_analysis()
-        with self._io_lock:
-            if self.is_running:
-                self._send_line_unlocked("usinewgame")
+        if self._io_lock.acquire(blocking=False):
+            try:
+                if self.is_running:
+                    self._send_line_unlocked("usinewgame")
+                self._pending_new_game.clear()
+            finally:
+                self._io_lock.release()
 
     def close(self) -> None:
-        """エンジン子プロセスを確実に終了・回収する（冪等: CN-ENG-INV-004）."""
+        """エンジン子プロセスを有限時間内に確実に終了・回収する（冪等: CN-ENG-INV-004）."""
         self._closed = True
         self._cancel_requested.set()
         self._send_line_unlocked("stop")
-        with self._io_lock:
+        acquired = self._io_lock.acquire(timeout=1.5)
+        try:
             self._terminate_process()
+        finally:
+            if acquired:
+                self._io_lock.release()
