@@ -988,5 +988,36 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
         assert modal2.profile_label.text() == alice.profile_text
         assert alice.instruction_prompt not in modal2.profile_label.text()
         qtbot.mouseClick(modal2.close_button, Qt.MouseButton.LeftButton)
+
+        # 6. ホーム画面へ戻ってカスタムへ切替え、下半分（緑）へ再トリミングした際に
+        #    同一パス上書きでもチャットヘッダー・相手駒台アイコンが緑へ更新されること
+        qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+
+        def _crop_bottom_green(
+            _parent: QWidget,
+            src: QImage,
+            _init: AvatarCropRect,
+        ) -> tuple[AvatarCropRect, QImage] | None:
+            dlg = AvatarCropDialog(src, initial_crop=AvatarCropRect(0.0, 1.0, 2.0), output_size=128)
+            qtbot.addWidget(dlg)
+            qtbot.mouseClick(dlg.confirm_button, Qt.MouseButton.LeftButton)
+            assert dlg.cropped_avatar_image is not None
+            return (dlg.current_crop, dlg.cropped_avatar_image)
+
+        selector._crop_dialog_runner = _crop_bottom_green
+        qtbot.mouseClick(selector.adjust_crop_button, Qt.MouseButton.LeftButton)
+
+        header_img = window.chat_panel.header_persona_button.icon().pixmap(26, 26).toImage()
+        header_center = header_img.pixelColor(header_img.width() // 2, header_img.height() // 2)
+        assert header_center.green() > 140 and header_center.blue() < 130
+        komadai_img = (
+            window.agent_captured_widget.persona_avatar_button.icon().pixmap(20, 20).toImage()
+        )
+        komadai_center = komadai_img.pixelColor(
+            komadai_img.width() // 2,
+            komadai_img.height() // 2,
+        )
+        assert komadai_center.green() > 140 and komadai_center.blue() < 130
     finally:
         window.close()
