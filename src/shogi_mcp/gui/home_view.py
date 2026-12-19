@@ -1,4 +1,4 @@
-"""和モダン ホーム / スタート画面ウィジェット (CN-PLAY-005, CN-PLAY-007)."""
+"""和モダン ホーム / スタート画面ウィジェット (CN-PLAY-005, CN-PLAY-007, CN-PLAY-008)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import PersonaSettings, PersonaSettingsStore
+from shogi_mcp.application import (
+    DEFAULT_STRENGTH_LEVEL,
+    PersonaSettings,
+    PersonaSettingsStore,
+    StrengthLevel,
+)
 from shogi_mcp.domain import Turn
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
@@ -23,6 +28,7 @@ from shogi_mcp.gui.mcp_status_widget import (
 )
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_selector_widget import PersonaSelectorWidget
+from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 
 
 class HomeView(QWidget):
@@ -32,6 +38,7 @@ class HomeView(QWidget):
     resume_game_requested = Signal()
     open_mcp_settings_requested = Signal()
     persona_settings_changed = Signal(object)
+    strength_level_changed = Signal(object)
 
     def __init__(
         self,
@@ -41,6 +48,7 @@ class HomeView(QWidget):
         initial_persona_settings: PersonaSettings | None = None,
         persona_store: PersonaSettingsStore | None = None,
         asset_loader: PersonaAssetLoader | None = None,
+        initial_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -192,6 +200,22 @@ class HomeView(QWidget):
         persona_section.addWidget(self.persona_selector)
         card_layout.addLayout(persona_section)
 
+        # AI の強さ選択セクション（梅・竹・松: CN-PLAY-008, CN-ENG-005）
+        strength_section = QVBoxLayout()
+        strength_section.setSpacing(8)
+        strength_heading = QLabel("AI の強さを選択", self.home_card)
+        strength_heading.setProperty("labelRole", "sectionTitle")
+        strength_section.addWidget(strength_heading)
+
+        self.strength_selector = StrengthSelectorWidget(
+            initial_level=initial_strength_level,
+            compact=False,
+            parent=self.home_card,
+        )
+        self.strength_selector.strength_level_changed.connect(self.strength_level_changed.emit)
+        strength_section.addWidget(self.strength_selector)
+        card_layout.addLayout(strength_section)
+
         # アクションボタン領域（プライマリ「対局を開始する」＋条件付き「進行中の対局に戻る」）
         action_box = QVBoxLayout()
         action_box.setSpacing(10)
@@ -247,6 +271,15 @@ class HomeView(QWidget):
     def set_persona_settings(self, settings: PersonaSettings) -> None:
         """外部からのキャラクター変更をホーム画面の選択 UI へ同期する."""
         self.persona_selector.set_settings(settings, emit=False)
+
+    @property
+    def strength_level(self) -> StrengthLevel:
+        """現在ホーム画面で選択中の AI 強さレベルを返す."""
+        return self.strength_selector.strength_level
+
+    def set_strength_level(self, level: StrengthLevel | str) -> None:
+        """外部からの強さ変更をホーム画面の選択 UI へ同期する."""
+        self.strength_selector.set_strength_level(level, emit=False)
 
     def set_selected_turn(self, turn: Turn) -> None:
         """手番選択カードの選択状態を更新する."""

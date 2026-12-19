@@ -64,6 +64,7 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     assert raw_bytes.startswith(b"\xef\xbb\xbf")  # Inno Setup 6 互換 UTF-8 BOM
     notice_text = raw_bytes.decode("utf-8-sig")
     assert "MIT License" in notice_text
+    assert "shogi-mcp-engine" in notice_text
     assert "LGPL-3.0" in notice_text
     assert "PySide6" in notice_text
     assert "cryptography" in notice_text.lower()
@@ -82,9 +83,11 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     exe_errors = verify_distribution_dir(dist_dir, require_executables=True)
     assert any("Shogi_MCP.exe" in e for e in exe_errors)
     assert any("shogi-mcp-bridge.exe" in e for e in exe_errors)
+    assert any("shogi-mcp-engine.exe" in e for e in exe_errors)
 
     (dist_dir / "Shogi_MCP.exe").write_bytes(b"stub")
     (dist_dir / "shogi-mcp-bridge.exe").write_bytes(b"stub")
+    (dist_dir / "shogi-mcp-engine.exe").write_bytes(b"stub")
     assert verify_distribution_dir(dist_dir, require_executables=True) == []
 
 
@@ -157,6 +160,8 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "GUI_DATAS",
         'name="Shogi_MCP"',
         'name="shogi-mcp-bridge"',
+        "shogi-mcp-engine.exe",
+        "ENGINE_RELEASE_EXE",
         "COLLECT(",
     ):
         assert token in spec_text, f"shogi_mcp.spec に {token} が見当たりません"
@@ -177,6 +182,7 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         f'#define MyAppVersion "{version}"',
         '#define MyAppExeName "Shogi_MCP.exe"',
         "shogi-mcp-bridge.exe",
+        "shogi-mcp-engine.exe",
         "LicenseFile=",
         "THIRD_PARTY_LICENSES.txt",
         "{uninstallexe}",

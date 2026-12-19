@@ -1,4 +1,4 @@
-"""Shogi_MCP の公式 MCP サーバ定義とツール登録 (CN-MCP-001〜008, CN-MCP-INV-001〜004)."""
+"""Shogi_MCP の公式 MCP サーバ定義とツール登録 (CN-MCP-001〜009, CN-MCP-INV-001〜005)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from shogi_mcp import __version__
-from shogi_mcp.application import GameApplicationService
+from shogi_mcp.application import EngineAnalysisResult, GameApplicationService
 from shogi_mcp.domain import Participant, ShogiError
 from shogi_mcp.mcp_server.schemas import (
     build_game_state_next_action,
     serialize_agent_persona,
+    serialize_analysis_result,
     serialize_chat_message,
     serialize_game_state,
     serialize_legal_moves,
@@ -52,6 +53,15 @@ _SERVER_INSTRUCTIONS = (
     "- `game_finished` / `server_shutdown` / `cancelled`: ここで待機ループを終了する"
     "（`game_finished` 時は必要に応じて `send_chat_message` で"
     "感想メッセージを送ってから終了してよい）。"
+    "【内蔵将棋エンジン解析（`analyze_position`）の活用指針】"
+    "アプリ側で選択されている強さ設定（`strength_level`: 梅 `ume` / 竹 `take` / 松 `matsu`）に"
+    "合わせて、手番到来時に読み取り専用ツール `analyze_position` を呼び出すことで、"
+    "内蔵将棋エンジンによる上位候補手・評価値（センチポーン / 詰み手数）・読み筋（PV）を"
+    "取得できます。候補手を参考にしつつ、対話の流れやキャラクターの棋風・口調を活かして"
+    "最終的な一手を自ら決定し `make_move` で着手してください。"
+    "万一 `analyze_position` が `available == false` を返した場合もエラーで対局を止めず、"
+    "`fallback_legal_moves` または `get_legal_moves` から自力で合法手を選んで通常対局を"
+    "継続してください。"
     "【キャラクター対話ロールプレイ指針】"
     "`get_game_state` の `agent_persona` や `wait_for_turn` の `game_state.agent_persona` が "
     "`null` でない場合は、"
@@ -64,6 +74,10 @@ _SERVER_INSTRUCTIONS = (
 )
 
 _MAX_WAIT_TIMEOUT_SEC = 3600.0
+_MIN_ANALYZE_MULTI_PV = 1
+_MAX_ANALYZE_MULTI_PV = 5
+_MIN_ANALYZE_MOVETIME_MS = 50
+_MAX_ANALYZE_MOVETIME_MS = 30_000
 
 
 def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
@@ -85,7 +99,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "現在の将棋盤面（人間可読テキストと SFEN）・双方の持ち駒・手番・手数・"
             "直前の指し手・対局ステータス・終局結果・直近の対話メッセージ・設定中キャラクター"
-            "（`agent_persona`）を取得します。"
+            "（`agent_persona`）・現在の AI 強さレベル（`strength_level`: `ume`/`take`/`matsu`）"
+            "を取得します。"
             "`agent_persona` が `null` でない場合は、以降のすべてのチャット・コメントで必ず "
             "`agent_persona.roleplay_instruction` の性格・口調になりきって対話してください。"
             "確認の結果 `is_agent_turn` が `false`（人間の手番）かつ未終局"
@@ -105,6 +120,99 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
     def get_legal_moves() -> dict[str, Any]:
         snapshot = service.get_snapshot()
         return serialize_legal_moves(snapshot)
+
+    @mcp.tool(
+        name="analyze_position",
+        description=(
+            "内蔵将棋エンジンで現在局面を読み取り専用で解析し、アプリで設定中の強さレベル"
+            "（梅 `ume` / 竹 `take` / 松 `matsu`）に応じた上位候補手（USI 形式・日本語表記）・"
+            "評価値（センチポーンまたは詰み手数）・読み筋（PV）を返却します。"
+            "このツールは盤面・持ち駒・手番・手数・対話履歴を一切変更しません。"
+            "返却された候補手から対話の流れやキャラクターの棋風に合う一手を自ら選んで "
+            "`make_move` で着手してください。エンジンが利用不可（`available == false`）の場合は "
+            "`fallback_legal_moves` や `get_legal_moves` から自力で合法手を選んで"
+            "対局を継続できます。"
+        ),
+    )
+    async def analyze_position(
+        multi_pv: int = 3,
+        movetime_ms: int | None = None,
+    ) -> dict[str, Any]:
+        snapshot = service.get_snapshot()
+        level = snapshot.strength_level
+
+        if (
+            isinstance(multi_pv, bool)
+            or not isinstance(multi_pv, int)
+            or multi_pv < _MIN_ANALYZE_MULTI_PV
+            or multi_pv > _MAX_ANALYZE_MULTI_PV
+        ):
+            return serialize_analysis_result(
+                snapshot,
+                EngineAnalysisResult(
+                    available=False,
+                    strength_level=level,
+                    error_code="invalid_parameter",
+                    error_message=(
+                        f"multi_pv は {_MIN_ANALYZE_MULTI_PV} 以上 "
+                        f"{_MAX_ANALYZE_MULTI_PV} 以下の整数で指定してください: {multi_pv}"
+                    ),
+                ),
+            )
+
+        if movetime_ms is not None and (
+            isinstance(movetime_ms, bool)
+            or not isinstance(movetime_ms, int)
+            or movetime_ms < _MIN_ANALYZE_MOVETIME_MS
+            or movetime_ms > _MAX_ANALYZE_MOVETIME_MS
+        ):
+            return serialize_analysis_result(
+                snapshot,
+                EngineAnalysisResult(
+                    available=False,
+                    strength_level=level,
+                    error_code="invalid_parameter",
+                    error_message=(
+                        f"movetime_ms は {_MIN_ANALYZE_MOVETIME_MS} 以上 "
+                        f"{_MAX_ANALYZE_MOVETIME_MS} 以下の整数で指定してください: {movetime_ms}"
+                    ),
+                ),
+            )
+
+        if snapshot.is_finished:
+            return serialize_analysis_result(
+                snapshot,
+                EngineAnalysisResult(
+                    available=False,
+                    strength_level=level,
+                    error_code="game_finished",
+                    error_message="対局は既に終局しているため局面解析を行いません。",
+                ),
+            )
+
+        if not snapshot.legal_moves:
+            return serialize_analysis_result(
+                snapshot,
+                EngineAnalysisResult(
+                    available=False,
+                    strength_level=level,
+                    error_code="no_legal_moves",
+                    error_message="現在局面に合法手が存在しないため解析できません。",
+                ),
+            )
+
+        timeout_sec = max(10.0, (movetime_ms / 1000.0) + 5.0) if movetime_ms is not None else 15.0
+        try:
+            analyzed_snapshot, analysis = await asyncio.to_thread(
+                service.analyze_current_position,
+                multi_pv=multi_pv,
+                movetime_ms=movetime_ms,
+                timeout_sec=timeout_sec,
+            )
+            return serialize_analysis_result(analyzed_snapshot, analysis)
+        except BaseException:
+            service.cancel_engine_analysis()
+            raise
 
     @mcp.tool(
         name="make_move",
@@ -173,7 +281,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "人間の着手またはエージェント先手での新規対局開始により、エージェントの手番が到来するまで"
             "非ブロッキング待機し、最新局面・合法手一覧・人間の直前コメント・設定中キャラクター"
-            "（`agent_persona`）を自動返却します。"
+            "（`agent_persona`）・現在の AI 強さレベル（`strength_level`）を自動返却します。"
             "`agent_persona` が `null` でない場合は、通常の AI 口調を使わず必ず "
             "`agent_persona.roleplay_instruction` の口調・性格になりきって返信・コメントを作成"
             "してください。"

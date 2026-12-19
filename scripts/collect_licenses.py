@@ -251,9 +251,12 @@ def generate_license_bundle(
         "Shogi_MCP - Third-Party Licenses & LGPL-3.0 Dynamic Linking Notice",
         "==================================================================",
         "",
-        "1. Application License (Shogi_MCP)",
-        "----------------------------------",
-        "Shogi_MCP is licensed under the MIT License.",
+        "1. Application & Built-in Shogi Engine License (Shogi_MCP)",
+        "----------------------------------------------------------",
+        "Shogi_MCP and its bundled USI Shogi engine (shogi-mcp-engine /",
+        "shogi-mcp-engine.exe) are licensed under the MIT License.",
+        "shogi-mcp-engine is implemented from scratch in Rust using only the Rust",
+        "standard library (zero third-party crate dependencies).",
         "The full text of the MIT License is provided in the accompanying LICENSE file.",
         "",
         "2. Qt 6 / PySide6 LGPL-3.0 Compliance Notice",
@@ -332,7 +335,7 @@ def verify_distribution_dir(
                 errors.append(f"ライセンス原文 {fname} の内容検証に失敗しました。")
 
     if require_executables:
-        for exe_name in ("Shogi_MCP.exe", "shogi-mcp-bridge.exe"):
+        for exe_name in ("Shogi_MCP.exe", "shogi-mcp-bridge.exe", "shogi-mcp-engine.exe"):
             if not (dist_dir / exe_name).is_file():
                 errors.append(f"必須実行ファイルが不足しています: {exe_name}")
 
@@ -369,7 +372,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-executables",
         action="store_true",
-        help="--verify-dir 検証時に Shogi_MCP.exe / shogi-mcp-bridge.exe の存在も必須とする",
+        help=(
+            "--verify-dir 検証時に Shogi_MCP.exe / shogi-mcp-bridge.exe / "
+            "shogi-mcp-engine.exe の存在も必須とする"
+        ),
     )
     parser.add_argument(
         "--project-root",

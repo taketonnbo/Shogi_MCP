@@ -52,6 +52,7 @@ class GameSignalBridge(QObject):
     chat_added = Signal(object)
     game_finished = Signal(object)
     persona_changed = Signal(object)
+    strength_level_changed = Signal(object)
 
     def __init__(
         self,
@@ -100,6 +101,8 @@ class GameSignalBridge(QObject):
             self.game_finished.emit(snapshot)
         elif event.kind is GameEventKind.PERSONA_CHANGED:
             self.persona_changed.emit(snapshot.agent_persona)
+        elif event.kind is GameEventKind.STRENGTH_LEVEL_CHANGED:
+            self.strength_level_changed.emit(snapshot.strength_level)
 
     def dispose(self) -> None:
         """イベント購読を解除して破棄後のシグナル配信を防止する（冪等）."""

@@ -1,5 +1,10 @@
 """対局進行・対話履歴・キャラクター管理・スレッド安全な状態管理アプリケーション層."""
 
+from shogi_mcp.application.engine_settings import (
+    ENGINE_SETTINGS_FILENAME,
+    EngineSettings,
+    EngineSettingsStore,
+)
 from shogi_mcp.application.events import (
     GameEvent,
     GameEventKind,
@@ -35,10 +40,21 @@ from shogi_mcp.application.persona_store import (
     default_persona_storage_dir,
 )
 from shogi_mcp.application.service import GameApplicationService, GameEventListener
+from shogi_mcp.engine import (
+    ALL_STRENGTH_LEVELS,
+    DEFAULT_STRENGTH_LEVEL,
+    CandidateMove,
+    EngineAnalysisResult,
+    EngineAnalyzer,
+    StrengthLevel,
+)
 
 __all__ = [
     "ALL_PERSONA_IDS",
+    "ALL_STRENGTH_LEVELS",
     "CUSTOM_ASSETS_DIRNAME",
+    "DEFAULT_STRENGTH_LEVEL",
+    "ENGINE_SETTINGS_FILENAME",
     "MAX_AVATAR_ZOOM",
     "MIN_AVATAR_ZOOM",
     "PERSONA_ID_ALICE",
@@ -50,7 +66,12 @@ __all__ = [
     "SETTINGS_FILENAME",
     "AgentPersona",
     "AvatarCropRect",
+    "CandidateMove",
     "CustomPersonaConfig",
+    "EngineAnalysisResult",
+    "EngineAnalyzer",
+    "EngineSettings",
+    "EngineSettingsStore",
     "GameApplicationService",
     "GameEvent",
     "GameEventKind",
@@ -58,6 +79,7 @@ __all__ = [
     "GameSnapshot",
     "PersonaSettings",
     "PersonaSettingsStore",
+    "StrengthLevel",
     "TurnWaitOutcome",
     "TurnWaitStatus",
     "build_custom_persona",

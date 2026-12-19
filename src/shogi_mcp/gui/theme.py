@@ -202,6 +202,20 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
     }}
 
+    QFrame[panelRole="strengthSegment"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="strengthPrefix"] {{
+        color: {t["text-secondary"]};
+        font-size: 11px;
+        font-weight: bold;
+        background-color: transparent;
+        padding-right: 2px;
+    }}
+
     QFrame[panelRole="chatComposer"] {{
         background-color: {t["surface-panel"]};
         border: 1px solid {t["border-default"]};
@@ -773,6 +787,77 @@ def build_app_stylesheet() -> str:
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
         border-color: {t["border-default"]};
+    }}
+
+    /* 強さレベル選択（梅・竹・松）ホーム画面カード＆対局ヘッダーコンパクトセグメント */
+    QPushButton[btnRole="strengthCard"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 10px 10px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[btnRole="strengthCard"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="strengthCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="strengthCard"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="strengthCard"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="strengthCard"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="strengthCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="strengthSeg"] {{
+        background-color: transparent;
+        color: {t["text-secondary"]};
+        border: none;
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="strengthSeg"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="strengthSeg"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="strengthSeg"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="strengthSeg"][selected="true"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="strengthSeg"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="strengthSeg"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
     }}
 
     /* キャラクター選択カード（Default / Hover / Pressed / Selected / Disabled 分離） */
