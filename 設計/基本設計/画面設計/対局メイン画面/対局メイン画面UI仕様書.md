@@ -63,7 +63,7 @@ flowchart LR
 +---------------------------------------------------------------------------------+
 | [← ホーム] [☗] Shogi_MCP   [あなたの手番(先手)] 12手目·あなた=先手   [●AI] [新規][投了] |
 +---------------------------------------------+-----------------------------------+
-|  [終局バナー: 終局時のみ上部表示]            | 対話チャット                       |
+|  [終局バナー: 終局時のみ上部表示]            | 対話チャット       [小|中|大|特大] |
 |  +---------------------------------------+  | +-------------------------------+ |
 |  | [木目調駒台] AI（後手）の持ち駒: なし  |  | | 未接続案内バー(未接続時のみ)  | |
 |  +---------------------------------------+  | |                    [接続設定] | |
@@ -103,7 +103,7 @@ flowchart LR
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画（stretch=1）、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側は常時非操作、自分側は自手番のみ有効 |
-| 吹き出し対話チャットパネル・未接続案内バー | `ChatPanel` (`ChatBubbleCard`) | `panelRole="chatPanel" / "chatGuideBar"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody"`, `badgeRole="moveTag"`, `btnRole="guideAction" / "chatSend"`, `inputRole="chatInput"` | 右カラム全体へ配置（棋譜タブなし）。ユーザー右寄せ／AI 左寄せ吹き出し、指し手コメント時タグ表示、新規追加時自動スクロール。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示し「接続設定」でモーダル起動 |
+| 吹き出し対話チャットパネル・文字サイズ切替・未接続案内バー | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody"`, `badgeRole="moveTag"`, `btnRole="fontSizeOption" / "guideAction" / "chatSend"`, `selected="true" / "false"`, `inputRole="chatInput"` | 右カラム全体へ配置（棋譜タブなし）。ヘッダー右上に `[小|中|大|特大]` 文字サイズ切替（既定: 中 15px、選択値永続化）。ユーザー右寄せ／AI 左寄せ吹き出し、指し手コメント時タグ表示、新規追加時自動スクロール。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示し「接続設定」でモーダル起動 |
 | 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCard" / "overlayMeta"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle"`, `btnRole="primary" / "secondary"` | `game_view` の子ウィジェットとして全面リサイズ追従。終局バッジ・勝敗見出し・終局理由・総手数・3 ボタン（「もう一度対局する」「閉じる」「ホームへ戻る」） |
 
 ---
@@ -152,4 +152,4 @@ flowchart LR
 - **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。
-- **チャット送信**: 空文字・空白のみの入力は送信抑止。送信成功時に入力欄をクリアし、吹き出しカード追記後に最下部へ自動スクロールする。
+- **チャット送信・文字サイズ切替**: 空文字・空白のみの入力は送信抑止。送信成功時に入力欄をクリアし、吹き出しカード追記後に最下部へ自動スクロールする。ヘッダー右上の `[小|中|大|特大]` セグメントボタン押下で既存・新規の吹き出しおよび入力欄の文字サイズを即時更新し、選択値を永続化する。
