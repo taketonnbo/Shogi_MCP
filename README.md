@@ -118,10 +118,18 @@ Get-FileHash .\Shogi_MCP-Setup-0.1.0.exe -Algorithm SHA256
 アーキテクチャ詳細・CLDD 開発フロー・リリース手順の詳細は [GitHub Wiki](https://github.com/taketonnbo/Shogi_MCP/wiki) を参照してください。
 
 - **要件**: Python 3.13+、`uv`、Windows（インストーラー生成時は Inno Setup 6）
+- **自作将棋エンジン（`engine/`）開発要件**: Rust stable ツールチェーン（`rustup` / `rustc` / `cargo` / `clippy` / `rustfmt`、ターゲット `x86_64-pc-windows-msvc`）および MSVC ビルドツール（Visual Studio / Build Tools の「C++ によるデスクトップ開発」ワークロード＋Windows SDK）
 
 ```powershell
-# 依存同期
+# 依存同期（Python アプリ本体）
 uv sync --frozen
+
+# Rust ツールチェーン導入・確認（初回のみ / 未導入時）
+# 1. Visual Studio Installer で「C++ によるデスクトップ開発（MSVC + Windows SDK）」を導入
+# 2. rustup 導入（例: winget install Rustlang.Rustup または https://rustup.rs/）
+rustup default stable-x86_64-pc-windows-msvc
+rustup component add clippy rustfmt
+rustc --version; cargo --version; cargo clippy --version; cargo fmt --version
 
 # デスクトップアプリ起動（既定 127.0.0.1:8765/mcp）
 uv run shogi-mcp

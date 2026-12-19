@@ -13,6 +13,9 @@ dist/
 build/
 *.spec.bak
 
+# Rust / Cargo
+engine/target/
+
 # Tool caches
 .pytest_cache/
 .mypy_cache/
