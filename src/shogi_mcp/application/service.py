@@ -50,6 +50,7 @@ class GameApplicationService:
         self._revision = 0
         self._game = Game.new_game(human_turn=initial_human_turn)
         self._chat_messages: list[ChatMessage] = []
+        self._agent_seen_chat_index = 0
         self._listeners: list[GameEventListener] = []
         self._event_queue: deque[GameEvent] = deque()
         self._dispatching = False
@@ -151,6 +152,9 @@ class GameApplicationService:
             self._game = Game.new_game(human_turn=human_turn)
             if clear_chat:
                 self._chat_messages.clear()
+                self._agent_seen_chat_index = 0
+            else:
+                self._agent_seen_chat_index = len(self._chat_messages)
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked([GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)])
             self._turn_cond.notify_all()
@@ -285,6 +289,8 @@ class GameApplicationService:
                     )
                 ]
             )
+            if participant is Participant.HUMAN:
+                self._turn_cond.notify_all()
 
         self._drain_events()
         return msg
@@ -305,9 +311,11 @@ class GameApplicationService:
         expected_game_id: int | None = None,
         cancel_event: threading.Event | None = None,
     ) -> TurnWaitOutcome:
-        """エージェントの手番到来・終局・新規対局・終了まで待機する.
+        """エージェントの手番到来・人間チャット受信・終局・新規対局・終了まで待機する.
 
         - 人間の着手後またはエージェント先手開始時に自動で手番到来を返す (CN-MCP-005, CN-MCP-006)。
+        - 人間の手番中に人間から新規対話メッセージが届いた場合、手番を変えずに
+          `TurnWaitStatus.CHAT_RECEIVED` と未読メッセージ一覧を即時返却する。
         - 終局・新規対局開始・シャットダウン・キャンセル時にハングせず理由付きで安全解除する。
         """
         if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
@@ -317,7 +325,6 @@ class GameApplicationService:
 
         with self._lock:
             start_game_id = expected_game_id if expected_game_id is not None else self._game_id
-            start_chat_index = len(self._chat_messages)
 
             while True:
                 if self._shutdown:
@@ -335,6 +342,7 @@ class GameApplicationService:
                     )
 
                 if self._game_id != start_game_id:
+                    self._agent_seen_chat_index = len(self._chat_messages)
                     snap = self._build_snapshot_locked()
                     recent_human = tuple(
                         m for m in snap.chat_messages if m.sender is Participant.HUMAN
@@ -354,6 +362,7 @@ class GameApplicationService:
                     )
 
                 if self._game.is_finished:
+                    self._agent_seen_chat_index = len(self._chat_messages)
                     snap = self._build_snapshot_locked()
                     assert snap.result is not None
                     return TurnWaitOutcome(
@@ -366,9 +375,10 @@ class GameApplicationService:
                     snap = self._build_snapshot_locked()
                     new_human = tuple(
                         m
-                        for m in self._chat_messages[start_chat_index:]
+                        for m in self._chat_messages[self._agent_seen_chat_index :]
                         if m.sender is Participant.HUMAN
                     )
+                    self._agent_seen_chat_index = len(self._chat_messages)
                     if not new_human:
                         past_human = [
                             m for m in self._chat_messages if m.sender is Participant.HUMAN
@@ -379,6 +389,25 @@ class GameApplicationService:
                         snapshot=snap,
                         reason="エージェントの手番です。合法手から次の指し手を選択してください。",
                         recent_human_messages=new_human,
+                    )
+
+                unread_human = tuple(
+                    m
+                    for m in self._chat_messages[self._agent_seen_chat_index :]
+                    if m.sender is Participant.HUMAN
+                )
+                if unread_human:
+                    self._agent_seen_chat_index = len(self._chat_messages)
+                    return TurnWaitOutcome(
+                        status=TurnWaitStatus.CHAT_RECEIVED,
+                        snapshot=self._build_snapshot_locked(),
+                        reason=(
+                            "人間の手番中に人間から新しい対話メッセージが届きました。"
+                            "現在は人間の手番のため `make_move` は呼ばず、"
+                            "`send_chat_message` で返答したあと再び `wait_for_turn` を"
+                            "呼び出して手番を待機してください。"
+                        ),
+                        recent_human_messages=unread_human,
                     )
 
                 wait_slice: float | None

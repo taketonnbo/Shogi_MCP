@@ -29,6 +29,7 @@ class TurnWaitStatus(StrEnum):
     """エージェント手番待機の終了ステータス (CN-MCP-005, CN-MCP-006, CN-MCP-008)."""
 
     TURN_ARRIVED = "turn_arrived"
+    CHAT_RECEIVED = "chat_received"
     GAME_FINISHED = "game_finished"
     GAME_RESTARTED = "game_restarted"
     SERVER_SHUTDOWN = "server_shutdown"

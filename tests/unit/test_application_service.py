@@ -118,8 +118,7 @@ def test_wait_for_agent_turn_wakes_on_human_move_with_chat() -> None:
     svc = GameApplicationService(initial_human_turn=Turn.SENTE)
 
     def human_action() -> None:
-        svc.send_chat(Participant.HUMAN, "初手7六歩で行きます")
-        svc.apply_move(Participant.HUMAN, "7g7f")
+        svc.apply_move(Participant.HUMAN, "7g7f", comment="初手7六歩で行きます")
 
     timer = threading.Timer(0.05, human_action)
     timer.start()
@@ -142,6 +141,76 @@ def test_wait_for_agent_turn_immediate_when_agent_is_sente() -> None:
     assert outcome.status is TurnWaitStatus.TURN_ARRIVED
     assert outcome.snapshot.agent_turn is Turn.SENTE
     assert outcome.snapshot.position.move_number == 0
+
+
+def test_wait_for_agent_turn_wakes_on_human_chat_without_changing_turn() -> None:
+    """人間の手番中のチャット送信で即時 CHAT_RECEIVED が返り、局面不変かつ誤起床しないこと."""
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    before = svc.get_snapshot()
+
+    # 1. 待機中に人間がチャット送信 → 手番を変えず即座に CHAT_RECEIVED が返る
+    timer = threading.Timer(0.05, lambda: svc.send_chat(Participant.HUMAN, "こんにちは！"))
+    timer.start()
+    try:
+        outcome = svc.wait_for_agent_turn(timeout=2.0)
+    finally:
+        timer.cancel()
+
+    assert outcome.status is TurnWaitStatus.CHAT_RECEIVED
+    assert len(outcome.recent_human_messages) == 1
+    assert outcome.recent_human_messages[0].text == "こんにちは！"
+    assert "make_move" in outcome.reason
+    assert "send_chat_message" in outcome.reason
+    assert "wait_for_turn" in outcome.reason
+
+    # 局面・持ち駒・手番・手数・対局結果は一切変更されない (CN-DOM-INV-005, CN-PLAY-INV-003)
+    after = svc.get_snapshot()
+    assert after.position == before.position
+    assert after.sfen == before.sfen
+    assert after.current_participant is Participant.HUMAN
+    assert after.result is None
+    assert after.move_history == before.move_history
+
+    # 人間の手番のままなのでエージェントの着手は安全に拒否される (CN-MCP-INV-002)
+    with pytest.raises(NotYourTurnError):
+        svc.apply_move(Participant.AGENT, "7g7f")
+
+    # 2. エージェント自身の返信および既読メッセージでは CHAT_RECEIVED が発火しない
+    svc.send_chat(Participant.AGENT, "こんにちは！よろしくお願いします。")
+    t_agent = threading.Timer(0.02, lambda: svc.send_chat(Participant.AGENT, "いつでもどうぞ"))
+    t_agent.start()
+    try:
+        timeout_out = svc.wait_for_agent_turn(timeout=0.08)
+    finally:
+        t_agent.cancel()
+    assert timeout_out.status is TurnWaitStatus.TIMEOUT
+
+    # 3. 再待機前に人間が連続送信しても未読カーソルにより取りこぼさず全件返却される
+    svc.send_chat(Participant.HUMAN, "居飛車でいきます")
+    svc.send_chat(Participant.HUMAN, "お手柔らかに！")
+    queued_out = svc.wait_for_agent_turn(timeout=0.5)
+    assert queued_out.status is TurnWaitStatus.CHAT_RECEIVED
+    assert [m.text for m in queued_out.recent_human_messages] == [
+        "居飛車でいきます",
+        "お手柔らかに！",
+    ]
+    # 既読化されているため直後の再待機では無限ループしない
+    assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+    # 4. clear_chat=False の新規対局でも前対局のチャットで誤発火しない
+    svc.start_new_game(human_turn=Turn.SENTE, force=True, clear_chat=False)
+    assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+    # 5. 人間が着手した場合は従来どおり TURN_ARRIVED が返る
+    t_move = threading.Timer(0.05, lambda: svc.apply_move(Participant.HUMAN, "7g7f"))
+    t_move.start()
+    try:
+        turn_out = svc.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t_move.cancel()
+    assert turn_out.status is TurnWaitStatus.TURN_ARRIVED
+    assert turn_out.snapshot.position.move_number == 1
+    assert turn_out.snapshot.current_participant is Participant.AGENT
 
 
 def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel() -> None:
