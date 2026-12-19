@@ -237,6 +237,23 @@ def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel()
         t2.cancel()
     assert out2.status is TurnWaitStatus.GAME_RESTARTED
     assert out2.snapshot.current_participant is Participant.AGENT
+    assert "make_move" in out2.reason
+    assert "wait_for_turn" in out2.reason
+
+    # 2b. 新規対局開始（人間先手）による解除でも待機継続ガイダンスを返す
+    svc2_human = GameApplicationService(initial_human_turn=Turn.SENTE)
+    t2_human = threading.Timer(
+        0.05, lambda: svc2_human.start_new_game(human_turn=Turn.SENTE, force=True)
+    )
+    t2_human.start()
+    try:
+        out2_human = svc2_human.wait_for_agent_turn(timeout=2.0)
+    finally:
+        t2_human.cancel()
+    assert out2_human.status is TurnWaitStatus.GAME_RESTARTED
+    assert out2_human.snapshot.current_participant is Participant.HUMAN
+    assert "wait_for_turn" in out2_human.reason
+    assert "send_chat_message" in out2_human.reason
 
     # 3. シャットダウンによる解除
     svc3 = GameApplicationService(initial_human_turn=Turn.SENTE)
@@ -267,6 +284,7 @@ def test_wait_for_agent_turn_releases_safely_on_finish_restart_shutdown_cancel()
     svc5 = GameApplicationService(initial_human_turn=Turn.SENTE)
     out5 = svc5.wait_for_agent_turn(timeout=0.02)
     assert out5.status is TurnWaitStatus.TIMEOUT
+    assert "wait_for_turn" in out5.reason
     for bad_timeout in (-1.0, float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError):
             svc5.wait_for_agent_turn(timeout=bad_timeout)
