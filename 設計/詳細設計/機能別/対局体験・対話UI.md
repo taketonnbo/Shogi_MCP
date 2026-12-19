@@ -4,7 +4,7 @@
 
 ## 1. 概要
 
-本設計書は、PySide6 デスクトップ UI 層（`src/shogi_mcp/gui/`）およびアプリケーション起動エントリポイント（`src/shogi_mcp/main.py`）のコンポーネント依存構造、Qt メインスレッドと MCP バックグラウンドスレッド間の非ブロッキングイベント転送、および画面状態同期の現行実装（As-Is）を定義する。
+本設計書は、PySide6 デスクトップ UI 層（`src/shogi_mcp/gui/`）およびアプリケーション起動エントリポイント（`src/shogi_mcp/main.py`）のコンポーネント依存構造、Qt メインスレッドと MCP バックグラウンドスレッド間の非ブロッキングイベント転送、`QPainter` ベースの盤面・駒・駒台描画および画面状態同期の現行実装（As-Is）を定義する。
 
 ---
 
@@ -14,25 +14,32 @@
 flowchart TD
     Main["main.py<br/>起動・DI・終了管理"] --> AppSvc["GameApplicationService<br/>(application 層)"]
     Main --> McpRunner["EmbeddedMcpServer<br/>(mcp_server 層)"]
-    Main --> Theme["theme.py<br/>THEME_TOKENS / QSS"]
+    Main --> Theme["theme.py<br/>THEME_TOKENS / token_color / QSS"]
     Main --> MainWin["ShogiMainWindow<br/>(gui 層)"]
 
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
-    MainWin --> Board["ShogiBoardWidget"]
-    MainWin --> Captured["CapturedPiecesWidget"]
+    MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
+    MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
     MainWin --> Chat["ChatPanel"]
     MainWin --> McpWidget["McpStatusWidget<br/>(McpConnectionInfo)"]
     MainWin --> NewGameDlg["NewGameDialog"]
     Board --> PromoDlg["PromotionDialog"]
+    Board --> PieceRender["piece_renderer.py<br/>五角形黄楊風駒描画"]
+    Captured --> PieceRender
+    Board --> Theme
+    Captured --> Theme
+    PieceRender --> Theme
 
     Bridge --> AppSvc
     MainWin --> AppSvc
     Board --> Domain["domain 層<br/>(Move/Square/Turn)"]
     Captured --> Domain
+    PieceRender --> Domain
     Chat --> Domain
 ```
 
 - **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの接続状態は `main.py` が構築した不変値オブジェクト `McpConnectionInfo` を経由して `McpStatusWidget` へ注入する。
+- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
 
@@ -51,7 +58,7 @@ sequenceDiagram
     Note over MCP: バックグラウンドスレッド（uvicorn / asyncio）
 
     MCP->>App: wait_for_agent_turn() 待機開始
-    User->>Win: 自駒クリック -> 合法先クリック（必要時 PromotionDialog）
+    User->>Win: 盤面クリック (square_at) -> 合法先クリック（必要時 PromotionDialog）
     Win->>App: apply_move(HUMAN, move)
     App->>Domain: validate_move / apply_move
     Domain-->>App: 次局面・合法手更新
@@ -71,7 +78,7 @@ sequenceDiagram
 
 ---
 
-## 4. スレッド安全性・イベント配信および UI 状態同期設計
+## 4. スレッド安全性・イベント配信・カスタム描画および UI 状態同期設計
 
 ### 4.1 `GameSignalBridge` のライフサイクル・順序保証
 - **スレッド分離**: `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。
@@ -84,6 +91,18 @@ sequenceDiagram
   - `PromotionDialog` 復帰後に呼び出し前の `game_id`・`position` 一致および `_can_human_act()` を再検証し、待機中の対局切替を跨いだ誤適用を防ぐ。
   - 新規対局ボタン押下時は事前確認に加え、`NewGameDialog` 復帰後に `is_game_in_progress()` が真へ変化していた場合も再度確認を挟み、進行中対局の無断破棄を防止する（`CN-APP-INV-003`）。
 
+### 4.3 レスポンシブ将棋盤・五角形駒および木目調駒台のカスタム描画設計
+- **アスペクト比維持と双方向座標変換（`ShogiBoardWidget`）**:
+  - `_compute_layout()` がウィジェットの現在幅・高さから、本将棋標準の縦長マス比率（高さ/幅 = `1.09`）と座標余白・木枠幅を含む外接矩形（`board_rect`）および 9×9 グリッド矩形（`grid_rect`）を算出し、常にウィジェット中央へ均等配置する。
+  - `square_rect()`・`square_center()`・`square_at()` により、先手視点・後手反転視点（`is_flipped`）の双方で描画座標とマウスクリック座標を厳密に一致させる。
+  - `paintEvent()` では「影・外枠・本榧盤面（木目調線） → 段筋座標 → 直前手・選択・ホバーハイライト → 9×9 格子線と 4 箇所の星 → 五角形駒 → 合法手ドット／捕獲リングガイド」の順序でアンチエイリアス描画する。
+- **五角形黄楊風駒の共通描画（`piece_renderer.py`）**:
+  - `draw_shogi_piece()` が駒種ごとのサイズ序列（玉・飛・角〜歩）を反映した五角形ポリゴン（`build_piece_polygon()`）、左上固定光源の微細な落ち影、上下グラデーション、縁取り、明朝系太字漢字を描画する。
+  - 相手側の駒は記号接頭辞を付与せず `painter.rotate(180.0)` で 180 度回転描画し、成駒は `piece-promoted`（朱色）で識別性を高める。
+- **木目調駒台とミニ駒ボタン（`CapturedPiecesWidget` / `HandPieceButton`）**:
+  - `CapturedPiecesWidget` は `panelRole="komadai"` の木目調背景を持ち、持ち駒ごとに `HandPieceButton`（`QPushButton` 派生、`WA_Hover` 有効）を `HAND_PIECE_ORDER` 順で配置する。
+  - `HandPieceButton.paintEvent()` は 5 状態（`Default` / `Hover` / `Selected` / `Pressed` / `Disabled`：`Disabled` 時は `surface-disabled`・`border-default` 背景枠および控えめな透過）＋キーボードフォーカスリング（`accent-primary`）を描画し、`draw_shogi_piece()` によるミニ五角形駒と 2 枚以上時の右下ピル型枚数バッジ（例: `×2`）を描画する。
+
 ---
 
 ## 5. 起動・終了ライフサイクル（`src/shogi_mcp/main.py`）
@@ -92,5 +111,5 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
 | 依存組立・MCP 自動起動 | `GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
-| GUI 起動 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow` を表示・イベントループ開始 | すべてのウィジェットが `theme.py` のセマンティックトークンを適用 |
+| GUI 起動 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow` を表示・イベントループ開始 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用 |
 | 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（`bridge.dispose()` → `service.shutdown()` → `mcp_server.stop()`） | 待機中 `wait_for_turn` へ `SERVER_SHUTDOWN` を即時通知しバックグラウンドスレッドを残留なく停止（`CN-APP-003`） |

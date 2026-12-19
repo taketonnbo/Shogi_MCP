@@ -117,20 +117,23 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
 
         # 3. 人間が GUI で 7 七 -> 7 六 をクリック着手 (CN-PLAY-002, CN-PLAY-003)
         qtbot.mouseClick(
-            window.board_widget.button_at(Square(file=7, rank=7)),
+            window.board_widget,
             Qt.MouseButton.LeftButton,
+            pos=window.board_widget.square_center(Square(file=7, rank=7)),
         )
         qtbot.mouseClick(
-            window.board_widget.button_at(Square(file=7, rank=6)),
+            window.board_widget,
             Qt.MouseButton.LeftButton,
+            pos=window.board_widget.square_center(Square(file=7, rank=6)),
         )
         # 厳密に「エージェント応答待ち」へ遷移し、人間操作を受け付けない (CN-PLAY-INV-001)
         assert agent_turn_received.wait(timeout=5.0)
         assert window.turn_status_label.property("statusRole") == "agent_wait"
         assert "エージェント応答待ち" in window.turn_status_label.text()
         qtbot.mouseClick(
-            window.board_widget.button_at(Square(file=2, rank=7)),
+            window.board_widget,
             Qt.MouseButton.LeftButton,
+            pos=window.board_widget.square_center(Square(file=2, rank=7)),
         )
         assert window.board_widget.selected_square is None
         assert len(service.get_snapshot().move_history) == 1
@@ -152,12 +155,18 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         )
         assert window.chat_panel.messages[0].text == "3四歩と角道を開けます。"
         assert window.chat_panel.messages[0].sender is Participant.AGENT
-        assert window.board_widget.button_at(Square(file=3, rank=4)).text() == "▾歩"
+        moved_piece = window.board_widget.piece_at(Square(file=3, rank=4))
+        assert moved_piece is not None and moved_piece.kanji == "歩"
+        assert window.board_widget.is_piece_rotated(Square(file=3, rank=4)) is True
 
         # 5. 駒選択中にチャット送信しても選択・盤面・手番へ一切干渉しない (CN-PLAY-INV-003)
         sfen_before_chat = service.get_snapshot().sfen
         sq_27 = Square(file=2, rank=7)
-        qtbot.mouseClick(window.board_widget.button_at(sq_27), Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(
+            window.board_widget,
+            Qt.MouseButton.LeftButton,
+            pos=window.board_widget.square_center(sq_27),
+        )
         assert window.board_widget.selected_square == sq_27
 
         # 空文字・空白のみのチャット送信は抑止される
@@ -209,7 +218,9 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
             ),
             timeout=3000,
         )
-        assert window.board_widget.button_at(Square(file=5, rank=1)).text() == "王"
+        gote_king = window.board_widget.piece_at(Square(file=5, rank=1))
+        assert gote_king is not None and gote_king.kanji == "王"
+        assert window.board_widget.is_piece_rotated(Square(file=5, rank=1)) is False
         assert "あなた=後手" in window.move_info_label.text()
 
         # エージェント先手で wait_for_turn -> 即座に turn_arrived -> 初手 2g2f
