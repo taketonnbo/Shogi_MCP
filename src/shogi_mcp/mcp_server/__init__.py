@@ -5,11 +5,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from shogi_mcp.mcp_server.runner import (
+    DEFAULT_CLIENT_NAME,
     DEFAULT_MCP_HOST,
     DEFAULT_MCP_PATH,
     DEFAULT_MCP_PORT,
+    DEFAULT_SESSION_IDLE_TIMEOUT_SEC,
     LOOPBACK_HOSTS,
+    ConnectionStateListener,
     EmbeddedMcpServer,
+    McpClientActivity,
     validate_bind_host,
 )
 from shogi_mcp.mcp_server.schemas import (
@@ -54,13 +58,17 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "BridgeConnectionError",
+    "ConnectionStateListener",
     "DEFAULT_BRIDGE_URL",
+    "DEFAULT_CLIENT_NAME",
     "DEFAULT_MCP_HOST",
     "DEFAULT_MCP_PATH",
     "DEFAULT_MCP_PORT",
+    "DEFAULT_SESSION_IDLE_TIMEOUT_SEC",
     "ENV_MCP_URL",
     "EmbeddedMcpServer",
     "LOOPBACK_HOSTS",
+    "McpClientActivity",
     "create_shogi_mcp_server",
     "run_stdio_bridge",
     "serialize_captured",

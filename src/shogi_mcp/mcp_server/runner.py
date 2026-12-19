@@ -5,14 +5,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import socket
 import sys
 import threading
+from collections.abc import Callable
 from types import TracebackType
 
 import uvicorn
 
 from shogi_mcp.application import GameApplicationService
+from shogi_mcp.mcp_server.activity_tracker import (
+    DEFAULT_CLIENT_NAME,
+    DEFAULT_SESSION_IDLE_TIMEOUT_SEC,
+    ConnectionStateListener,
+    McpClientActivity,
+    _McpActivityTrackingMiddleware,
+    _McpSessionTracker,
+)
 from shogi_mcp.mcp_server.server import create_shogi_mcp_server
 
 logger = logging.getLogger(__name__)
@@ -52,6 +62,7 @@ class EmbeddedMcpServer:
         port: int = DEFAULT_MCP_PORT,
         path: str = DEFAULT_MCP_PATH,
         allow_external: bool = False,
+        session_idle_timeout: float = DEFAULT_SESSION_IDLE_TIMEOUT_SEC,
     ) -> None:
         self._service = service
         self._host = validate_bind_host(host, allow_external=allow_external)
@@ -59,10 +70,15 @@ class EmbeddedMcpServer:
             raise ValueError(f"ポート番号は 0〜65535 の範囲である必要があります: {port}")
         if not path.startswith("/"):
             raise ValueError(f"MCP パスは '/' で始まる必要があります: {path!r}")
+        if (not math.isfinite(session_idle_timeout)) or session_idle_timeout <= 0:
+            raise ValueError(
+                f"session_idle_timeout は正の有限数値である必要があります: {session_idle_timeout}"
+            )
         self._requested_port = port
         self._bound_port: int | None = None
         self._path = path
         self._allow_external = allow_external
+        self._session_idle_timeout = session_idle_timeout
 
         self._lock = threading.Lock()
         self._socket: socket.socket | None = None
@@ -70,6 +86,7 @@ class EmbeddedMcpServer:
         self._thread: threading.Thread | None = None
         self._started_event = threading.Event()
         self._start_error: BaseException | None = None
+        self._tracker = _McpSessionTracker(session_idle_timeout=session_idle_timeout)
 
     @property
     def host(self) -> str:
@@ -102,6 +119,17 @@ class EmbeddedMcpServer:
                 and self._uvicorn_server is not None
                 and bool(self._uvicorn_server.started)
             )
+
+    def get_connection_state(self) -> McpClientActivity:
+        """現在の MCP サーバ稼働状態および AI エージェント接続状態のスナップショットを返す."""
+        return self._tracker.get_snapshot()
+
+    def subscribe_connection_state(
+        self,
+        callback: ConnectionStateListener,
+    ) -> Callable[[], None]:
+        """AI エージェント接続状態の変化を購読し、購読解除関数を返す."""
+        return self._tracker.subscribe(callback)
 
     def _create_bound_socket(self) -> socket.socket:
         family = socket.AF_INET6 if ":" in self._host else socket.AF_INET
@@ -137,9 +165,15 @@ class EmbeddedMcpServer:
                     self._start_error = None
 
                     mcp = create_shogi_mcp_server(self._service)
-                    app = mcp.streamable_http_app(
+                    raw_app = mcp.streamable_http_app(
                         streamable_http_path=self._path,
                         host=self._host,
+                        session_idle_timeout=self._session_idle_timeout,
+                    )
+                    app = _McpActivityTrackingMiddleware(
+                        raw_app,
+                        self._tracker,
+                        mcp_path=self._path,
                     )
                     config = uvicorn.Config(
                         app=app,
@@ -154,19 +188,34 @@ class EmbeddedMcpServer:
                     )
                     server = uvicorn.Server(config)
                     self._uvicorn_server = server
+                    cleanup_interval = min(30.0, max(0.05, self._session_idle_timeout / 4.0))
 
                     def _run() -> None:
                         loop = asyncio.new_event_loop()
                         asyncio.set_event_loop(loop)
 
+                        async def _cleanup_loop() -> None:
+                            while True:
+                                await asyncio.sleep(cleanup_interval)
+                                self._tracker.purge_expired()
+
                         async def _serve_and_signal() -> None:
                             serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+                            cleanup_task: asyncio.Task[None] | None = None
                             try:
                                 while not server.started and not serve_task.done():
                                     await asyncio.sleep(0.01)
+                                if server.started:
+                                    self._tracker.mark_started()
+                                    cleanup_task = asyncio.create_task(_cleanup_loop())
                                 self._started_event.set()
                                 await serve_task
                             finally:
+                                if cleanup_task is not None:
+                                    cleanup_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await cleanup_task
+                                self._tracker.mark_stopped()
                                 self._started_event.set()
 
                         try:
@@ -237,6 +286,8 @@ class EmbeddedMcpServer:
             with contextlib.suppress(OSError):
                 sock.close()
 
+        self._tracker.mark_stopped()
+
         with self._lock:
             self._uvicorn_server = None
             self._thread = None
@@ -254,3 +305,19 @@ class EmbeddedMcpServer:
         exc_tb: TracebackType | None,
     ) -> None:
         self.stop()
+
+
+__all__ = [
+    "ConnectionStateListener",
+    "DEFAULT_CLIENT_NAME",
+    "DEFAULT_MCP_HOST",
+    "DEFAULT_MCP_PATH",
+    "DEFAULT_MCP_PORT",
+    "DEFAULT_SESSION_IDLE_TIMEOUT_SEC",
+    "EmbeddedMcpServer",
+    "LOOPBACK_HOSTS",
+    "McpClientActivity",
+    "_McpActivityTrackingMiddleware",
+    "_McpSessionTracker",
+    "validate_bind_host",
+]

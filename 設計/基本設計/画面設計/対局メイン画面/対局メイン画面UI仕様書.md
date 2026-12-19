@@ -52,7 +52,7 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）として、和モ�
 | レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画、4 箇所の星、段筋座標反転追従、五角形黄楊風駒（相手駒 180 度回転・成駒朱色）、直前手ハイライト・合法手ドット／捕獲リング |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*` | ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側は常時非操作、自分側は自手番のみ有効 |
 | 対話チャットパネル | `ChatPanel` | `panelRole="card"`, `chatRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `btnRole="primary"` | Enter キーまたは「送信」ボタンで送信 |
-| MCP 接続状態パネル | `McpStatusWidget` | `panelRole="card"`, `mcpRole="running" / "stopped"`（`status-mcp-ok`, `status-mcp-stopped`）, `btnRole="secondary"` | Read-Only 入力欄＋クリップボードコピー |
+| MCP 接続状態パネル | `McpStatusWidget` | `panelRole="card"`, `mcpRole="running" / "stopped"`（`status-mcp-ok`, `status-mcp-stopped`）, `labelRole="muted"`, `btnRole="secondary"` | 稼働状態・AI エージェント接続状態（クライアント名・アクティブセッション数）をリアルタイム反映、Read-Only 入力欄＋クリップボードコピー |
 
 ---
 

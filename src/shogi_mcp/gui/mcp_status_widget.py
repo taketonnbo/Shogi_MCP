@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -26,6 +27,10 @@ class McpConnectionInfo:
     endpoint_url: str
     bridge_command: str = "shogi-mcp-bridge"
     error_message: str | None = None
+    agent_connected: bool = False
+    connected_client_name: str | None = None
+    active_session_count: int = 0
+    last_activity_at: datetime | None = None
 
     @property
     def stdio_command_line(self) -> str:
@@ -114,9 +119,16 @@ class McpStatusWidget(QFrame):
         if info.running:
             self.status_label.setText(f"稼働中 ({info.host}:{info.port})")
             self.status_label.setProperty("mcpRole", "running")
-            self.detail_label.setText(
-                "AI エージェントを以下の URL または stdio ブリッジで接続してください。"
-            )
+            if info.agent_connected:
+                client_name = info.connected_client_name or "MCP クライアント"
+                self.detail_label.setText(
+                    f"AI エージェント接続中: {client_name}"
+                    f"（アクティブセッション: {info.active_session_count}）"
+                )
+            else:
+                self.detail_label.setText(
+                    "AI エージェントを以下の URL または stdio ブリッジで接続してください。"
+                )
         else:
             self.status_label.setText("停止中")
             self.status_label.setProperty("mcpRole", "stopped")

@@ -16,7 +16,8 @@ GUI メインスレッドを一切ブロックしない専用バックグラウ�
 ```mermaid
 flowchart LR
     Bridge["stdio_bridge (CLI 透過プロキシ)"] --> HttpRunner["EmbeddedMcpServer (uvicorn スレッド)"]
-    HttpRunner --> McpSrv["create_shogi_mcp_server (MCPServer 7ツール)"]
+    HttpRunner --> Tracker["activity_tracker (ASGI 接続追跡 / _McpSessionTracker)"]
+    Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 7ツール)"]
     McpSrv --> Schemas["schemas (JSON シリアライザ)"]
     McpSrv --> AppSvc["GameApplicationService (Application)"]
     AppSvc --> Domain["domain (将棋ルールエンジン)"]
@@ -26,7 +27,8 @@ flowchart LR
 
 | コンポーネント名 | レイヤー | 責務（1〜2行） |
 | :--- | :--- | :--- |
-| `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働と安全な終了回収を担う |
+| `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働・安全な終了回収に加え、`get_connection_state()` / `subscribe_connection_state()` で接続状態スナップショット取得・購読を提供する |
+| `activity_tracker`（`McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware`） | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
 | `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 7 公開ツールを登録し、ルール逸脱操作を排除しつつ `GameApplicationService` へ委譲する |
 | `schemas` | MCP Server | 対局スナップショット・合法手一覧・非合法手ガイド付き拒否・待機結果を構造化 JSON 辞書へ変換する |
 | `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
@@ -78,6 +80,11 @@ sequenceDiagram
   - `EmbeddedMcpServer.stop()` は `service.shutdown()` で待機中ツール呼び出しを即解除したうえで `uvicorn.Server.should_exit = True` と有限の `timeout_graceful_shutdown`（1 秒）で終了を待ち、長寿命 SSE ストリームが残存する場合は `force_exit = True` フォールバックによりスレッドおよびソケットを確実に回収する。
 - **Windows GUI 非コンソール環境（`console=False`）対応**:
   - `uvicorn.Config` に `log_config=None` および `use_colors=False` を明示指定し、`sys.stdout` / `sys.stderr` が `None` となる Windows GUI サブシステム起動時にも `uvicorn` 既定 `ColourizedFormatter` の `sys.stdout.isatty()` 呼び出しによる起動クラッシュを防止する。
+- **AI エージェント接続状態・セッション追跡ライフサイクル**:
+  - `_McpActivityTrackingMiddleware` は `POST /mcp` のリクエストボディを上限（64 KiB）内で非破壊バッファリング＋リプレイ透過しつつ JSON-RPC `initialize` から `params.clientInfo.name` を抽出する（未指定・空白時は `DEFAULT_CLIENT_NAME = "MCP クライアント"` へフォールバック）。
+  - レスポンス開始ヘッダ（`2xx` の `Mcp-Session-Id`）およびリクエストヘッダの `Mcp-Session-Id` に基づき `_McpSessionTracker` がアクティブセッション・最終通信時刻（UTC `last_activity_at`）・`in_flight_count` を `RLock` 下で管理し、状態差分がある場合のみ FIFO キュー経由でロック外直列配信する。
+  - `wait_for_turn` 待機中や SSE ストリーム維持中は `in_flight_count > 0` として無通信タイムアウト回収から保護する。また、`Mcp-Session-Id` を伴わないステートレス JSON-RPC `POST` 呼び出しのみ処理中を接続中（`agent_connected=True`）として扱い、未知・失効済みの `Mcp-Session-Id` 付き `POST`（`404` 応答）による一時的な誤接続通知を防止する。
+  - `DELETE /mcp` 受信時・`404` 応答によるセッション失効検知時・またはバックグラウンド定期クリーンアップタスクによる無通信タイムアウト（既定 `1800` 秒、MCP SDK の `session_idle_timeout` と一致）超過時にセッションを除去して接続状態を更新する。
 
 ---
 

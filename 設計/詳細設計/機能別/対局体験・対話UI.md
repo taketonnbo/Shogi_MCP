@@ -16,7 +16,9 @@ flowchart TD
     Main --> McpRunner["EmbeddedMcpServer<br/>(mcp_server 層)"]
     Main --> Theme["theme.py<br/>THEME_TOKENS / token_color / QSS"]
     Main --> MainWin["ShogiMainWindow<br/>(gui 層)"]
+    Main --> McpBridge["McpConnectionSignalBridge<br/>(QueuedConnection)"]
 
+    McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
@@ -38,7 +40,7 @@ flowchart TD
     Chat --> Domain
 ```
 
-- **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの接続状態は `main.py` が構築した不変値オブジェクト `McpConnectionInfo` を経由して `McpStatusWidget` へ注入する。
+- **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow` / `McpStatusWidget` へ反映する。
 - **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
@@ -80,10 +82,13 @@ sequenceDiagram
 
 ## 4. スレッド安全性・イベント配信・カスタム描画および UI 状態同期設計
 
-### 4.1 `GameSignalBridge` のライフサイクル・順序保証
-- **スレッド分離**: `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。
-- **順序・重複制御**: 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished` を取りこぼさず配信する。
-- **破棄安全**: `dispose()` の明示呼び出しに加え、`QObject.destroyed` シグナルへ `self` を強参照しない `_BridgeLifetime.dispose()` を接続し、親破棄時の購読リークと `RuntimeError` 競合を防止する。
+### 4.1 `GameSignalBridge` および `McpConnectionSignalBridge` のライフサイクル・順序保証
+- **対局イベント転送（`GameSignalBridge`）**:
+  - `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。
+  - 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished` を取りこぼさず配信する。
+- **MCP 接続状態転送（`McpConnectionSignalBridge`）**:
+  - `main.py` から購読登録関数（`ConnectionInfoSubscriber`）を受け取り、MCP バックグラウンドスレッドからの `McpConnectionInfo` 更新を `_BridgeLifetime` 配下で `Qt.ConnectionType.QueuedConnection` 経由の `connection_info_updated` シグナルへ安全に転送する（`ShogiMainWindow.update_mcp_info` へ接続）。
+- **破棄安全**: 両ブリッジとも `dispose()` の明示呼び出し（冪等）に加え、`QObject.destroyed` シグナルへ `self` を強参照しない `_BridgeLifetime.dispose()` を接続し、親破棄時の購読リークと `RuntimeError` 競合を防止する。
 
 ### 4.2 対話非干渉と操作保護
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
@@ -110,6 +115,6 @@ sequenceDiagram
 | フェーズ | 処理内容 | 異常時・保護動作 |
 | :--- | :--- | :--- |
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
-| 依存組立・MCP 自動起動 | `GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
-| GUI 起動 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow` を表示・イベントループ開始 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用 |
-| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（`bridge.dispose()` → `service.shutdown()` → `mcp_server.stop()`） | 待機中 `wait_for_turn` へ `SERVER_SHUTDOWN` を即時通知しバックグラウンドスレッドを残留なく停止（`CN-APP-003`） |
+| 依存組立・MCP 自動起動 | `GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
+| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow` を表示。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。購読登録直前の接続取りこぼしを防止 |
+| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（`mcp_bridge.dispose()` / `bridge.dispose()` → `service.shutdown()` → `mcp_server.stop()`） | 接続状態購読の確実な解除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・バックグラウンドスレッドの残留なし停止（`CN-APP-003`） |

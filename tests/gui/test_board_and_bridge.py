@@ -686,3 +686,192 @@ def test_signal_bridge_unsubscribes_on_parent_destroy_and_stops_reentrant_dispos
     assert len(service._listeners) == 1
     parent2.deleteLater()
     qtbot.waitUntil(lambda: len(service._listeners) == 0, timeout=3000)
+
+
+def test_mcp_connection_signal_bridge_transfers_from_worker_and_stops_after_dispose(
+    qtbot: Any,
+) -> None:
+    """`McpConnectionSignalBridge` のスレッド間安全転送・dispose 抑止・親破棄解除を検証する."""
+    from collections.abc import Callable
+    from datetime import UTC, datetime
+
+    from PySide6.QtCore import QThread
+
+    from shogi_mcp.gui import McpConnectionInfo, McpConnectionSignalBridge
+
+    # 後方互換デフォルト値の検証
+    default_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+    )
+    assert default_info.agent_connected is False
+    assert default_info.connected_client_name is None
+    assert default_info.active_session_count == 0
+    assert default_info.last_activity_at is None
+
+    listeners: list[Callable[[McpConnectionInfo], None]] = []
+
+    def subscribe(cb: Callable[[McpConnectionInfo], None]) -> Callable[[], None]:
+        listeners.append(cb)
+
+        def unsubscribe() -> None:
+            if cb in listeners:
+                listeners.remove(cb)
+
+        return unsubscribe
+
+    bridge = McpConnectionSignalBridge(subscribe)
+    assert len(listeners) == 1
+
+    received: list[McpConnectionInfo] = []
+    received_threads: list[QThread | None] = []
+    main_thread = bridge.thread()
+
+    def on_updated(info: object) -> None:
+        assert isinstance(info, McpConnectionInfo)
+        received.append(info)
+        received_threads.append(QThread.currentThread())
+
+    bridge.connection_info_updated.connect(on_updated)
+
+    now = datetime.now(UTC)
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="Cursor",
+        active_session_count=1,
+        last_activity_at=now,
+    )
+    disconnected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=False,
+        connected_client_name=None,
+        active_session_count=0,
+        last_activity_at=now,
+    )
+
+    def worker() -> None:
+        for cb in tuple(listeners):
+            cb(connected_info)
+            cb(disconnected_info)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+
+    qtbot.waitUntil(lambda: len(received) == 2, timeout=3000)
+    assert received == [connected_info, disconnected_info]
+    assert all(th is main_thread for th in received_threads)
+
+    # dispose() 後は購読解除され、以降の通知は届かない（冪等）
+    bridge.dispose()
+    bridge.dispose()
+    assert len(listeners) == 0
+    bridge._on_connection_info(connected_info)
+    qtbot.wait(100)
+    assert len(received) == 2
+
+    # 親 QObject 破棄時に明示的 dispose() なしでも購読自動解除される
+    parent = QObject()
+    _child_bridge = McpConnectionSignalBridge(subscribe, parent=parent)
+    assert len(listeners) == 1
+    parent.deleteLater()
+    qtbot.waitUntil(lambda: len(listeners) == 0, timeout=3000)
+
+
+def test_create_mcp_connection_bridge_updates_main_window_on_agent_connect_and_disconnect(
+    qtbot: Any,
+) -> None:
+    """`main.py` のブリッジ配線で実 MCP 接続・切断が `ShogiMainWindow` へ反映されること."""
+    import asyncio
+
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.types import Implementation
+
+    from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.main import build_mcp_connection_info, create_mcp_connection_bridge
+    from shogi_mcp.mcp_server import EmbeddedMcpServer
+
+    service = GameApplicationService()
+    mcp_server = EmbeddedMcpServer(service, host="127.0.0.1", port=0)
+    mcp_server.start()
+
+    window = ShogiMainWindow(service, mcp_info=build_mcp_connection_info(mcp_server))
+    bridge = create_mcp_connection_bridge(mcp_server, window)
+    qtbot.addWidget(window)
+    window.show()
+
+    try:
+        initial = window.mcp_status_widget.connection_info
+        assert initial is not None
+        assert initial.running is True
+        assert initial.agent_connected is False
+
+        connected_ready = threading.Event()
+        allow_disconnect = threading.Event()
+        client_done = threading.Event()
+        errors: list[BaseException] = []
+
+        def run_client() -> None:
+            async def _coro() -> None:
+                async with (
+                    streamable_http_client(
+                        mcp_server.endpoint_url,
+                        terminate_on_close=True,
+                    ) as (read_s, write_s),
+                    ClientSession(
+                        read_s,
+                        write_s,
+                        client_info=Implementation(name="Test Agent", version="1.0"),
+                    ) as session,
+                ):
+                    await session.initialize()
+                    connected_ready.set()
+                    await asyncio.to_thread(allow_disconnect.wait, 5.0)
+
+            try:
+                asyncio.run(_coro())
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                client_done.set()
+
+        t = threading.Thread(target=run_client, daemon=True)
+        t.start()
+        assert connected_ready.wait(timeout=5.0)
+
+        qtbot.waitUntil(
+            lambda: (
+                window.mcp_status_widget.connection_info is not None
+                and window.mcp_status_widget.connection_info.agent_connected is True
+                and window.mcp_status_widget.connection_info.connected_client_name == "Test Agent"
+            ),
+            timeout=5000,
+        )
+        assert "Test Agent" in window.mcp_status_widget.detail_label.text()
+
+        allow_disconnect.set()
+        assert client_done.wait(timeout=5.0)
+        assert errors == []
+
+        qtbot.waitUntil(
+            lambda: (
+                window.mcp_status_widget.connection_info is not None
+                and window.mcp_status_widget.connection_info.agent_connected is False
+            ),
+            timeout=5000,
+        )
+    finally:
+        bridge.dispose()
+        window.close()
+        mcp_server.stop()

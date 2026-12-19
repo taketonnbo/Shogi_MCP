@@ -1,7 +1,12 @@
 """PySide6 デスクトップ UI 層."""
 
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
-from shogi_mcp.gui.bridge import GameSignalBridge
+from shogi_mcp.gui.bridge import (
+    ConnectionInfoListener,
+    ConnectionInfoSubscriber,
+    GameSignalBridge,
+    McpConnectionSignalBridge,
+)
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
 from shogi_mcp.gui.chat_panel import ChatPanel
 from shogi_mcp.gui.main_window import (
@@ -20,9 +25,12 @@ __all__ = [
     "CapturedPiecesWidget",
     "ChatPanel",
     "ConfirmCallback",
+    "ConnectionInfoListener",
+    "ConnectionInfoSubscriber",
     "GameSignalBridge",
     "HandPieceButton",
     "McpConnectionInfo",
+    "McpConnectionSignalBridge",
     "McpStatusWidget",
     "NewGameChooser",
     "NewGameDialog",
