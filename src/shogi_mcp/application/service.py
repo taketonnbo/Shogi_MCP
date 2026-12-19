@@ -195,6 +195,7 @@ class GameApplicationService:
                     sender=participant,
                     text=trimmed_comment,
                     timestamp=datetime.now(UTC),
+                    move_usi=move.to_usi(),
                 )
                 self._chat_messages.append(added_chat)
 

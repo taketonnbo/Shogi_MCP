@@ -8,11 +8,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QObject, QPoint, Qt
 from PySide6.QtWidgets import QWidget
 
 from shogi_mcp.application import GameApplicationService, GameSnapshot
 from shogi_mcp.domain import (
+    CapturedPieces,
     ChatMessage,
     Move,
     Participant,
@@ -30,6 +31,7 @@ from shogi_mcp.gui import (
     PromotionDialog,
     ShogiBoardWidget,
     build_app_stylesheet,
+    token_color,
 )
 
 _HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
@@ -54,15 +56,83 @@ def _advance_to_pawn_in_hand(service: GameApplicationService) -> GameSnapshot:
     return service.get_snapshot()
 
 
+def _relative_luminance(hex_color: str) -> float:
+    """WCAG 2.1 相対輝度を算出する."""
+    rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """WCAG 2.1 コントラスト比を算出する."""
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
 def test_theme_stylesheet_contains_all_tokens_and_no_hardcoded_hex_in_other_gui_files() -> None:
-    """`theme.py` が唯一のカラー定義正本であり、他 GUI ファイルに Hex 直書きがないこと."""
+    """`theme.py` が唯一のカラー正本であり、和モダン QSS・コントラスト・Hex 禁止を満たすこと."""
     qss = build_app_stylesheet()
-    assert len(THEME_TOKENS) >= 30
-    assert 'QPushButton[btnRole="boardCell"][cellState="selected"]:hover' in qss
-    assert 'QPushButton[btnRole="boardCell"]:pressed' in qss
-    assert 'QPushButton[btnRole="boardCell"]:disabled' in qss
-    assert 'QPushButton[btnRole="handPiece"][selected="true"]:hover' in qss
-    assert 'QPushButton[btnRole="handPiece"]:pressed' in qss
+    assert len(THEME_TOKENS) >= 50
+    assert THEME_TOKENS["surface-window"] == "#F7F4EE"
+    assert THEME_TOKENS["board-surface"] == "#E6C17A"
+    assert THEME_TOKENS["board-frame-accent"] == "#B8864B"
+    assert THEME_TOKENS["accent-primary"] == "#2E7D5B"
+    assert THEME_TOKENS["accent-warning"] == "#D97706"
+    assert THEME_TOKENS["text-primary"] == "#262A30"
+    assert token_color("accent-primary").isValid()
+    assert token_color("accent-primary", alpha=128).alpha() == 128
+
+    # 主要ステータスバッジ・チャット・選択カードの WCAG AA コントラスト基準（4.5:1 以上）を検証
+    for fg_key, bg_key in (
+        ("text-on-accent", "status-human"),
+        ("text-on-accent", "status-agent-wait"),
+        ("text-on-accent", "status-finished"),
+        ("status-connected-text", "status-connected-bg"),
+        ("status-connected-text", "accent-primary-soft"),
+        ("status-connected-text", "chat-human-bg"),
+        ("text-primary", "chat-human-bg"),
+        ("text-primary", "chat-agent-bg"),
+        ("text-secondary", "chat-agent-bg"),
+        ("status-waiting-text", "status-waiting-bg"),
+        ("status-waiting-text", "surface-panel"),
+        ("status-error-text", "status-error-bg"),
+    ):
+        ratio = _contrast_ratio(THEME_TOKENS[fg_key], THEME_TOKENS[bg_key])
+        assert ratio >= 4.5, f"{fg_key} on {bg_key} contrast ratio too low: {ratio:.2f}"
+
+    for selector in (
+        'QFrame[panelRole="homeCard"]',
+        'QFrame[panelRole="slimHeader"]',
+        'QFrame[panelRole="modalCard"]',
+        'QFrame[panelRole="overlayCard"]',
+        'QFrame[panelRole="overlayMeta"]',
+        'QFrame[panelRole="chatPanel"]',
+        'QFrame[panelRole="chatGuideBar"]',
+        'QFrame[panelRole="komadai"]',
+        'QFrame[bubbleRole="human"]',
+        'QFrame[bubbleRole="agent"]',
+        'QLabel[badgeRole="moveTag"]',
+        'QLabel[badgeRole="gameOver"]',
+        'QPushButton[badgeRole="connected"]',
+        'QPushButton[badgeRole="waiting"]',
+        'QPushButton[badgeRole="error"]',
+        'QPushButton[btnRole="guideAction"]',
+        'QPushButton[btnRole="chatSend"]',
+        'QLineEdit[inputRole="chatInput"]',
+        'QFrame[statusCardRole="connected"]',
+        'QFrame[statusCardRole="waiting"]',
+        'QFrame[statusCardRole="error"]',
+        'QLabel[statusTextRole="connected"]',
+        'QLabel[statusTextRole="waiting"]',
+        'QLabel[statusTextRole="error"]',
+        'QPushButton[btnRole="turnCard"][selected="true"]:hover',
+        'QPushButton[btnRole="handPiece"][selected="true"]:hover',
+        'QPushButton[btnRole="handPiece"]:pressed',
+        'QPushButton[btnRole="handPiece"]:disabled',
+    ):
+        assert selector in qss, f"Missing QSS selector: {selector}"
 
     for py_file in _GUI_DIR.glob("*.py"):
         if py_file.name == "theme.py":
@@ -98,16 +168,22 @@ def test_board_selects_piece_highlights_legal_moves_and_emits_move(qtbot: Any) -
     sq_77 = Square(file=7, rank=7)
     sq_76 = Square(file=7, rank=6)
 
-    qtbot.mouseClick(board.button_at(sq_77), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_77))
     assert board.selected_square == sq_77
     assert board.highlighted_targets == frozenset({sq_76})
-    assert board.button_at(sq_77).property("cellState") == "selected"
-    assert board.button_at(sq_76).property("cellState") == "legal"
+    assert board.cell_state(sq_77) == "selected"
+    assert board.cell_state(sq_76) == "legal"
 
-    qtbot.mouseClick(board.button_at(sq_76), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_76))
     assert emitted == [Move(from_square=sq_77, to_square=sq_76, promote=False)]
     assert board.selected_square is None
     assert board.highlighted_targets == frozenset()
+
+    # 盤外クリックでも選択解除されること
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_77))
+    assert board.selected_square == sq_77
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+    assert board.selected_square is None
 
 
 def test_board_promotion_choice_promote_keep_and_cancel(qtbot: Any) -> None:
@@ -135,20 +211,20 @@ def test_board_promotion_choice_promote_keep_and_cancel(qtbot: Any) -> None:
     sq_22 = Square(file=2, rank=2)
 
     # 1. 成る選択
-    qtbot.mouseClick(board.button_at(sq_88), Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(sq_22), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_88))
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_22))
     assert emitted[-1] == Move(from_square=sq_88, to_square=sq_22, promote=True)
     assert recorded_prompts[-1] == ("角", "馬")
 
     # 2. 成らない選択
-    qtbot.mouseClick(board.button_at(sq_88), Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(sq_22), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_88))
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_22))
     assert emitted[-1] == Move(from_square=sq_88, to_square=sq_22, promote=False)
 
     # 3. キャンセル時は着手シグナルを発火せず選択状態を維持する
     before_count = len(emitted)
-    qtbot.mouseClick(board.button_at(sq_88), Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(sq_22), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_88))
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_22))
     assert len(emitted) == before_count
     assert board.selected_square == sq_88
 
@@ -190,8 +266,8 @@ def test_board_mandatory_promotion_emits_without_dialog(qtbot: Any) -> None:
 
     sq_12 = Square(file=1, rank=2)
     sq_11 = Square(file=1, rank=1)
-    qtbot.mouseClick(board.button_at(sq_12), Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(sq_11), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_12))
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_11))
 
     assert not called
     assert emitted == [Move(from_square=sq_12, to_square=sq_11, promote=True)]
@@ -219,8 +295,12 @@ def test_board_promotion_guard_aborts_if_game_changes_during_dialog(qtbot: Any) 
     emitted: list[Move] = []
     board.move_requested.connect(emitted.append)
 
-    qtbot.mouseClick(board.button_at(Square(file=8, rank=8)), Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(Square(file=2, rank=2)), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=8, rank=8))
+    )
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=2, rank=2))
+    )
     assert emitted == []
 
 
@@ -276,7 +356,9 @@ def test_captured_piece_drop_selection_and_board_highlight(qtbot: Any) -> None:
     assert Square(file=2, rank=5) in board.highlighted_targets
 
     # 合法マス 2 五をクリックすると打ち着手シグナル発火＆持ち駒選択解除
-    qtbot.mouseClick(board.button_at(Square(file=2, rank=5)), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=2, rank=5))
+    )
     assert emitted == [Move(to_square=Square(file=2, rank=5), drop_piece=PieceType.PAWN)]
     assert captured_widget.selected_piece is None
 
@@ -357,7 +439,9 @@ def test_board_and_captured_reject_input_when_agent_turn_or_finished(qtbot: Any)
     assert captured.selected_piece is None
     assert emitted_drops == []
 
-    qtbot.mouseClick(board.button_at(Square(file=2, rank=4)), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=2, rank=4))
+    )
     assert board.selected_square is None
     assert board.highlighted_targets == frozenset()
     assert emitted_moves == []
@@ -373,14 +457,16 @@ def test_board_and_captured_reject_input_when_agent_turn_or_finished(qtbot: Any)
     )
     assert not pawn_btn.isEnabled()
     qtbot.mouseClick(pawn_btn, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(board.button_at(Square(file=2, rank=4)), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=2, rank=4))
+    )
     assert board.selected_square is None
     assert emitted_moves == []
     assert emitted_drops == []
 
 
 def test_board_flips_perspective_when_human_is_gote(qtbot: Any) -> None:
-    """人間が後手のとき盤面座標が後手視点（左上が 1 九・右下が 9 一）へ反転すること."""
+    """後手視点で盤面座標が反転（左上 1 九・右下 9 一）し、相手駒のみ 180 度回転すること."""
     service = GameApplicationService()
     service.start_new_game(human_turn=Turn.GOTE)
     snapshot = service.get_snapshot()
@@ -389,22 +475,165 @@ def test_board_flips_perspective_when_human_is_gote(qtbot: Any) -> None:
     qtbot.addWidget(board)
     board.update_snapshot(snapshot)
 
-    assert board.button_at(Square(file=5, rank=1)).text() == "王"
-    assert board.button_at(Square(file=5, rank=9)).text() == "▾玉"
-    assert board.button_at(Square(file=5, rank=1)) is board._grid_buttons[8][4]
-    assert board.button_at(Square(file=5, rank=9)) is board._grid_buttons[0][4]
-    assert [lbl.text() for lbl in board._file_labels] == [str(i) for i in range(1, 10)]
-    assert [lbl.text() for lbl in board._rank_labels] == [
-        "九",
-        "八",
-        "七",
-        "六",
-        "五",
-        "四",
-        "三",
-        "二",
-        "一",
-    ]
+    assert board.is_flipped is True
+    king_gote = board.piece_at(Square(file=5, rank=1))
+    king_sente = board.piece_at(Square(file=5, rank=9))
+    assert king_gote is not None and king_gote.kanji == "王"
+    assert king_sente is not None and king_sente.kanji == "玉"
+    assert board.is_piece_rotated(Square(file=5, rank=1)) is False
+    assert board.is_piece_rotated(Square(file=5, rank=9)) is True
+    assert (
+        board.square_rect(Square(file=5, rank=1)).top()
+        > board.square_rect(Square(file=5, rank=9)).top()
+    )
+    assert board.file_labels() == ("1", "2", "3", "4", "5", "6", "7", "8", "9")
+    assert board.rank_labels() == ("九", "八", "七", "六", "五", "四", "三", "二", "一")
+
+    # 反転時のクリック座標逆算が正確であること
+    for sq in (Square(file=1, rank=9), Square(file=9, rank=1), Square(file=5, rank=5)):
+        assert board.square_at(board.square_center(sq)) == sq
+
+
+def test_board_responsive_resize_preserves_aspect_ratio_centering_and_renders(qtbot: Any) -> None:
+    """通常サイズ〜最大化の任意リサイズでアスペクト比・中央配置・座標判定・描画が崩れないこと."""
+    service = GameApplicationService()
+    service.apply_move(Participant.HUMAN, "7g7f")
+    service.apply_move(Participant.AGENT, "3c3d")
+    snapshot = service.get_snapshot()
+
+    board = ShogiBoardWidget()
+    qtbot.addWidget(board)
+    board.update_snapshot(snapshot)
+    board.show()
+
+    # 選択＋合法手ガイド表示状態で複数サイズへリサイズ・描画検証
+    qtbot.mouseClick(
+        board, Qt.MouseButton.LeftButton, pos=board.square_center(Square(file=8, rank=8))
+    )
+    assert board.selected_square == Square(file=8, rank=8)
+
+    ratios: list[float] = []
+    widths: list[float] = []
+    for w, h in ((320, 340), (540, 584), (1280, 760), (1920, 1080), (420, 900)):
+        board.resize(w, h)
+        pixmap = board.grab()
+        assert not pixmap.isNull()
+
+        rect = board.board_rect()
+        assert rect.width() > 0 and rect.height() > 0
+        ratios.append(rect.height() / rect.width())
+        widths.append(rect.width())
+
+        # 中央配置の確認（±1.5px 以内）
+        assert abs(rect.center().x() - w * 0.5) <= 1.5
+        assert abs(rect.center().y() - h * 0.5) <= 1.5
+
+        # 全角・中央マスのクリック逆算がリサイズ後も一致すること
+        for sq in (Square(file=9, rank=1), Square(file=1, rank=9), Square(file=5, rank=5)):
+            assert board.square_at(board.square_center(sq)) == sq
+
+    # アスペクト比が一貫しており、ウィンドウ拡大に合わせて盤面が拡大されること
+    assert max(ratios) - min(ratios) < 0.02
+    assert widths[3] > widths[1] > widths[0]
+
+    # minimumSizeHint 未満の極小リサイズでも盤面矩形がウィジェット境界内へ収まり描画できること
+    for tiny_w, tiny_h in ((120, 120), (140, 160)):
+        board.resize(tiny_w, tiny_h)
+        assert not board.grab().isNull()
+        tiny_rect = board.board_rect()
+        assert tiny_rect.left() >= 0.0
+        assert tiny_rect.top() >= 0.0
+        assert tiny_rect.right() <= float(tiny_w) + 0.5
+        assert tiny_rect.bottom() <= float(tiny_h) + 0.5
+
+
+def test_board_renders_promoted_pieces_last_move_and_capture_guides(qtbot: Any) -> None:
+    """成駒（朱色）・直前手ハイライト・相手駒取りの合法手リングを含む描画が安全に完了すること."""
+    # 先手龍・後手と金を含む本将棋 40 枚保存則準拠局面（盤上歩 16 + 持ち駒 Pp = 18）
+    sfen = "lnsgkgsnl/1r5b1/pppppp1pp/6+R2/9/2+p6/PP1PPP1PP/1B7/LNSGKGSNL b Pp 1"
+    pos = sfen_to_position(sfen)
+    last_move = Move(
+        from_square=Square(file=7, rank=5), to_square=Square(file=7, rank=6), promote=True
+    )
+    snapshot = GameSnapshot(
+        game_id=1,
+        revision=1,
+        position=pos,
+        sfen=sfen,
+        board_text=format_board_human(pos),
+        human_turn=Turn.SENTE,
+        agent_turn=Turn.GOTE,
+        current_participant=Participant.HUMAN,
+        last_move=last_move,
+        move_history=(last_move,),
+        legal_moves=generate_legal_moves(pos),
+        result=None,
+        chat_messages=(),
+    )
+
+    board = ShogiBoardWidget()
+    qtbot.addWidget(board)
+    board.update_snapshot(snapshot)
+    board.show()
+
+    sq_dragon = Square(file=3, rank=4)
+    dragon = board.piece_at(sq_dragon)
+    assert dragon is not None and dragon.promoted and dragon.kanji == "龍"
+    assert board.cell_state(Square(file=7, rank=6)) == "last_move"
+
+    # 龍を選択すると空きマス（3 五）と相手駒（2 三歩）の双方が合法手になり両方描画される
+    qtbot.mouseClick(board, Qt.MouseButton.LeftButton, pos=board.square_center(sq_dragon))
+    assert board.selected_square == sq_dragon
+    assert Square(file=3, rank=5) in board.highlighted_targets
+    assert Square(file=2, rank=3) in board.highlighted_targets
+    # 選択中マス・合法手マス上でのホバー描画パスも安全に完了すること
+    qtbot.mouseMove(board, pos=board.square_center(sq_dragon))
+    assert not board.grab().isNull()
+    qtbot.mouseMove(board, pos=board.square_center(Square(file=2, rank=3)))
+    assert not board.grab().isNull()
+
+
+def test_captured_widget_komadai_mini_pieces_and_count_badges(qtbot: Any) -> None:
+    """木目調駒台がミニ五角形駒と枚数バッジ（×2 等）を描画・更新し選択状態を切替できること."""
+    widget = CapturedPiecesWidget("あなたの持ち駒")
+    qtbot.addWidget(widget)
+    widget.show()
+
+    assert widget.property("panelRole") == "komadai"
+
+    captured = CapturedPieces.from_mapping({PieceType.ROOK: 1, PieceType.PAWN: 2})
+    widget.update_captured(captured, interactive=True)
+
+    rook_btn = widget.button_for(PieceType.ROOK)
+    pawn_btn = widget.button_for(PieceType.PAWN)
+    gold_btn = widget.button_for(PieceType.GOLD)
+
+    assert rook_btn.isVisible() and rook_btn.count == 1 and rook_btn.badge_text == ""
+    assert pawn_btn.isVisible() and pawn_btn.count == 2 and pawn_btn.badge_text == "×2"
+    assert not gold_btn.isVisible()
+    assert pawn_btn.testAttribute(Qt.WidgetAttribute.WA_Hover)
+    assert pawn_btn.tile_bg_token() == "hand-btn-bg"
+
+    # クリックで選択・フォーカス描画・再クリックで解除、描画クラッシュなし
+    qtbot.mouseClick(pawn_btn, Qt.MouseButton.LeftButton)
+    assert widget.selected_piece is PieceType.PAWN
+    assert pawn_btn.is_selected is True
+    assert pawn_btn.property("selected") == "true"
+    assert pawn_btn.tile_bg_token() == "hand-btn-selected"
+    pawn_btn.setFocus()
+    assert not widget.grab().isNull()
+
+    qtbot.mouseClick(pawn_btn, Qt.MouseButton.LeftButton)
+    assert widget.selected_piece is None
+    assert pawn_btn.is_selected is False
+    assert pawn_btn.property("selected") == "false"
+    assert pawn_btn.tile_bg_token() == "hand-btn-bg"
+
+    # 操作不可（相手手番／相手駒台）は無効専用トークンへ切り替わり描画が安全に完了すること
+    widget.update_captured(captured, interactive=False)
+    assert not pawn_btn.isEnabled()
+    assert pawn_btn.tile_bg_token() == "surface-disabled"
+    assert not widget.grab().isNull()
 
 
 def test_signal_bridge_delivers_worker_thread_events_safely_and_stops_after_dispose(
@@ -478,3 +707,207 @@ def test_signal_bridge_unsubscribes_on_parent_destroy_and_stops_reentrant_dispos
     assert len(service._listeners) == 1
     parent2.deleteLater()
     qtbot.waitUntil(lambda: len(service._listeners) == 0, timeout=3000)
+
+
+def test_mcp_connection_signal_bridge_transfers_from_worker_and_stops_after_dispose(
+    qtbot: Any,
+) -> None:
+    """`McpConnectionSignalBridge` のスレッド間安全転送・dispose 抑止・親破棄解除を検証する."""
+    from collections.abc import Callable
+    from datetime import UTC, datetime
+
+    from PySide6.QtCore import QThread
+
+    from shogi_mcp.gui import McpConnectionInfo, McpConnectionSignalBridge
+
+    # 後方互換デフォルト値の検証
+    default_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+    )
+    assert default_info.agent_connected is False
+    assert default_info.connected_client_name is None
+    assert default_info.active_session_count == 0
+    assert default_info.last_activity_at is None
+
+    listeners: list[Callable[[McpConnectionInfo], None]] = []
+
+    def subscribe(cb: Callable[[McpConnectionInfo], None]) -> Callable[[], None]:
+        listeners.append(cb)
+
+        def unsubscribe() -> None:
+            if cb in listeners:
+                listeners.remove(cb)
+
+        return unsubscribe
+
+    bridge = McpConnectionSignalBridge(subscribe)
+    assert len(listeners) == 1
+
+    received: list[McpConnectionInfo] = []
+    received_threads: list[QThread | None] = []
+    main_thread = bridge.thread()
+
+    def on_updated(info: object) -> None:
+        assert isinstance(info, McpConnectionInfo)
+        received.append(info)
+        received_threads.append(QThread.currentThread())
+
+    bridge.connection_info_updated.connect(on_updated)
+
+    now = datetime.now(UTC)
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="Cursor",
+        active_session_count=1,
+        last_activity_at=now,
+    )
+    disconnected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=False,
+        connected_client_name=None,
+        active_session_count=0,
+        last_activity_at=now,
+    )
+
+    def worker() -> None:
+        for cb in tuple(listeners):
+            cb(connected_info)
+            cb(disconnected_info)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+
+    qtbot.waitUntil(lambda: len(received) == 2, timeout=3000)
+    assert received == [connected_info, disconnected_info]
+    assert all(th is main_thread for th in received_threads)
+
+    # dispose() 後は購読解除され、以降の通知は届かない（冪等）
+    bridge.dispose()
+    bridge.dispose()
+    assert len(listeners) == 0
+    bridge._on_connection_info(connected_info)
+    qtbot.wait(100)
+    assert len(received) == 2
+
+    # 親 QObject 破棄時に明示的 dispose() なしでも購読自動解除される
+    parent = QObject()
+    _child_bridge = McpConnectionSignalBridge(subscribe, parent=parent)
+    assert len(listeners) == 1
+    parent.deleteLater()
+    qtbot.waitUntil(lambda: len(listeners) == 0, timeout=3000)
+
+
+def test_create_mcp_connection_bridge_updates_main_window_on_agent_connect_and_disconnect(
+    qtbot: Any,
+) -> None:
+    """`main.py` のブリッジ配線で実 MCP 接続・切断が `ShogiMainWindow` へ反映されること."""
+    import asyncio
+
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.types import Implementation
+
+    from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.main import build_mcp_connection_info, create_mcp_connection_bridge
+    from shogi_mcp.mcp_server import EmbeddedMcpServer
+
+    service = GameApplicationService()
+    mcp_server = EmbeddedMcpServer(service, host="127.0.0.1", port=0)
+    mcp_server.start()
+
+    window = ShogiMainWindow(service, mcp_info=build_mcp_connection_info(mcp_server))
+    bridge = create_mcp_connection_bridge(mcp_server, window)
+    qtbot.addWidget(window)
+    window.show()
+
+    try:
+        initial = window.mcp_connection_info
+        assert initial is not None
+        assert initial.running is True
+        assert initial.agent_connected is False
+        assert window.home_view.mcp_badge.property("badgeRole") == "waiting"
+        assert window.game_mcp_badge.property("badgeRole") == "waiting"
+        assert window.home_view.connection_banner.property("statusCardRole") == "waiting"
+
+        dialog = window.open_mcp_connection_dialog()
+        assert dialog.server_card.property("statusCardRole") == "connected"
+        assert dialog.agent_card.property("statusCardRole") == "waiting"
+
+        connected_ready = threading.Event()
+        allow_disconnect = threading.Event()
+        client_done = threading.Event()
+        errors: list[BaseException] = []
+
+        def run_client() -> None:
+            async def _coro() -> None:
+                async with (
+                    streamable_http_client(
+                        mcp_server.endpoint_url,
+                        terminate_on_close=True,
+                    ) as (read_s, write_s),
+                    ClientSession(
+                        read_s,
+                        write_s,
+                        client_info=Implementation(name="Test Agent", version="1.0"),
+                    ) as session,
+                ):
+                    await session.initialize()
+                    connected_ready.set()
+                    await asyncio.to_thread(allow_disconnect.wait, 5.0)
+
+            try:
+                asyncio.run(_coro())
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                client_done.set()
+
+        t = threading.Thread(target=run_client, daemon=True)
+        t.start()
+        assert connected_ready.wait(timeout=5.0)
+
+        qtbot.waitUntil(
+            lambda: (
+                window.mcp_connection_info is not None
+                and window.mcp_connection_info.agent_connected is True
+                and window.mcp_connection_info.connected_client_name == "Test Agent"
+            ),
+            timeout=5000,
+        )
+        assert window.home_view.mcp_badge.property("badgeRole") == "connected"
+        assert "Test Agent" in window.home_view.mcp_badge.text()
+        assert window.game_mcp_badge.property("badgeRole") == "connected"
+        assert "Test Agent" in window.home_view.banner_title_label.text()
+        assert dialog.agent_card.property("statusCardRole") == "connected"
+        assert "Test Agent" in dialog.agent_detail_label.text()
+
+        allow_disconnect.set()
+        assert client_done.wait(timeout=5.0)
+        assert errors == []
+
+        qtbot.waitUntil(
+            lambda: (
+                window.mcp_connection_info is not None
+                and window.mcp_connection_info.agent_connected is False
+            ),
+            timeout=5000,
+        )
+        assert window.home_view.mcp_badge.property("badgeRole") == "waiting"
+        assert window.game_mcp_badge.property("badgeRole") == "waiting"
+        assert dialog.agent_card.property("statusCardRole") == "waiting"
+    finally:
+        bridge.dispose()
+        window.close()
+        mcp_server.stop()
