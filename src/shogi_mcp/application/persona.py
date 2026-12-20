@@ -34,6 +34,42 @@ ALL_PERSONA_IDS: tuple[str, ...] = (
 MIN_AVATAR_ZOOM = 1.0
 MAX_AVATAR_ZOOM = 3.0
 
+VOICE_ID_JF_ALPHA = "jf_alpha"
+VOICE_ID_JF_GONGITSUNE = "jf_gongitsune"
+VOICE_ID_JF_NEZUMI = "jf_nezumi"
+VOICE_ID_JF_TEBUKURO = "jf_tebukuro"
+VOICE_ID_JM_KUMO = "jm_kumo"
+
+JAPANESE_VOICE_IDS: tuple[str, ...] = (
+    VOICE_ID_JF_ALPHA,
+    VOICE_ID_JF_GONGITSUNE,
+    VOICE_ID_JF_NEZUMI,
+    VOICE_ID_JF_TEBUKURO,
+    VOICE_ID_JM_KUMO,
+)
+
+DEFAULT_VOICE_ID = VOICE_ID_JF_ALPHA
+DEFAULT_VOICE_SPEED = 1.0
+MIN_VOICE_SPEED = 0.6
+MAX_VOICE_SPEED = 1.6
+
+
+def normalize_voice_id(value: object, default: str = DEFAULT_VOICE_ID) -> str:
+    """ボイス ID を許可された日本語 5 ボイスへ正規化する."""
+    if isinstance(value, str) and value in JAPANESE_VOICE_IDS:
+        return value
+    return default if default in JAPANESE_VOICE_IDS else DEFAULT_VOICE_ID
+
+
+def clamp_voice_speed(value: object, default: float = DEFAULT_VOICE_SPEED) -> float:
+    """話速倍率を安全な範囲（0.6〜1.6）の有限な浮動小数へクランプする."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return default
+    return max(MIN_VOICE_SPEED, min(MAX_VOICE_SPEED, numeric))
+
 
 def resolve_persona_assets_dir() -> Path:
     """同梱キャラクターアセットディレクトリを開発実行・PyInstaller 冷凍実行双方で解決する."""
@@ -94,6 +130,8 @@ class CustomPersonaConfig:
     standing_image_path: str | None = None
     avatar_image_path: str | None = None
     crop: AvatarCropRect = AvatarCropRect()
+    voice_id: str = DEFAULT_VOICE_ID
+    voice_speed: float = DEFAULT_VOICE_SPEED
 
 
 @dataclass(frozen=True)
@@ -112,6 +150,8 @@ class AgentPersona:
     is_custom: bool = False
     standing_image_path: str | None = None
     avatar_image_path: str | None = None
+    voice_id: str = DEFAULT_VOICE_ID
+    voice_speed: float = DEFAULT_VOICE_SPEED
 
     @property
     def is_default(self) -> bool:
@@ -133,6 +173,8 @@ class _PresetSpec:
     instruction_prompt: str
     standing_filename: str | None
     avatar_filename: str | None
+    voice_id: str = DEFAULT_VOICE_ID
+    voice_speed: float = DEFAULT_VOICE_SPEED
 
 
 _PRESET_SPECS: dict[str, _PresetSpec] = {
@@ -158,6 +200,8 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         ),
         standing_filename="alice_standing.png",
         avatar_filename="alice_avatar.png",
+        voice_id=VOICE_ID_JF_GONGITSUNE,
+        voice_speed=1.0,
     ),
     PERSONA_ID_SEBASTIAN: _PresetSpec(
         persona_id=PERSONA_ID_SEBASTIAN,
@@ -180,6 +224,8 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         ),
         standing_filename="sebastian_standing.png",
         avatar_filename="sebastian_avatar.png",
+        voice_id=VOICE_ID_JM_KUMO,
+        voice_speed=0.95,
     ),
     PERSONA_ID_KANADE: _PresetSpec(
         persona_id=PERSONA_ID_KANADE,
@@ -203,6 +249,8 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         ),
         standing_filename="kanade_standing.png",
         avatar_filename="kanade_avatar.png",
+        voice_id=VOICE_ID_JF_ALPHA,
+        voice_speed=1.05,
     ),
     PERSONA_ID_DEFAULT: _PresetSpec(
         persona_id=PERSONA_ID_DEFAULT,
@@ -214,6 +262,8 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         instruction_prompt="",
         standing_filename=None,
         avatar_filename=None,
+        voice_id=DEFAULT_VOICE_ID,
+        voice_speed=DEFAULT_VOICE_SPEED,
     ),
 }
 
@@ -238,6 +288,8 @@ def _build_from_spec(spec: _PresetSpec) -> AgentPersona:
         is_custom=False,
         standing_image_path=standing_path,
         avatar_image_path=avatar_path,
+        voice_id=spec.voice_id,
+        voice_speed=spec.voice_speed,
     )
 
 
@@ -286,4 +338,6 @@ def build_custom_persona(config: CustomPersonaConfig) -> AgentPersona:
         is_custom=True,
         standing_image_path=config.standing_image_path,
         avatar_image_path=config.avatar_image_path,
+        voice_id=normalize_voice_id(config.voice_id),
+        voice_speed=clamp_voice_speed(config.voice_speed),
     )

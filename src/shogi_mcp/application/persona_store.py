@@ -19,14 +19,18 @@ from typing import Any
 
 from shogi_mcp.application.persona import (
     ALL_PERSONA_IDS,
+    DEFAULT_VOICE_ID,
+    DEFAULT_VOICE_SPEED,
     PERSONA_ID_CUSTOM,
     PERSONA_ID_DEFAULT,
     AgentPersona,
     AvatarCropRect,
     CustomPersonaConfig,
     build_custom_persona,
+    clamp_voice_speed,
     get_default_persona,
     get_preset_persona,
+    normalize_voice_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,6 +181,8 @@ class PersonaSettingsStore:
             standing_image_path=standing_path,
             avatar_image_path=avatar_path,
             crop=crop,
+            voice_id=normalize_voice_id(raw.get("voice_id"), default=DEFAULT_VOICE_ID),
+            voice_speed=clamp_voice_speed(raw.get("voice_speed"), default=DEFAULT_VOICE_SPEED),
         )
 
     def save(self, settings: PersonaSettings) -> None:
@@ -201,6 +207,8 @@ class PersonaSettingsStore:
                     "offset_y": clamped_crop.offset_y,
                     "zoom": clamped_crop.zoom,
                 },
+                "voice_id": normalize_voice_id(settings.custom.voice_id),
+                "voice_speed": clamp_voice_speed(settings.custom.voice_speed),
             },
         }
         serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
