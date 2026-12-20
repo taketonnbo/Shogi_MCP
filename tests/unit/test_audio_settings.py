@@ -128,3 +128,15 @@ def test_store_load_sanitizes_bad_field_types(tmp_path: Path) -> None:
     assert loaded.voice_muted is True
     assert loaded.tts_enabled is True
     assert loaded.cutin_enabled is False
+
+
+def test_store_load_handles_json_nan_and_infinity(tmp_path: Path) -> None:
+    store = AudioSettingsStore(base_dir=tmp_path)
+    store.settings_path.write_text(
+        '{"bgm_volume": NaN, "se_volume": Infinity, "voice_volume": -Infinity}',
+        encoding="utf-8",
+    )
+    loaded = store.load()
+    assert loaded.bgm_volume == pytest.approx(DEFAULT_BGM_VOLUME)
+    assert loaded.se_volume == pytest.approx(DEFAULT_SE_VOLUME)
+    assert loaded.voice_volume == pytest.approx(DEFAULT_VOICE_VOLUME)
