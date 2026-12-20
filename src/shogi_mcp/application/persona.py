@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from shogi_mcp.domain import GameResult, Turn
+from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, GameResult, Turn
 
 PERSONA_ID_ALICE = "alice"
 PERSONA_ID_SEBASTIAN = "sebastian"
@@ -420,22 +420,115 @@ _POST_GAME_FALLBACK_COMMENTS: dict[str, _PostGameFallbackComments] = {
 }
 
 
-def get_post_game_fallback_comment(
+_COACHING_POST_GAME_FALLBACK_COMMENTS: dict[str, _PostGameFallbackComments] = {
+    PERSONA_ID_ALICE: _PostGameFallbackComments(
+        human_win=(
+            "ふふっ、わたくしの助言とあなたの踏ん張りが見事に噛み合いましたわね！"
+            " 次はもう少し手強い相手に挑んでみてもよろしくてよ。"
+        ),
+        agent_win=(
+            "あらあら、今回は少し悔しい結果でしたわね……でも光る一手はちゃんとありましたのよ。"
+            " 大事な局面を振り返って、次こそきっちりリベンジいたしましょう！"
+        ),
+        draw=(
+            "ふふっ、互角の粘り強い一局でしたわね。"
+            " 大事な局面を振り返って、次はタッグで綺麗に勝ち切りましょう！"
+        ),
+    ),
+    PERSONA_ID_SEBASTIAN: _PostGameFallbackComments(
+        human_win=(
+            "お見事な勝利でございます。要所で落ち着いて盤面を見渡せておられましたね。"
+            " この手応えのまま、次の段階へ進んでまいりましょう。"
+        ),
+        agent_win=(
+            "惜しい一局でございましたが、随所に確かな成長が見られましたよ。"
+            " 大事な局面を振り返れば、次はさらに良い将棋が指せるはずでございます。"
+        ),
+        draw=(
+            "一歩も引かぬ粘り強い一局でございました。"
+            " 振り返りで要所を確かめ、次こそ勝利を掴みましょう。"
+        ),
+    ),
+    PERSONA_ID_KANADE: _PostGameFallbackComments(
+        human_win="……勝てたね。……大事な場面、ちゃんと読めてた。……いいタッグだったよ。",
+        agent_win="……惜しかった。……でも、前よりずっと良くなってる。……大事な局面、一緒に見直そう。",
+        draw="……引き分け。……粘り強かったよ。……次は、きっと勝てる。",
+    ),
+    PERSONA_ID_CUSTOM: _PostGameFallbackComments(
+        human_win=(
+            "ナイス勝利でした！ 一緒に戦い抜いた素晴らしい一局でしたね。"
+            " 次の挑戦もこの調子で頑張りましょう！"
+        ),
+        agent_win=(
+            "お疲れさまでした！ 惜しい結果でしたが良い狙いもたくさんありました。"
+            " 大事な局面を振り返って次につなげましょう！"
+        ),
+        draw=(
+            "お疲れさまでした！ 粘り強い好勝負でしたね。"
+            " 振り返りでポイントを確認して、次は勝利を目指しましょう！"
+        ),
+    ),
+    PERSONA_ID_DEFAULT: _PostGameFallbackComments(
+        human_win=(
+            "勝利おめでとうございます。要所で落ち着いて指し切れた素晴らしい一局でした。"
+            " ぜひ次の相手にも挑戦してみましょう。"
+        ),
+        agent_win=(
+            "お疲れさまでした。惜しい結果でしたが確かな手応えがありました。"
+            " 大事な局面を振り返って次の対局に活かしましょう。"
+        ),
+        draw=(
+            "お疲れさまでした。互角の粘り強い一局でした。"
+            " 大事な局面を振り返って次こそ勝ち切りましょう。"
+        ),
+    ),
+}
+
+
+def _resolve_fallback_persona_key(
+    persona: AgentPersona | None,
+    table: dict[str, _PostGameFallbackComments],
+) -> str:
+    if persona is None:
+        return PERSONA_ID_DEFAULT
+    if persona.persona_id in table:
+        return persona.persona_id
+    if persona.is_custom:
+        return PERSONA_ID_CUSTOM
+    return PERSONA_ID_DEFAULT
+
+
+def get_coaching_post_game_fallback_comment(
     persona: AgentPersona | None,
     result: GameResult | None,
     *,
     human_turn: Turn,
 ) -> str:
-    """キャラクターと勝敗結果に応じた定型の終局感想テキストを返す."""
-    if persona is None:
-        key = PERSONA_ID_DEFAULT
-    elif persona.persona_id in _POST_GAME_FALLBACK_COMMENTS:
-        key = persona.persona_id
-    elif persona.is_custom:
-        key = PERSONA_ID_CUSTOM
-    else:
-        key = PERSONA_ID_DEFAULT
+    """コーチングモード終局時のタッグ向けキャラクター別定型総評テキストを返す (CN-COACH-009)."""
+    key = _resolve_fallback_persona_key(persona, _COACHING_POST_GAME_FALLBACK_COMMENTS)
+    comments = _COACHING_POST_GAME_FALLBACK_COMMENTS[key]
+    if result is None or result.winner is None:
+        return comments.draw
+    if result.winner is human_turn:
+        return comments.human_win
+    return comments.agent_win
 
+
+def get_post_game_fallback_comment(
+    persona: AgentPersona | None,
+    result: GameResult | None,
+    *,
+    human_turn: Turn,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+) -> str:
+    """キャラクター・勝敗結果・対局モードに応じた定型の終局感想／総評テキストを返す."""
+    if game_mode is GameMode.COACHING:
+        return get_coaching_post_game_fallback_comment(
+            persona,
+            result,
+            human_turn=human_turn,
+        )
+    key = _resolve_fallback_persona_key(persona, _POST_GAME_FALLBACK_COMMENTS)
     comments = _POST_GAME_FALLBACK_COMMENTS[key]
     if result is None or result.winner is None:
         return comments.draw

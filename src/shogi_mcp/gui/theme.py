@@ -1588,4 +1588,90 @@ def build_app_stylesheet() -> str:
         font-size: 11px;
         font-weight: bold;
     }}
+
+    /* コーチングモード：終局 3 局面振り返りオーバーレイ＆プレビュー復帰バー */
+    QLabel[labelRole="overlayTagSubtitle"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="overlayStatsCard"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="overlayStatCaption"] {{
+        color: {t["text-secondary"]};
+        font-size: 11px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayStatValue"] {{
+        color: {t["text-primary"]};
+        font-size: 15px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlaySectionHeading"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QPushButton[btnRole="reviewHighlightCard"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-left: 3px solid {t["accent-primary"]};
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 12px;
+        text-align: left;
+    }}
+    QPushButton[btnRole="reviewHighlightCard"]:hover {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["text-primary"]};
+        border-color: {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="reviewHighlightCard"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["text-primary"]};
+        border-color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="reviewHighlightCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QScrollArea[scrollRole="overlayRightScroll"],
+    QScrollArea[scrollRole="overlayRightScroll"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
+    }}
+
+    QFrame[panelRole="previewReturnBar"] {{
+        background-color: {t["accent-primary-soft"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="previewReturnTitle"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="previewReturnDetail"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
     """
