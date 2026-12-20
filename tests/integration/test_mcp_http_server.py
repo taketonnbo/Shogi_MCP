@@ -801,7 +801,11 @@ async def test_mcp_instructions_tool_descriptions_and_next_action_guidance() -> 
                 )
             )
             assert stale_finished["status"] == "game_restarted"
+            assert stale_finished["match_summary"] is not None
+            assert stale_finished["match_summary"]["end_reason"] == "resignation"
             assert "終了" in stale_finished["reason"]
+            assert "match_summary" in stale_finished["next_action"]
+            assert "必ず 1 通送信" in stale_finished["next_action"]
             assert "終了" in stale_finished["next_action"]
             assert "wait_for_turn" not in stale_finished["next_action"]
 
@@ -967,6 +971,9 @@ async def test_mcp_http_post_game_summary_and_required_comment_guidance() -> Non
                 )
             )
             assert comment_res["accepted"] is True
+            assert "終了" in comment_res["next_action"]
+            assert "必ず 1 通送信" not in comment_res["next_action"]
+            assert "wait_for_turn" not in comment_res["next_action"]
             after = svc.get_snapshot()
             assert after.position == before.position
             assert after.result == before.result
