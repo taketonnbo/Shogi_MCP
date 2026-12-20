@@ -18,7 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QFont,
     QFontDatabase,
-    QImage,
+    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -120,8 +120,7 @@ def _has_readable_standing_image(persona: AgentPersona | None) -> bool:
     path = Path(persona.standing_image_path)
     if not path.is_file():
         return False
-    probe = QImage(str(path))
-    return (not probe.isNull()) and probe.width() > 0 and probe.height() > 0
+    return QImageReader(str(path)).canRead()
 
 
 def _compute_portrait_source_rect(
