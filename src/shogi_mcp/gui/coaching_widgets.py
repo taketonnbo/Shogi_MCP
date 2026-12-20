@@ -25,6 +25,7 @@ from shogi_mcp.application import (
     DEFAULT_SUPPORT_FREQUENCY,
     BlunderWarning,
     ChanceNotice,
+    CoachingHighlightPoint,
     GameSnapshot,
     HintStage,
     StrengthLevel,
@@ -465,3 +466,70 @@ class CoachingActionBar(QFrame):
         else:
             self.hint_summary_label.setText("")
             self.hint_summary_frame.setVisible(False)
+
+
+class PreviewReturnBar(QFrame):
+    """終局後の 3 局面振り返りプレビュー中に表示する「振り返りへ戻る」バー (CN-COACH-009)."""
+
+    return_to_review_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setProperty("panelRole", "previewReturnBar")
+        self._move_index: int | None = None
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(10)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        self.title_label = QLabel("📌 振り返りプレビュー中（読み取り専用）", self)
+        self.title_label.setProperty("labelRole", "previewReturnTitle")
+        text_col.addWidget(self.title_label)
+
+        self.detail_label = QLabel("", self)
+        self.detail_label.setProperty("labelRole", "previewReturnDetail")
+        self.detail_label.setWordWrap(True)
+        text_col.addWidget(self.detail_label)
+        layout.addLayout(text_col, 1)
+
+        self.return_button = QPushButton("振り返りへ戻る", self)
+        self.return_button.setProperty("btnRole", "primary")
+        self.return_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.return_button.clicked.connect(self.return_to_review_requested.emit)
+        layout.addWidget(self.return_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.setVisible(False)
+
+    @property
+    def move_index(self) -> int | None:
+        """現在プレビュー中の手数インデックスを返す（非表示時は None）."""
+        return self._move_index
+
+    def show_preview(
+        self,
+        move_index: int,
+        highlight: CoachingHighlightPoint | None = None,
+    ) -> None:
+        """対象手数とハイライト要約を表示してプレビュー復帰バーを可視化する."""
+        self._move_index = move_index
+        if highlight is not None:
+            summary = highlight.summary_ja.strip()
+            move_part = f"（{highlight.move_ja}）" if highlight.move_ja else ""
+            if summary:
+                detail = f"{move_index}手目{move_part}【{highlight.kind.display_ja}】 {summary}"
+            else:
+                detail = f"{move_index}手目{move_part}【{highlight.kind.display_ja}】の局面"
+        else:
+            detail = f"{move_index}手目の局面を表示中"
+        self.detail_label.setText(detail)
+        self.setVisible(True)
+
+    def clear_preview(self) -> None:
+        """プレビュー復帰バーを非表示化し状態をクリアする."""
+        self._move_index = None
+        self.detail_label.setText("")
+        self.setVisible(False)

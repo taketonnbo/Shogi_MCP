@@ -1,7 +1,7 @@
 # 対局メイン画面 UI 仕様書
 
 - **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-008`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-009`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
 
 ## 1. 画面概要・画面遷移
 
@@ -13,10 +13,14 @@ flowchart LR
     Home["ホーム / スタート画面<br/>(HomeView / 初期表示)"] -->|"「対局を開始する」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
     Game -->|"「← ホーム」"| Home
     Game -->|"終局時自動表示"| Overlay["終局リザルトオーバーレイ<br/>(GameOverOverlay)"]
-    Overlay -->|"「閉じる」 / Escape"| Game
-    Overlay -->|"「もう一度対局する」"| NewGame["新規対局ダイアログ<br/>(NewGameDialog)"]
+    Overlay -->|"「閉じる」 / 「← 対局画面に戻る」 / Escape"| Game
+    Overlay -->|"「もう一度対局する」（通常）"| NewGame["新規対局ダイアログ<br/>(NewGameDialog)"]
     NewGame -->|"確定"| Game
-    Overlay -->|"「ホームへ戻る」"| Home
+    Overlay -->|"「ヒント控えめで再戦」 / 「次レベル BOT に挑戦」（コーチング）"| Game
+    Overlay -->|"3局面カード選択（コーチング）"| Preview["振り返りプレビュー表示<br/>(PreviewReturnBar + 読み取り専用盤面)"]
+    Preview -->|"「振り返りへ戻る」"| Overlay
+    Preview -->|"「← ホーム」"| Home
+    Overlay -->|"「ホームへ戻る」 / 「🏠 ホームに戻る」"| Home
     Home -->|"右上ステータスバッジ / バナーボタン"| McpModal["MCP 接続・エージェント状態モーダル<br/>(McpConnectionDialog)"]
     Home -->|"ヘッダー「音声設定」"| AudioModal["音声・演出設定モーダル<br/>(AudioSettingsDialog)"]
     Game -->|"右上ステータスバッジ / チャット未接続案内バー"| McpModal
@@ -88,7 +92,8 @@ flowchart LR
 | [あなたの手番(先手)] 2手目 · あなた=先手 · 直前手 △3四歩(3三)    [強さ 梅|竹|松]  |
 +---------------------------------------------+-----------------------------------+
 |  [終局バナー: 終局時のみ上部表示]            | [●] キャラクター名  [小|中|大|特大] |
-|  [ちょっと待った！ / チャンス到来バナー]     | [あなたのコーチ] [標準：要所で解説…]|
+|  [📌 振り返りプレビュー中… [振り返りへ戻る]] | [あなたのコーチ] [標準：要所で解説…]|
+|  [ちょっと待った！ / チャンス到来バナー]     | +-------------------------------+ |
 |  [相手：竹 BOT（エンジン単体）][BOT 思考中]  | +-------------------------------+ |
 |  +---------------------------------------+  | | 未接続案内バー(未接続時のみ)  | |
 |  +---------------------------------------+  | |                    [接続設定] | |
@@ -114,10 +119,14 @@ flowchart LR
      コーチ頻度チップ・クイック質問チップ）は通常対局時はすべて非表示とする
 | ステータスバー（エラー・終局・新規対局通知）                                      |
 +---------------------------------------------------------------------------------+
-  ※ 終局時は `game_view` 全面に半透明バックドロップ＋立ち絵横並び 2 カラムリザルトカード
-     （左: 墨色×金箔トーン立ち絵・肩書き・キャラ名／右: 終局バッジ・勝敗見出し・終局理由・総手数・
-     感想エリア〔応答待ちローディング or 感想本文＋読み上げボタン、「MCP 感想」バッジなし〕・
-     [もう一度対局する] [閉じる] [ホームへ戻る]）を重ねる
+  ※ 終局時は `game_view` 全面に半透明バックドロップ＋立ち絵横並び 2 カラムリザルトカードを重ねる
+     - 通常対局: 左(墨色×金箔立ち絵・肩書き・キャラ名)／右(終局バッジ・勝敗見出し・終局理由・総手数・
+       感想エリア〔応答待ちローディング or 感想本文＋読み上げボタン、「MCP 感想」バッジなし〕・
+       [もう一度対局する] [閉じる] [ホームへ戻る])
+     - コーチングモード: 左(同上)／右(コーチング終局バッジ・タッグ勝敗見出し＆サブ見出し・
+       成長サマリ 3 点〔ヒント／ちょっと待った／1手おまかせ〕・コーチ総評エリア〔ハイブリッド応答＋読み上げ〕・
+       「この対局で大事だった 3 局面」リスト〔クリックでプレビュー表示〕・
+       [ヒント控えめで再戦] [次は「竹/松 BOT」に挑戦 →] / [← 対局画面に戻る] [🏠 ホームに戻る])
 ```
 
 ---
@@ -135,11 +144,11 @@ flowchart LR
 | キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`, `QComboBox`, `QSlider`) | `btnRole="personaCard"`（`selected="true" / "false"`）, `btnRole="ghost"`（「試し聴き」）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile" / "cardCaption"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（短縮名: アリス／セバスチャン／かなで／カスタム／標準、選択時は枠線 2px 化に伴うパディング補正で外形サイズ維持）＋詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）。内部プロンプトや「プリセット」文言は非表示。カスタム時は立ち絵選択→自動トリミング起動＋名前／紹介文入力に加え、日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested` シグナル）を提供 |
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒・コーチングオーバーレイ | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning`, `overlay-offense*`, `overlay-defense*`, `overlay-danger*`, `overlay-chance*`, `overlay-outline`, `overlay-preview-border` | `QPainter` によるアスペクト比維持・中央拡大描画、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手・合法手ガイドに加え、コーチング用マス強調枠・攻め(青)/守り(緑)候補矢印・赤点線矢印（行き先のみ・固定原因ラベル非描画）・振り返り用読み取り専用プレビュー（入力完全遮断）を描画 |
-| コーチング相手 BOT バー・警告／好機バナー・盤面下アクションバー | `BotOpponentBar`, `BlunderBannerWidget`, `ChanceBannerWidget`, `CoachingActionBar`, `SupportFrequencySelectorWidget` | `panelRole="botStatusBar" / "blunderBanner" / "chanceBanner" / "coachingActionBar" / "coachingHintSummary" / "freqSegment"`, `labelRole="botStatusTitle" / "botThinkingBadge" / "blunderTitle" / "blunderDetail" / "chanceTitle" / "chanceDetail" / "coachingHintText"`, `btnRole="coachingAction" / "freqSeg" / "primary" / "secondary"`, `statusRole="blunder_hold"`, `coaching-*`, `banner-blunder-*`, `banner-chance-*` | コーチングモード時のみ表示。上部相手 BOT 情報＋思考中インジケータ、非ブロッキングな「⚠️ ちょっと待った！」（`↩ やり直す`/`そのまま指す`・固定原因ラベルなし）および「✨ チャンス到来！」バナー、盤面下アクションバー（段階ヒント `💡 ヒント ○○○`→`💡 方針 ●○○`→`💡 駒 ●●○`→`💡 矢印 ●●●`〔Lv 表記なし〕・`↩ 待った`・`？ 相手の狙いは`・`✨ 1手おまかせ`・頻度セグメント・マスク済みヒント要約）を提供 |
+| コーチング相手 BOT バー・警告／好機バナー・プレビュー復帰バー・盤面下アクションバー | `BotOpponentBar`, `BlunderBannerWidget`, `ChanceBannerWidget`, `PreviewReturnBar`, `CoachingActionBar`, `SupportFrequencySelectorWidget` | `panelRole="botStatusBar" / "blunderBanner" / "chanceBanner" / "previewReturnBar" / "coachingActionBar" / "coachingHintSummary" / "freqSegment"`, `labelRole="botStatusTitle" / "botThinkingBadge" / "blunderTitle" / "blunderDetail" / "chanceTitle" / "chanceDetail" / "previewReturnTitle" / "previewReturnDetail" / "coachingHintText"`, `btnRole="coachingAction" / "freqSeg" / "primary" / "secondary"`, `statusRole="blunder_hold"`, `coaching-*`, `banner-blunder-*`, `banner-chance-*`, `accent-primary-soft`, `status-connected-*` | コーチングモード時のみ表示。上部相手 BOT 情報＋思考中インジケータ、終局 3 局面プレビュー中のみ表示される「📌 振り返りプレビュー中（読み取り専用）」復帰バー（「振り返りへ戻る」ボタン）、非ブロッキングな「⚠️ ちょっと待った！」（`↩ やり直す`/`そのまま指す`・固定原因ラベルなし）および「✨ チャンス到来！」バナー、盤面下アクションバー（段階ヒント `💡 ヒント ○○○`→`💡 方針 ●○○`→`💡 駒 ●●○`→`💡 矢印 ●●●`〔Lv 表記なし〕・`↩ 待った`・`？ 相手の狙いは`・`✨ 1手おまかせ`・頻度セグメント・マスク済みヒント要約）を提供 |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece" / "komadaiAvatar"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*`, `persona-avatar-ring-hover` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側には選択中キャラクター名とクリック可能なミニ丸形アイコンを表示し、自分側は自手番のみ操作有効 |
 | 吹き出し対話チャットパネル・丸形アイコン・文字サイズ切替・一体型コンポーザー・コーチ頻度チップ＆クイック質問チップ | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`, `ChatInputEdit`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment" / "chatComposer" / "chatComposerDivider"`, `focused="true" / "false"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody" / "composerHint" / "coachRoleCaption"`, `badgeRole="moveTag" / "coachFreqChip"`, `btnRole="personaHeaderChip" / "personaAvatar" / "fontSizeOption" / "guideAction" / "chatSend" / "quickChip"`, `selected="true" / "false"`, `QPlainTextEdit[inputRole="chatInput"]` | 右カラム全体へ配置（棋譜タブなし）。通常対局時の表示を維持しつつ、コーチングモード時は上部に「あなたのコーチ」＋サポート頻度概要チップ（`coachFreqChip`）、入力欄直上にクイック質問チップ（「相手の狙いは？」「次に何を目指す？」「別の手だとどうなる？」）を表示 |
 | 王手カットインオーバーレイ | `CheckCutInOverlay` (`QWidget` / `QPainter`) | `cutin-band-bg`, `cutin-band-washi`, `cutin-band-edge`, `cutin-gold`, `cutin-gold-bright`, `cutin-text`, `cutin-text-sub`, `cutin-text-shadow`, `cutin-ink-splash`, `cutin-vermilion`, `cutin-vermilion-light` | `game_view` の子ウィジェット（`WA_TransparentForMouseEvents=True`・`NoFocus`）として全面リサイズ追従。案 B「和紙巻物・墨筆一閃型」で墨色和紙水平帯＋上下金箔細枠＋立ち絵上半身〜目元トリミング（欠損時は和風円形枠＋駒モチーフ）＋毛筆風「王手」＋墨飛沫＋朱印落款（AI「将」／人間「王」）を約 1.15 秒アニメーション表示 |
-| 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame` + `QStackedWidget` + `QScrollArea`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCardRich" / "overlayPortrait" / "overlayMeta" / "overlayCommentCard"`, `scrollRole="overlayCommentScroll"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle" / "overlayPortraitSubtitle" / "overlayPortraitName" / "overlayCommentText" / "overlayWaitingText" / "overlayWaitingHint" / "overlayLoadingDot"`（`active="true" / "false"`）, `btnRole="primary" / "secondary" / "overlayVoice"`（`playing="true" / "false"`） | `game_view` の子ウィジェットとして全面リサイズ追従。立ち絵横並び 2 カラム構成（左: 墨色×金箔パネル＋`PersonaAssetLoader` 立ち絵〔未設定・破損時は和風駒モチーフ〕＋肩書き＋名前、右: 終局バッジ・勝敗見出し・終局理由・総手数・感想エリア〔応答待ちドットアニメーション or 本文スクロール＋読み上げボタン、「MCP 感想」バッジなし〕・3 操作ボタン。ローディング中も全ボタン有効） |
+| 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame` + `QStackedWidget` + `QScrollArea`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCardRich" / "overlayPortrait" / "overlayMeta" / "overlayStatsCard" / "overlayCommentCard"`, `scrollRole="overlayCommentScroll"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle" / "overlayTagSubtitle" / "overlayStatCaption" / "overlayStatValue" / "overlaySectionHeading" / "overlayPortraitSubtitle" / "overlayPortraitName" / "overlayCommentText" / "overlayWaitingText" / "overlayWaitingHint" / "overlayLoadingDot"`（`active="true" / "false"`）, `btnRole="primary" / "secondary" / "overlayVoice" / "reviewHighlightCard"`（`playing="true" / "false"`） | `game_view` の子ウィジェットとして全面リサイズ追従。立ち絵横並び 2 カラム構成。通常対局は終局バッジ・勝敗見出し・終局理由・総手数・感想エリア・3 操作ボタン。コーチングモードはタッグ勝敗見出し＆サブ見出し・成長サマリ 3 点・コーチ総評エリア・「この対局で大事だった 3 局面」リスト（最大 3 件、0 件時は控えめ案内文）・4 操作ボタン（`ヒント控えめで再戦` / `次レベル BOT に挑戦` / `← 対局画面に戻る` / `🏠 ホームに戻る`）。いずれも「MCP 感想」バッジなし・ローディング中も全ボタン常時有効 |
 
 ---
 
@@ -179,7 +188,7 @@ flowchart LR
 | 人間の手番 | `human_turn`（あなたの手番） | 選択・合法手ドット／リングガイド・着手可 | 有効 | 非表示 | 送受信可（選択維持） |
 | エージェント応答待ち / BOT 思考中 | `agent_wait`（エージェント応答待ち... / {強さ} BOT 思考中...） | 盤面クリック拒否・持ち駒ボタン無効化 | 有効 | 非表示 | 送受信可 |
 | 大悪手保留中（コーチング） | `blunder_hold`（ちょっと待った！確認待ち） | 盤面クリック拒否・赤点線矢印＆行き先強調表示・持ち駒無効化 | 有効 | 「⚠️ ちょっと待った！」バナー表示 | 送受信可 |
-| 振り返りプレビュー表示中 | 現在対局状態を維持 | 純粋な読み取り専用表示・盤面／持ち駒／アクションバー入力完全遮断 | 終局済みは無効 | 呼び出し元の制御に従う | 送受信可 |
+| 振り返りプレビュー表示中 | 現在対局状態を維持（終局時は `finished`） | 対象手数の盤面＋上下持ち駒を読み取り専用同期・盤面／持ち駒／アクションバー入力完全遮断（終局状態不変） | 終局済みは無効 | オーバーレイ一時非表示＋上部 `PreviewReturnBar`（「振り返りへ戻る」ボタン）表示 | 送受信可 |
 | 終局 | `finished`（終局） | 盤面クリック拒否・持ち駒ボタン無効化 | 無効 | リザルトオーバーレイ初回表示＋バナー表示（「閉じる」後のチャット受信で再表示しない） | 送受信可 |
 
 ### 5.2 MCP / AI 接続状態別（ホーム・対局ヘッダー・チャット案内バー・モーダル共通）
@@ -196,7 +205,7 @@ flowchart LR
 
 - **画面遷移・キャラクター選択・カスタム丸形トリミング（`HomeView` / `PersonaSelectorWidget` / `AvatarCropDialog` ⇄ `game_view`）**: ホーム画面で手番カードと対局相手キャラクターを選択し「対局を開始する」を押すと、選択内容・カスタム設定をローカルへ永続化・サービス反映したうえで新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。カスタム選択時に立ち絵画像を選ぶと `AvatarCropDialog` が自動起動し、マウスドラッグ（円内空白防止クランプ付き）と拡大率スライダーで丸形アイコン位置を決定できる（キャンセル時は既存設定を非破壊）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
 - **AI 強さレベル切替（`StrengthSelectorWidget`）**: ホーム画面の 3 枚カードまたは対局画面スリムヘッダーのコンパクト 3 段セグメント（梅・竹・松）を 1 クリックすると、盤面・持ち駒・手番・対話履歴を一切破壊せず現在設定のみ即時更新・永続化し、ホーム／対局ヘッダー／MCP 応答へ同期反映する（`CN-PLAY-008`, `CN-PLAY-INV-004`）。
-- **終局リザルトオーバーレイ操作（`GameOverOverlay`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。AI 接続時は応答待ちローディング（20 秒タイムアウト付き）→感想到着で本文差し替え・チャット記録・1 回読み上げ、AI 未接続／停止時またはタイムアウト時はキャラ別定型感想へフォールバック＋終局 SE 後 700ms 遅延読み上げを行う。感想エリアの「読み上げ」ボタンで再生／停止を切り替えられる（文分割先行合成のチャンク間ギャップで表示をチラつかせない）。「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能（以後 AI 感想が届いても再表示しない）、「ホームへ戻る」でタイマー・音声を停止しオーバーレイを閉じてホーム画面へ遷移する。
+- **終局リザルトオーバーレイ操作（`GameOverOverlay` / `PreviewReturnBar`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。AI 接続時は応答待ちローディング（20 秒タイムアウト付き）→感想／総評到着で本文差し替え・チャット記録・1 回読み上げ、AI 未接続／停止時またはタイムアウト時はモード別・キャラ別定型感想／タッグ総評へフォールバック＋終局 SE 後 700ms 遅延読み上げを行う。感想エリアの「読み上げ」ボタンで再生／停止を切り替えられる（文分割先行合成のチャンク間ギャップで表示をチラつかせない）。通常対局時は「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能（以後 AI 感想が届いても再表示しない）、「ホームへ戻る」でタイマー・音声を停止しオーバーレイを閉じてホーム画面へ遷移する。コーチングモード時は「この対局で大事だった 3 局面」カード押下でオーバーレイを一時非表示にして該当手数の盤面＋上下持ち駒を読み取り専用プレビュー表示し、上部の `PreviewReturnBar`「振り返りへ戻る」から総評状態を保持したまま終局オーバーレイへ即復帰できる。「ヒント控えめで再戦」で同 BOT 強さ・サポート頻度 `控えめ` にて即時再戦、「次は「竹/松 BOT」に挑戦 →」（松時は「もう一度「松 BOT（上級）」に挑戦 →」）で次段階 BOT へステップアップ再戦、「← 対局画面に戻る」でプレビュー解除のうえ対局画面確認、「🏠 ホームに戻る」でプレビュー・音声・タイマーをすべて安全解放してホーム画面へ復帰する。
 - **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。
