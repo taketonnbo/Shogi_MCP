@@ -509,7 +509,13 @@ def _build_session_options(ort_module: Any) -> Any | None:
     if callable(add_config):
         # ビジーウェイト spinning を無効化し、レイテンシ改善と
         # GUI/MCP/エンジン共存時の CPU 占有抑制を両立する
-        add_config("session.intra_op.allow_spinning", "0")
+        try:
+            add_config("session.intra_op.allow_spinning", "0")
+        except Exception as exc:
+            logger.warning(
+                "ONNX Runtime セッション設定の適用をスキップしました: %s",
+                exc,
+            )
     return opts
 
 
@@ -944,6 +950,8 @@ class KokoroOnnxTtsBackend:
         with self._lock:
             if self._warmed_up:
                 return True
+            if not self._loaded or self._openjtalk is None:
+                return False
             try:
                 phonemes = japanese_to_kokoro_phonemes(_WARMUP_DUMMY_TEXT, self._openjtalk)
                 batches = _split_phoneme_batches(phonemes, MAX_PHONEME_LENGTH)
