@@ -511,3 +511,39 @@ def test_kokoro_backend_warmup_and_session_options(tmp_path: Path) -> None:
 
     backend.close()
     assert backend._warmed_up is False
+
+
+def test_build_session_options_isolates_config_entry_error_and_warmup_close_guard(
+    tmp_path: Path,
+) -> None:
+    from shogi_mcp.audio.tts_backend import _build_session_options
+
+    class _RaisingOpts:
+        def __init__(self) -> None:
+            self.graph_optimization_level: Any = None
+            self.execution_mode: Any = None
+            self.inter_op_num_threads = -1
+            self.intra_op_num_threads = -1
+
+        def add_session_config_entry(self, _key: str, _value: str) -> None:
+            raise RuntimeError("unsupported option")
+
+    class _FakeOrtRaising:
+        SessionOptions = _RaisingOpts
+
+    opts = _build_session_options(_FakeOrtRaising)
+    assert opts is not None
+    assert opts.inter_op_num_threads == 1
+    assert opts.intra_op_num_threads == 0
+
+    # _ensure_loaded() 後にロック取得前に close() された想定でも例外を出さず False を返す
+    model_file = tmp_path / KOKORO_MODEL_FILENAME
+    voices_file = tmp_path / KOKORO_VOICES_FILENAME
+    model_file.write_bytes(b"m")
+    voices_file.write_bytes(b"v")
+    backend = KokoroOnnxTtsBackend(model_paths=TtsModelPaths(model_file, voices_file, "test"))
+    with (
+        patch.object(backend, "is_available", return_value=True),
+        patch.object(backend, "_ensure_loaded", return_value=True),
+    ):
+        assert backend.warmup() is False

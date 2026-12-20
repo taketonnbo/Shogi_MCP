@@ -205,7 +205,7 @@ def test_voice_controller_shutdown_guards_close_on_timeout_and_external_pool(qtb
     with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
         audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
 
-        # 1. 所有プールで waitForDone(1500) が False（タイムアウト）の場合は close() しない
+        # 1. 所有プールで waitForDone(3000) が False（タイムアウト）の場合は close() しない
         backend_timeout = _ClosableMockBackend()
         ctrl_timeout = VoiceController(audio, tts_backend=backend_timeout)
         with (
@@ -554,4 +554,26 @@ def test_main_window_schedules_non_blocking_warmup(qtbot: Any) -> None:
         mock_vc.warmup.assert_not_called()
         qtbot.waitUntil(lambda: mock_vc.warmup.call_count == 1, timeout=1500)
         window.close()
+        audio.shutdown()
+
+
+def test_voice_controller_splits_multiline_messages_after_normalization(qtbot: Any) -> None:
+    """改行区切り（句点なし）の複数行メッセージが実経路で文単位に分割されコードブロックも除去される."""
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        backend = _MockTtsBackend()
+        controller = VoiceController(audio, tts_backend=backend)
+        played: list[bytes] = []
+        finished: list[int] = []
+        controller.synthesis_finished.connect(finished.append)
+
+        raw = "一行目です\n```python\nprint('skip')\n```\n二行目です\n▲７六歩"
+        with patch.object(audio, "play_voice_bytes", side_effect=_make_recorder(played)):
+            gen = controller.speak(raw, voice_id=VOICE_ID_JF_ALPHA, speed=1.0)
+            qtbot.waitUntil(lambda: finished == [gen], timeout=3000)
+
+        synthesized_texts = [call[0] for call in backend.calls]
+        assert synthesized_texts == ["一行目です", "二行目です", "ななろくふ"]
+        assert len(played) == 3
+        controller.shutdown()
         audio.shutdown()

@@ -108,3 +108,8 @@ def test_empty_or_symbol_only_returns_empty_string() -> None:
 
 def test_ellipsis_and_whitespace_normalization() -> None:
     assert normalize_for_tts("……まだ、\n\n終わらない。") == "、まだ、 終わらない。"
+
+
+def test_preserve_newlines_keeps_line_breaks_and_strips_multiline_code_block() -> None:
+    raw = "一行目です\n\n```python\nprint('ignore')\n```\n二行目です  \t よろしく"
+    assert normalize_for_tts(raw, preserve_newlines=True) == "一行目です\n二行目です よろしく"

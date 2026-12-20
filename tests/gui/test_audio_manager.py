@@ -306,3 +306,44 @@ def test_audio_manager_default_volume_and_ducking_balance(qtbot: QtBot) -> None:
             DEFAULT_BGM_VOLUME * DEFAULT_DUCK_RATIO
         )
         manager.shutdown()
+
+
+def test_audio_manager_play_voice_exception_detaches_source_before_buffer_close(
+    qtbot: QtBot,
+) -> None:
+    """setSourceDevice 後の例外時にも stop() → setSource(QUrl()) → buf.close() の順で解放する."""
+    order: list[str] = []
+
+    class _RaisingVoicePlayer(_FakeVoicePlayer):
+        def setSource(self, url) -> None:  # type: ignore[no-untyped-def]
+            super().setSource(url)
+            if url.toString() == "":
+                order.append("detach")
+
+        def setSourceDevice(self, device, url) -> None:  # type: ignore[no-untyped-def]
+            super().setSourceDevice(device, url)
+            order.clear()
+
+        def stop(self) -> None:
+            super().stop()
+            order.append("stop")
+
+        def play(self) -> None:
+            raise RuntimeError("mock play failure")
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        manager = AudioManager(settings=AudioSettings(bgm_volume=0.8, voice_volume=0.9))
+        fake_player = _RaisingVoicePlayer()
+        manager._voice_player = fake_player  # type: ignore[assignment]
+        manager._voice_output = _FakeOutput()  # type: ignore[assignment]
+
+        assert manager.play_voice_bytes(b"RIFFdummywav") is False
+        assert fake_player.source_devices
+        buf = fake_player.source_devices[-1][0]
+        assert hasattr(buf, "isOpen") and not buf.isOpen()
+        assert order == ["stop", "detach"]
+        assert manager._voice_buffer is None
+        assert manager._voice_bytes is None
+        assert manager.is_voice_playing is False
+        assert manager.is_ducking is False
+        manager.shutdown()
