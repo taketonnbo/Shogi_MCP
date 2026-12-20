@@ -232,9 +232,17 @@ class VoiceController(QObject):
             self._shutdown_called = True
             self._generation += 1
         self._audio_manager.stop_voice()
-        if self._owns_pool:
-            self._thread_pool.clear()
-            self._thread_pool.waitForDone(1500)
+        if not self._owns_pool:
+            # 外部注入プール利用時は呼び出し元がライフサイクル管理を行うため競合を避ける
+            return
+        self._thread_pool.clear()
+        done = self._thread_pool.waitForDone(1500)
+        if not done:
+            # 推論ロック保持中の close() による GUI スレッド無期限ブロックを回避する
+            logger.warning(
+                "TTS 合成ワーカーがタイムアウトしたためバックエンド解放をスキップします。"
+            )
+            return
         close_fn = getattr(self._backend, "close", None)
         if callable(close_fn):
             try:
