@@ -96,6 +96,32 @@ def test_current_environment_has_no_license_violations() -> None:
     assert main() == 0
 
 
+def test_tts_dependencies_installed_and_allowed() -> None:
+    """内蔵 TTS 関連の追加依存が許可ライセンスであり GPL 系パッケージが未導入であること."""
+    installed_names = {
+        (dist.metadata.get("Name") or "").strip().lower().replace("_", "-")
+        for dist in importlib.metadata.distributions()
+    }
+    for required in (
+        "onnxruntime",
+        "numpy",
+        "pyopenjtalk-plus",
+        "sudachipy",
+        "sudachidict-core",
+        "protobuf",
+        "flatbuffers",
+    ):
+        assert required in installed_names, f"{required} が仮想環境に存在しません"
+        dist = importlib.metadata.distribution(required)
+        allowed, reason = is_license_allowed(_extract_license_texts(dist))
+        assert allowed, f"{required} が禁止ライセンスと判定されました: {reason}"
+
+    for forbidden_pkg in ("kokoro-onnx", "misaki", "phonemizer", "espeakng-loader"):
+        assert forbidden_pkg not in installed_names, (
+            f"GPL 推移依存回避対象の {forbidden_pkg} が導入されています"
+        )
+
+
 def test_check_rust_engine_license_rejects_gpl_and_missing(tmp_path: Path) -> None:
     """Rust エンジンの GPL 指定や license 未記載を確実に検知すること."""
     eng_dir = tmp_path / "engine"

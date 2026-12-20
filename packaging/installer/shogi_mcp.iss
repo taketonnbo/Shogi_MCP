@@ -44,7 +44,7 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; PyInstaller --onedir 出力（Shogi_MCP.exe, shogi-mcp-bridge.exe, shogi-mcp-engine.exe, _internal\, LICENSE, THIRD_PARTY_LICENSES.txt, licenses\）
+; PyInstaller --onedir 出力（Shogi_MCP.exe, shogi-mcp-bridge.exe, shogi-mcp-engine.exe, _internal\[PySide6.QtMultimedia・音声アセット・存在時TTSモデル含む], LICENSE, THIRD_PARTY_LICENSES.txt, licenses\[qt-lgpl-3.0, audio-assets\AUDIO_ASSETS_NOTICE.txt 等]）
 Source: "..\..\dist\Shogi_MCP\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

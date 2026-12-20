@@ -234,3 +234,152 @@ def test_voice_controller_shutdown_guards_close_on_timeout_and_external_pool(qtb
         ctrl_ok.shutdown()
         assert backend_ok.close_count == 1
         audio.shutdown()
+
+
+def test_main_window_voice_controller_wiring(qtbot: Any) -> None:
+    """ShogiMainWindow 配線: AI発話・重複抑止・試し聴き・終局/新規/ホーム復帰cancel・shutdown."""
+    from unittest.mock import MagicMock
+
+    from shogi_mcp.application import GameApplicationService, get_preset_persona
+    from shogi_mcp.domain import Participant
+    from shogi_mcp.gui import ShogiMainWindow
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        mock_vc = MagicMock(spec=VoiceController)
+        svc = GameApplicationService()
+        persona = get_preset_persona("kanade")
+        svc.set_persona(persona)
+
+        window = ShogiMainWindow(
+            svc,
+            audio_manager=audio,
+            voice_controller=mock_vc,
+            confirm_callback=lambda _p, _t, _m: True,
+        )
+        qtbot.addWidget(window)
+        assert window.voice_controller is mock_vc
+
+        # 初期スナップショット適用時の cancel をクリア
+        mock_vc.reset_mock()
+
+        # 1. ホーム画面の試し聴きシグナルが preview() へ接続されていること
+        window.home_view.persona_selector.voice_preview_requested.emit(VOICE_ID_JF_NEZUMI, 1.15)
+        mock_vc.preview.assert_called_once_with(
+            "対局よろしくお願いします。",
+            voice_id=VOICE_ID_JF_NEZUMI,
+            speed=1.15,
+        )
+        mock_vc.reset_mock()
+
+        # 2. ホーム滞在中の AI チャットは読み上げない
+        svc.send_chat(Participant.AGENT, "ホーム滞在中のメッセージ")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=1000)
+        mock_vc.speak.assert_not_called()
+
+        # 3. 対局開始（game_changed）で cancel() が呼ばれる
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+        assert mock_vc.cancel.call_count >= 1
+        mock_vc.reset_mock()
+
+        # 4. 人間のチャット送信は無視される
+        svc.send_chat(Participant.HUMAN, "よろしくお願いします。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=1000)
+        mock_vc.speak.assert_not_called()
+
+        # 5. AI チャット受信時は 1 回だけ speak() が呼ばれ、同一メッセージ再通知でも重複しない
+        agent_msg = svc.send_chat(Participant.AGENT, "よろしくお願いします！")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=1000)
+        mock_vc.speak.assert_called_once_with(
+            "よろしくお願いします！",
+            voice_id=persona.voice_id,
+            speed=persona.voice_speed,
+        )
+        # _on_chat_added を再度呼んでも二重発火しないこと
+        window._on_chat_added(agent_msg)
+        assert mock_vc.speak.call_count == 1
+        mock_vc.reset_mock()
+
+        # 6. 終局時は cancel() が呼ばれ、終局後の AI あいさつは cancel されず再生される
+        window._on_resign_clicked()
+        assert mock_vc.cancel.call_count == 1
+        mock_vc.reset_mock()
+        svc.send_chat(Participant.AGENT, "ありがとうございました。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 3, timeout=1000)
+        mock_vc.cancel.assert_not_called()
+        mock_vc.speak.assert_called_once_with(
+            "ありがとうございました。",
+            voice_id=persona.voice_id,
+            speed=persona.voice_speed,
+        )
+        mock_vc.reset_mock()
+
+        # 7. ホーム復帰時は cancel() が呼ばれる
+        window.show_home_view()
+        assert mock_vc.cancel.call_count == 1
+        mock_vc.reset_mock()
+
+        # 8. closeEvent() で VoiceController.shutdown() → AudioManager.shutdown() の順に呼ばれる
+        shutdown_order: list[str] = []
+        mock_vc.shutdown.side_effect = lambda: shutdown_order.append("voice")
+        with patch.object(
+            audio,
+            "shutdown",
+            side_effect=lambda: shutdown_order.append("audio"),
+        ):
+            window.close()
+        assert shutdown_order == ["voice", "audio"]
+        audio.shutdown()
+
+
+def test_main_window_new_game_dialog_preview_cancel_resume_and_shutdown_guard(qtbot: Any) -> None:
+    """NewGameDialog 試し聴き配線・キャンセル/復帰 cancel・shutdown 例外保護を検証する."""
+    from unittest.mock import MagicMock
+
+    from shogi_mcp.application import GameApplicationService
+    from shogi_mcp.gui import NewGameDialog, ShogiMainWindow
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        mock_vc = MagicMock(spec=VoiceController)
+        svc = GameApplicationService()
+        window = ShogiMainWindow(
+            svc,
+            audio_manager=audio,
+            voice_controller=mock_vc,
+            confirm_callback=lambda _p, _t, _m: True,
+        )
+        qtbot.addWidget(window)
+        mock_vc.reset_mock()
+
+        # 対局開始 → ホーム復帰 → 再開で試し聴きをキャンセル
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        window.show_home_view()
+        mock_vc.reset_mock()
+        window._on_home_resume_game()
+        assert window.is_game_view_active
+        assert mock_vc.cancel.call_count == 1
+        mock_vc.reset_mock()
+
+        # NewGameDialog 内の試し聴きシグナル配線とキャンセル時の cancel() を確認
+        def _fake_exec(dlg: NewGameDialog) -> int:
+            dlg.persona_selector.voice_preview_requested.emit(VOICE_ID_JM_KUMO, 0.9)
+            return int(NewGameDialog.DialogCode.Rejected)
+
+        with patch.object(NewGameDialog, "exec", _fake_exec):
+            window._on_new_game_clicked()
+
+        mock_vc.preview.assert_called_once_with(
+            "対局よろしくお願いします。",
+            voice_id=VOICE_ID_JM_KUMO,
+            speed=0.9,
+        )
+        assert mock_vc.cancel.call_count == 1
+
+        # VoiceController.shutdown() が例外を送出しても AudioManager.shutdown() は実行される
+        mock_vc.shutdown.side_effect = RuntimeError("mock shutdown error")
+        with patch.object(audio, "shutdown") as mock_audio_shutdown:
+            window.close()
+        mock_audio_shutdown.assert_called_once()
+        audio.shutdown()
