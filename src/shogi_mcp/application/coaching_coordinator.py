@@ -326,4 +326,242 @@ class CoachingCoordinator:
         move_count: int,
         analysis_before_bot: EngineAnalysisResult | None,
     ) -> None:
-        del game_id, generation, move_count, analysis_before_bot
+        svc = self._service
+        with svc._lock:
+            if not self._valid_locked(game_id, generation, move_count):
+                return
+            if svc._game.is_finished or svc._game.current_participant is not Participant.AGENT:
+                svc._coaching.bot_thinking = False
+                svc._turn_cond.notify_all()
+                return
+            pos_bot = svc._game.position
+            bot_level = svc._strength_level
+            coach_level = svc._coach_strength_level
+            analyzer = svc._engine_analyzer
+
+        bot_analysis = safe_analyze(analyzer, pos_bot, strength_level=bot_level, multi_pv=1)
+        chosen, used_fb, fb_err = select_legal_move_from_analysis(pos_bot, bot_analysis)
+        if chosen is None:
+            with svc._lock:
+                if self._valid_locked(game_id, generation, move_count):
+                    svc._coaching.bot_thinking = False
+                    svc._turn_cond.notify_all()
+            return
+
+        pv_usi, pv_ja = extract_verified_pv(pos_bot, bot_analysis, chosen)
+        is_cap = pos_bot.board.get(chosen.to_square) is not None
+        is_major_cap = is_major_piece_capture(pos_bot, chosen)
+        ctx: _BotMoveContext | None = None
+
+        with svc._lock:
+            if not self._valid_locked(game_id, generation, move_count):
+                return
+            if svc._game.is_finished or svc._game.current_participant is not Participant.AGENT:
+                svc._coaching.bot_thinking = False
+                svc._turn_cond.notify_all()
+                return
+
+            svc._game.make_move(chosen, participant=Participant.AGENT)
+            post_pos = svc._game.position
+            bot_usi = chosen.to_usi()
+            bot_ja = format_move_ja(chosen, post_pos)
+            is_chk = is_in_check(post_pos.board, svc._game.human_turn)
+
+            svc._coaching.bot_thinking = False
+            svc._coaching.clear_turn_overlays()
+            svc._coaching.last_bot_move_usi = bot_usi
+            svc._coaching.last_bot_move_ja = bot_ja
+            svc._coaching.last_bot_pv_usi = pv_usi
+            svc._coaching.last_bot_pv_ja = pv_ja
+            svc._coaching.bot_error_message = fb_err if used_fb else None
+
+            err_payload: dict[str, object] | None = None
+            if used_fb and fb_err is not None:
+                err_payload = build_bot_error_payload(
+                    error_message=fb_err, move_number=post_pos.move_number
+                )
+                if not svc._game.is_finished:
+                    svc._coaching.enqueue_event(CoachingEventType.BOT_ERROR, err_payload)
+            if svc._game.is_finished:
+                svc._finalize_coaching_review_locked()
+
+            svc._revision += 1
+            snap = svc._build_snapshot_locked()
+            events = [GameEvent(GameEventKind.MOVE_APPLIED, snap, move=chosen)]
+            if err_payload is not None:
+                events.append(
+                    GameEvent(
+                        GameEventKind.COACHING_UPDATED,
+                        snap,
+                        coaching_event_type=CoachingEventType.BOT_ERROR,
+                        coaching_payload=err_payload,
+                    )
+                )
+            if snap.is_finished:
+                events.append(GameEvent(GameEventKind.GAME_FINISHED, snap))
+            else:
+                baseline = (
+                    analysis_before_bot
+                    if analysis_before_bot is not None and analysis_before_bot.available
+                    else bot_analysis
+                )
+                ctx = _BotMoveContext(
+                    game_id=game_id,
+                    generation=generation,
+                    move_count=len(svc._game.move_history),
+                    position_after=post_pos,
+                    move=chosen,
+                    move_usi=bot_usi,
+                    move_ja=bot_ja,
+                    pv_usi=pv_usi,
+                    pv_ja=pv_ja,
+                    is_check=is_chk,
+                    is_capture=is_cap,
+                    is_major_capture=is_major_cap,
+                    baseline_before_bot=baseline,
+                )
+            svc._enqueue_locked(events)
+            svc._turn_cond.notify_all()
+
+        svc._drain_events()
+        if ctx is not None:
+            self._run_post_bot_analysis(analyzer, coach_level, ctx)
+
+    def _run_post_bot_analysis(
+        self,
+        analyzer: EngineAnalyzer,
+        coach_level: StrengthLevel,
+        ctx: _BotMoveContext,
+    ) -> None:
+        svc = self._service
+        after_bot = safe_analyze(
+            analyzer, ctx.position_after, strength_level=coach_level, multi_pv=3
+        )
+        with svc._lock:
+            if not self._valid_locked(ctx.game_id, ctx.generation, ctx.move_count):
+                return
+            if svc._game.is_finished:
+                return
+            self._apply_post_bot_analysis_locked(ctx, after_bot)
+        svc._drain_events()
+
+    def _apply_post_bot_analysis_locked(
+        self,
+        ctx: _BotMoveContext,
+        after_bot: EngineAnalysisResult,
+    ) -> None:
+        svc = self._service
+        classified = (
+            svc._coaching_analyzer.classify_candidates(ctx.position_after, after_bot)
+            if after_bot.available
+            else ()
+        )
+        if after_bot.available:
+            svc._coaching.store_cached_analysis(
+                game_id=ctx.game_id,
+                move_count=ctx.move_count,
+                sfen=position_to_sfen(ctx.position_after),
+                analysis=after_bot,
+                classified=classified,
+            )
+
+        freq = svc._support_frequency
+        policy = get_support_policy(freq)
+        chance = svc._coaching_analyzer.evaluate_chance(
+            ctx.position_after,
+            ctx.baseline_before_bot,
+            after_bot,
+            freq,
+            bot_move=ctx.move,
+            bot_move_ja=ctx.move_ja,
+        )
+        svc._coaching.chance_notice = chance
+
+        proactive: StagedHint | None = (
+            svc._coaching_analyzer.build_staged_hint(
+                ctx.position_after, after_bot, HintStage.STRATEGY, classified=classified
+            )
+            if policy.proactive_strategy_hint and after_bot.available
+            else None
+        )
+        svc._coaching.proactive_strategy_hint = proactive
+
+        delta_h = compute_score_delta_human_cp(ctx.baseline_before_bot, after_bot)
+        if chance is not None:
+            svc._coaching.stats = svc._coaching.stats.with_increment(chance=1)
+            svc._coaching.highlight_candidates.append(
+                CoachingHighlightPoint(
+                    ctx.move_count,
+                    HighlightKind.CHANCE,
+                    chance.summary_ja,
+                    ctx.move_usi,
+                    ctx.move_ja,
+                    chance.score_gain_cp,
+                )
+            )
+        elif abs(delta_h) >= _TURNING_POINT_SWING_CP:
+            svc._coaching.highlight_candidates.append(
+                CoachingHighlightPoint(
+                    ctx.move_count,
+                    HighlightKind.TURNING_POINT,
+                    f"{ctx.move_ja} で形勢が大きく動きました。",
+                    ctx.move_usi,
+                    ctx.move_ja,
+                    abs(delta_h),
+                )
+            )
+
+        ev_type: CoachingEventType | None = None
+        ev_payload: dict[str, object] | None = None
+        if chance is not None:
+            ev_type = CoachingEventType.CHANCE_NOTICE
+            ev_payload = build_chance_payload(
+                chance=chance,
+                bot_move_usi=ctx.move_usi,
+                bot_move_ja=ctx.move_ja,
+                bot_pv_usi=ctx.pv_usi,
+                bot_pv_ja=ctx.pv_ja,
+                move_number=ctx.position_after.move_number,
+                support_frequency=freq,
+                proactive_strategy_hint=proactive,
+            )
+            svc._coaching.enqueue_event(ev_type, ev_payload)
+        elif should_emit_bot_commentary(
+            policy.commentary_mode,
+            move_count=ctx.move_count,
+            is_check=ctx.is_check,
+            is_capture=ctx.is_capture,
+            is_major_capture=ctx.is_major_capture,
+            is_promotion=ctx.move.promote,
+            score_swing_cp=delta_h,
+        ):
+            ev_type = CoachingEventType.BOT_MOVE_COMMENTARY
+            ev_payload = build_bot_commentary_payload(
+                bot_move_usi=ctx.move_usi,
+                bot_move_ja=ctx.move_ja,
+                bot_pv_usi=ctx.pv_usi,
+                bot_pv_ja=ctx.pv_ja,
+                move_number=ctx.position_after.move_number,
+                support_frequency=freq,
+                commentary_mode=policy.commentary_mode,
+                is_check=ctx.is_check,
+                is_capture=ctx.is_capture,
+                score_delta_human_cp=delta_h,
+                proactive_strategy_hint=proactive,
+            )
+            svc._coaching.enqueue_event(ev_type, ev_payload)
+
+        svc._revision += 1
+        snap = svc._build_snapshot_locked()
+        svc._enqueue_locked(
+            [
+                GameEvent(
+                    GameEventKind.COACHING_UPDATED,
+                    snap,
+                    move=ctx.move,
+                    coaching_event_type=ev_type,
+                    coaching_payload=ev_payload,
+                )
+            ]
+        )
+        svc._turn_cond.notify_all()
