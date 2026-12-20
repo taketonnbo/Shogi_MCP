@@ -40,7 +40,7 @@ License / Terms:
 
 3. Built-in Offline TTS Model: Kokoro-82M (Apache License 2.0)
 --------------------------------------------------------------
-Optional bundle location: shogi_mcp/assets/audio/tts/
+Bundle location (fetched & SHA-256 verified in release CI): shogi_mcp/assets/audio/tts/
 User-provided fallback location: %APPDATA%\Shogi_MCP\tts\
 Files:
   - kokoro-v1.0.int8.onnx
@@ -52,6 +52,14 @@ License / Terms:
   Upstream:
     - https://huggingface.co/hexgrad/Kokoro-82M
     - https://github.com/hexgrad/kokoro
+    - https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0
+
+  Compatibility table references:
+  The Japanese phoneme mapping (_HEPBURN_IPA) and fallback vocabulary table
+  (KOKORO_DEFAULT_VOCAB) in src/shogi_mcp/audio/tts_backend.py are compatible
+  definitions referencing:
+    - hexgrad/misaki (Apache-2.0)
+    - thewh1teagle/kokoro-onnx config.json (MIT License)
 
   Note on GPL avoidance:
   Shogi_MCP intentionally does NOT use packages with GPL-3.0 transitive
