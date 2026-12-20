@@ -106,6 +106,7 @@ THEME_TOKENS: dict[str, str] = {
     "chat-agent-border": "#DDD5C7",
     "chat-system-undo-text": "#7D8087",
     "chat-system-blunder-text": "#9E2A2B",
+    "chat-system-proxy-text": "#1F6346",
     "modal-bg": "#FBF9F5",
     "modal-border": "#CFC5B4",
     # キャラクター選択・丸形アバター・トリミング UI
@@ -433,6 +434,11 @@ def build_app_stylesheet() -> str:
 
     QLabel[labelRole="chatSystemBlunder"] {{
         color: {t["chat-system-blunder-text"]};
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="chatSystemProxy"] {{
+        color: {t["chat-system-proxy-text"]};
         background-color: transparent;
     }}
 

@@ -133,7 +133,7 @@ def _emit_undo_events_locked(
     return snap
 
 
-def _append_undo_system_chat_locked(
+def _append_system_chat_locked(
     svc: GameApplicationService,
     *,
     text: str,
@@ -178,7 +178,7 @@ def undo_pending_blunder(svc: GameApplicationService) -> GameSnapshot:
                 score_swing_cp=blunder.score_drop_cp,
             )
         )
-        sys_msg = _append_undo_system_chat_locked(
+        sys_msg = _append_system_chat_locked(
             svc,
             text=f"ちょっと待った！でやり直しました（{blunder.played_move_ja}）",
             system_kind="blunder_undo",
@@ -383,7 +383,7 @@ def undo_last_human_turn(svc: GameApplicationService) -> GameSnapshot:
             svc._coaching.last_bot_move_ja = None
 
         svc._coaching.stats = svc._coaching.stats.with_increment(undo=1)
-        sys_msg = _append_undo_system_chat_locked(
+        sys_msg = _append_system_chat_locked(
             svc,
             text=f"待ったを実行しました（{undone_count}手戻し）",
             system_kind="undo",
@@ -467,6 +467,14 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
         svc._coaching.bot_error_message = fb_err if used_fb else None
         svc._coaching.stats = svc._coaching.stats.with_increment(proxy_move=1)
 
+        sys_msg = _append_system_chat_locked(
+            svc,
+            text=f"1手おまかせを実行しました（{move_ja}）",
+            system_kind="proxy_move",
+            move_usi=chosen.to_usi(),
+            move_ja=move_ja,
+        )
+
         payload = build_proxy_move_payload(
             move_usi=chosen.to_usi(),
             move_ja=move_ja,
@@ -493,6 +501,11 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
                 move=chosen,
                 coaching_event_type=ev_type,
                 coaching_payload=payload,
+            ),
+            GameEvent(
+                GameEventKind.CHAT_ADDED,
+                snap,
+                chat_message=sys_msg,
             ),
             GameEvent(
                 GameEventKind.COACHING_UPDATED,

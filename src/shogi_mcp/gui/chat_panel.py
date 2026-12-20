@@ -329,7 +329,7 @@ class ChatBubbleCard(QFrame):
 
 
 class ChatSystemLogRow(QFrame):
-    """案C: 背景なしのミニマル 1 行システムログ（待った・ちょっと待ったやり直し記録）."""
+    """案C: 背景なしのミニマル 1 行システムログ（待った・ちょっと待った・1手おまかせ記録）."""
 
     def __init__(
         self,
@@ -351,14 +351,18 @@ class ChatSystemLogRow(QFrame):
         layout.setSpacing(0)
 
         local_ts = message.timestamp.astimezone().strftime("%H:%M")
-        self.log_label = QLabel(f"─── ↩ {local_ts} {message.text} ───", self)
+        icon = "✨" if self._system_kind == "proxy_move" else "↩"
+        self.log_label = QLabel(f"─── {icon} {local_ts} {message.text} ───", self)
         self.log_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_label.setWordWrap(True)
         self.log_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.log_label.setProperty(
-            "labelRole",
-            "chatSystemBlunder" if self._system_kind == "blunder_undo" else "chatSystemUndo",
-        )
+        if self._system_kind == "blunder_undo":
+            label_role = "chatSystemBlunder"
+        elif self._system_kind == "proxy_move":
+            label_role = "chatSystemProxy"
+        else:
+            label_role = "chatSystemUndo"
+        self.log_label.setProperty("labelRole", label_role)
         layout.addWidget(self.log_label, 1)
 
         self.apply_font_size(meta_px)
