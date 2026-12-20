@@ -39,6 +39,23 @@ _MATE_SCORE_EQUIV_CP = 30000
 _KEY_MOMENT_SWING_CP = 150
 _CRITICAL_SWING_CP = 300
 _MAJOR_PIECE_TYPES: frozenset[PieceType] = frozenset({PieceType.ROOK, PieceType.BISHOP})
+MAX_PENDING_COACHING_EVENTS = 32
+
+STALE_POSITION_EVENT_TYPES: tuple[CoachingEventType, ...] = (
+    CoachingEventType.BLUNDER_WARNING,
+    CoachingEventType.HINT_REQUESTED,
+    CoachingEventType.CHANCE_NOTICE,
+    CoachingEventType.BOT_MOVE_COMMENTARY,
+)
+
+STALE_UNDO_EVENT_TYPES: tuple[CoachingEventType, ...] = (
+    CoachingEventType.BLUNDER_WARNING,
+    CoachingEventType.HINT_REQUESTED,
+    CoachingEventType.CHANCE_NOTICE,
+    CoachingEventType.BOT_MOVE_COMMENTARY,
+    CoachingEventType.INTENT_QUESTION,
+    CoachingEventType.PROXY_MOVE_DONE,
+)
 
 
 @dataclass(frozen=True)
@@ -74,7 +91,7 @@ class CoachingRuntimeState:
     bot_error_message: str | None = None
     analysis_cache: PositionAnalysisCache | None = None
     pending_events: deque[tuple[CoachingEventType, dict[str, object]]] = field(
-        default_factory=deque
+        default_factory=lambda: deque(maxlen=MAX_PENDING_COACHING_EVENTS)
     )
 
     def reset(self) -> None:
@@ -133,6 +150,18 @@ class CoachingRuntimeState:
     def enqueue_event(self, event_type: CoachingEventType, payload: dict[str, object]) -> None:
         """コーチ専任エージェント向けの未配信イベントを FIFO キューへ追加する."""
         self.pending_events.append((event_type, dict(payload)))
+
+    def discard_pending_events(self, *event_types: CoachingEventType) -> int:
+        """指定種別の未配信イベントを FIFO 順序を保ったまま破棄し、除去件数を返す."""
+        if not event_types or not self.pending_events:
+            return 0
+        targets = frozenset(event_types)
+        before_len = len(self.pending_events)
+        kept = [item for item in self.pending_events if item[0] not in targets]
+        removed = before_len - len(kept)
+        if removed > 0:
+            self.pending_events = deque(kept, maxlen=MAX_PENDING_COACHING_EVENTS)
+        return removed
 
     def to_snapshot_state(self, *, can_undo: bool) -> CoachingState:
         """不変の `CoachingState` スナップショットを生成する."""

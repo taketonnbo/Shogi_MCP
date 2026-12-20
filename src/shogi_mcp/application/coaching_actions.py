@@ -17,6 +17,8 @@ from shogi_mcp.application.coaching import (
 )
 from shogi_mcp.application.coaching_coordinator import safe_analyze
 from shogi_mcp.application.coaching_runtime import (
+    STALE_POSITION_EVENT_TYPES,
+    STALE_UNDO_EVENT_TYPES,
     build_hint_payload,
     build_intent_question_payload,
     build_move_undone_payload,
@@ -123,6 +125,7 @@ def undo_pending_blunder(svc: GameApplicationService) -> GameSnapshot:
         svc._game.undo_moves(1)
         svc._coaching_generation += 1
         _clear_blunder_and_flags_locked(svc)
+        svc._coaching.discard_pending_events(CoachingEventType.BLUNDER_WARNING)
         svc._coaching.stats = svc._coaching.stats.with_increment(blunder_avoided=1)
 
         move_count = len(svc._game.move_history)
@@ -163,6 +166,7 @@ def confirm_pending_blunder(svc: GameApplicationService) -> GameSnapshot:
         svc._coaching.pending_blunder = None
         svc._coaching.pending_blunder_analysis_after = None
         svc._coaching.bot_error_message = None
+        svc._coaching.discard_pending_events(CoachingEventType.BLUNDER_WARNING)
 
         should_start_bot = not svc._shutdown
         if should_start_bot:
@@ -200,6 +204,7 @@ def _apply_staged_hint_locked(
     payload = build_hint_payload(
         staged_hint=staged_hint, move_number=svc._game.position.move_number
     )
+    svc._coaching.discard_pending_events(CoachingEventType.HINT_REQUESTED)
     svc._coaching.enqueue_event(CoachingEventType.HINT_REQUESTED, payload)
     svc._revision += 1
     snap = svc._build_snapshot_locked()
@@ -226,6 +231,7 @@ def set_hint_stage(svc: GameApplicationService, stage: HintStage | str | int) ->
         if target_stage is HintStage.OFF:
             svc._coaching.hint_stage = HintStage.OFF
             svc._coaching.staged_hint = None
+            svc._coaching.discard_pending_events(CoachingEventType.HINT_REQUESTED)
             svc._revision += 1
             snap = svc._build_snapshot_locked()
             svc._enqueue_locked([GameEvent(GameEventKind.HINT_UPDATED, snap)])
@@ -311,6 +317,7 @@ def undo_last_human_turn(svc: GameApplicationService) -> GameSnapshot:
         _, undone_count = svc._game.undo_to_last_human_turn()
         svc._coaching_generation += 1
         _clear_blunder_and_flags_locked(svc)
+        svc._coaching.discard_pending_events(*STALE_UNDO_EVENT_TYPES)
         svc._coaching.analysis_cache = None
 
         svc._coaching.prune_highlights_after(len(svc._game.move_history))
@@ -399,6 +406,7 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
         move_ja = format_move_ja(chosen, svc._game.position)
         svc._coaching.analyzing_move = False
         svc._coaching.clear_turn_overlays()
+        svc._coaching.discard_pending_events(*STALE_POSITION_EVENT_TYPES)
         svc._coaching.bot_error_message = fb_err if used_fb else None
         svc._coaching.stats = svc._coaching.stats.with_increment(proxy_move=1)
 

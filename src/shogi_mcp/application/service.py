@@ -20,6 +20,7 @@ from shogi_mcp.application.coaching import (
 )
 from shogi_mcp.application.coaching_coordinator import CoachingCoordinator, safe_analyze
 from shogi_mcp.application.coaching_runtime import (
+    STALE_POSITION_EVENT_TYPES,
     CoachingRuntimeState,
     build_coaching_wait_reason,
 )
@@ -589,6 +590,7 @@ class GameApplicationService:
 
             if self._game.mode is GameMode.COACHING:
                 self._coaching.clear_turn_overlays()
+                self._coaching.discard_pending_events(*STALE_POSITION_EVENT_TYPES)
                 self._coaching.bot_error_message = None
                 if self._game.is_finished:
                     self._finalize_coaching_review_locked()

@@ -21,6 +21,7 @@ from shogi_mcp.application.coaching import (
     get_support_policy,
 )
 from shogi_mcp.application.coaching_runtime import (
+    STALE_POSITION_EVENT_TYPES,
     build_blunder_payload,
     build_bot_commentary_payload,
     build_bot_error_payload,
@@ -369,6 +370,7 @@ class CoachingCoordinator:
 
             svc._coaching.bot_thinking = False
             svc._coaching.clear_turn_overlays()
+            svc._coaching.discard_pending_events(*STALE_POSITION_EVENT_TYPES)
             svc._coaching.last_bot_move_usi = bot_usi
             svc._coaching.last_bot_move_ja = bot_ja
             svc._coaching.last_bot_pv_usi = pv_usi
