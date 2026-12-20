@@ -102,8 +102,10 @@ flowchart LR
 +---------------------------------------------+-----------------------------------+
 | ステータスバー（エラー・終局・新規対局通知）                                      |
 +---------------------------------------------------------------------------------+
-  ※ 終局時は `game_view` 全面に半透明バックドロップ＋中央リザルトカード
-     （終局バッジ・勝敗見出し・終局理由・総手数・[もう一度対局する] [閉じる] [ホームへ戻る]）を重ねる
+  ※ 終局時は `game_view` 全面に半透明バックドロップ＋立ち絵横並び 2 カラムリザルトカード
+     （左: 墨色×金箔トーン立ち絵・肩書き・キャラ名／右: 終局バッジ・勝敗見出し・終局理由・総手数・
+     感想エリア〔応答待ちローディング or 感想本文＋読み上げボタン、「MCP 感想」バッジなし〕・
+     [もう一度対局する] [閉じる] [ホームへ戻る]）を重ねる
 ```
 
 ---
@@ -124,7 +126,7 @@ flowchart LR
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece" / "komadaiAvatar"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*`, `persona-avatar-ring-hover` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側には選択中キャラクター名とクリック可能なミニ丸形アイコンを表示し、自分側は自手番のみ操作有効 |
 | 吹き出し対話チャットパネル・丸形アイコン・文字サイズ切替・一体型コンポーザー・未接続案内バー | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`, `ChatInputEdit`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment" / "chatComposer" / "chatComposerDivider"`, `focused="true" / "false"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody" / "composerHint"`, `badgeRole="moveTag"`, `btnRole="personaHeaderChip" / "personaAvatar" / "fontSizeOption" / "guideAction" / "chatSend"`, `selected="true" / "false"`, `QPlainTextEdit[inputRole="chatInput"]` | 右カラム全体へ配置（棋譜タブなし）。ヘッダー左上に現在キャラのクリック可能丸形アイコン＋キャラ名チップ（長名時は省略表示）、右上に `[小|中|大|特大]` 文字サイズ切替（既定: 中 15px、選択値永続化）。AI 発言吹き出しの左横に直径 36px のクリック可能丸形アイコンを上揃え配置し送信者名へキャラ名を反映、コメント付き着手時は日本語将棋表記の指し手タグを表示。下部に 3 行相当の複数行一体型コンポーザー（プレースホルダー連動）。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示 |
 | 王手カットインオーバーレイ | `CheckCutInOverlay` (`QWidget` / `QPainter`) | `cutin-band-bg`, `cutin-band-washi`, `cutin-band-edge`, `cutin-gold`, `cutin-gold-bright`, `cutin-text`, `cutin-text-sub`, `cutin-text-shadow`, `cutin-ink-splash`, `cutin-vermilion`, `cutin-vermilion-light` | `game_view` の子ウィジェット（`WA_TransparentForMouseEvents=True`・`NoFocus`）として全面リサイズ追従。案 B「和紙巻物・墨筆一閃型」で墨色和紙水平帯＋上下金箔細枠＋立ち絵上半身〜目元トリミング（欠損時は和風円形枠＋駒モチーフ）＋毛筆風「王手」＋墨飛沫＋朱印落款（AI「将」／人間「王」）を約 1.15 秒アニメーション表示 |
-| 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCard" / "overlayMeta"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle"`, `btnRole="primary" / "secondary"` | `game_view` の子ウィジェットとして全面リサイズ追従。終局バッジ・勝敗見出し・終局理由・総手数・3 ボタン（「もう一度対局する」「閉じる」「ホームへ戻る」） |
+| 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame` + `QStackedWidget` + `QScrollArea`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCardRich" / "overlayPortrait" / "overlayMeta" / "overlayCommentCard"`, `scrollRole="overlayCommentScroll"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle" / "overlayPortraitSubtitle" / "overlayPortraitName" / "overlayCommentText" / "overlayWaitingText" / "overlayWaitingHint" / "overlayLoadingDot"`（`active="true" / "false"`）, `btnRole="primary" / "secondary" / "overlayVoice"`（`playing="true" / "false"`） | `game_view` の子ウィジェットとして全面リサイズ追従。立ち絵横並び 2 カラム構成（左: 墨色×金箔パネル＋`PersonaAssetLoader` 立ち絵〔未設定・破損時は和風駒モチーフ〕＋肩書き＋名前、右: 終局バッジ・勝敗見出し・終局理由・総手数・感想エリア〔応答待ちドットアニメーション or 本文スクロール＋読み上げボタン、「MCP 感想」バッジなし〕・3 操作ボタン。ローディング中も全ボタン有効） |
 
 ---
 
@@ -179,7 +181,7 @@ flowchart LR
 
 - **画面遷移・キャラクター選択・カスタム丸形トリミング（`HomeView` / `PersonaSelectorWidget` / `AvatarCropDialog` ⇄ `game_view`）**: ホーム画面で手番カードと対局相手キャラクターを選択し「対局を開始する」を押すと、選択内容・カスタム設定をローカルへ永続化・サービス反映したうえで新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。カスタム選択時に立ち絵画像を選ぶと `AvatarCropDialog` が自動起動し、マウスドラッグ（円内空白防止クランプ付き）と拡大率スライダーで丸形アイコン位置を決定できる（キャンセル時は既存設定を非破壊）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
 - **AI 強さレベル切替（`StrengthSelectorWidget`）**: ホーム画面の 3 枚カードまたは対局画面スリムヘッダーのコンパクト 3 段セグメント（梅・竹・松）を 1 クリックすると、盤面・持ち駒・手番・対話履歴を一切破壊せず現在設定のみ即時更新・永続化し、ホーム／対局ヘッダー／MCP 応答へ同期反映する（`CN-PLAY-008`, `CN-PLAY-INV-004`）。
-- **終局リザルトオーバーレイ操作（`GameOverOverlay`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能、「ホームへ戻る」でオーバーレイを閉じてホーム画面へ遷移する。
+- **終局リザルトオーバーレイ操作（`GameOverOverlay`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。AI 接続時は応答待ちローディング（20 秒タイムアウト付き）→感想到着で本文差し替え・チャット記録・1 回読み上げ、AI 未接続／停止時またはタイムアウト時はキャラ別定型感想へフォールバック＋終局 SE 後 700ms 遅延読み上げを行う。感想エリアの「読み上げ」ボタンで再生／停止を切り替えられる（文分割先行合成のチャンク間ギャップで表示をチラつかせない）。「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能（以後 AI 感想が届いても再表示しない）、「ホームへ戻る」でタイマー・音声を停止しオーバーレイを閉じてホーム画面へ遷移する。
 - **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。

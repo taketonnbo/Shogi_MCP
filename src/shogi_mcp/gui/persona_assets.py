@@ -256,6 +256,7 @@ class PersonaAssetLoader:
         size: QSize,
         *,
         dpr: float = 2.0,
+        fallback_on_missing: bool = True,
     ) -> QPixmap:
         """指定キャラクターの立ち絵 `QPixmap`（アスペクト比維持）を返す."""
         path_candidate = persona.standing_image_path
@@ -266,6 +267,7 @@ class PersonaAssetLoader:
             size.width(),
             size.height(),
             dpr,
+            fallback_on_missing,
         )
         cached = self._standing_cache.get(key)
         if cached is not None:
@@ -287,7 +289,11 @@ class PersonaAssetLoader:
                 pixmap = scaled
 
         if pixmap is None:
-            pixmap = _draw_fallback_standing(persona, size, dpr=dpr)
+            pixmap = (
+                _draw_fallback_standing(persona, size, dpr=dpr)
+                if fallback_on_missing
+                else QPixmap()
+            )
 
         self._standing_cache[key] = pixmap
         return pixmap

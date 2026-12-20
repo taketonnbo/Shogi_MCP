@@ -12,6 +12,7 @@ from shogi_mcp.application import (
     StrengthLevel,
     TurnWaitOutcome,
     TurnWaitStatus,
+    build_match_summary,
 )
 from shogi_mcp.domain import CapturedPieces, ChatMessage, Participant, format_captured_ja
 
@@ -30,12 +31,19 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     )
 
 
+def _serialize_match_summary(snapshot: GameSnapshot) -> dict[str, Any] | None:
+    """終局時のみ対局サマリー辞書を返す（未終局時は None）."""
+    summary = build_match_summary(snapshot)
+    return summary.to_dict() if summary is not None else None
+
+
 def build_game_state_next_action(snapshot: GameSnapshot) -> str:
     """現在局面に応じたエージェントの次アクション案内を生成する."""
     if snapshot.is_finished:
         base = (
-            "対局は終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
-            "待機ループを終了してください。"
+            "対局は終局しました。`match_summary` を参考に、"
+            "1〜2 文程度の簡潔な振り返り・相手への一言を `send_chat_message` で"
+            "必ず 1 通送信してから待機ループを終了してください。"
         )
     elif snapshot.current_participant is Participant.AGENT:
         base = (
@@ -74,8 +82,9 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
         if outcome.snapshot.is_finished:
             return _with_persona_directive(
                 outcome.snapshot,
-                "新規対局は既に終局しています。必要に応じて `send_chat_message` で感想を送った"
-                "あと待機ループを終了してください。",
+                "新規対局は既に終局しています。`match_summary` を参考に、"
+                "1〜2 文程度の簡潔な振り返り・相手への一言を `send_chat_message` で"
+                "必ず 1 通送信してから待機ループを終了してください。",
             )
         if outcome.snapshot.current_participant is Participant.AGENT:
             return _with_persona_directive(
@@ -96,8 +105,9 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
     if status is TurnWaitStatus.GAME_FINISHED:
         return _with_persona_directive(
             outcome.snapshot,
-            "対局が終局しました。必要に応じて `send_chat_message` で感想を送ったあと"
-            "待機ループを終了してください。",
+            "対局が終局しました。`match_summary` を参考に、"
+            "1〜2 文程度の簡潔な振り返り・相手への一言を `send_chat_message` で"
+            "必ず 1 通送信してから待機ループを終了してください。",
         )
     return "待機ループを終了してください。"
 
@@ -203,6 +213,8 @@ def serialize_game_state(
     snapshot: GameSnapshot,
     *,
     chat_limit: int = 20,
+    _match_summary: dict[str, Any] | None = None,
+    _match_summary_provided: bool = False,
 ) -> dict[str, Any]:
     """現在局面・対局状態・直近対話メッセージを構造化辞書へ変換する (CN-MCP-002)."""
     pos = snapshot.position
@@ -235,6 +247,10 @@ def serialize_game_state(
     else:
         recent_chat = [serialize_chat_message(m) for m in snapshot.chat_messages[-chat_limit:]]
 
+    match_summary = (
+        _match_summary if _match_summary_provided else _serialize_match_summary(snapshot)
+    )
+
     return {
         "game_id": snapshot.game_id,
         "revision": snapshot.revision,
@@ -258,6 +274,7 @@ def serialize_game_state(
             "gote_ja": format_captured_ja(pos.gote_captured),
         },
         "result": result_payload,
+        "match_summary": match_summary,
         "recent_chat": recent_chat,
         "agent_persona": serialize_agent_persona(snapshot.agent_persona),
         "strength_level": snapshot.strength_level.value,
@@ -306,14 +323,20 @@ def serialize_move_rejection(
 def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
     """エージェント手番待機結果を構造化辞書へ変換する (CN-MCP-005, CN-MCP-006, CN-MCP-008)."""
     legal = [m.to_usi() for m in outcome.snapshot.legal_moves]
+    match_summary = _serialize_match_summary(outcome.snapshot)
     return {
         "status": outcome.status.value,
         "reason": outcome.reason,
+        "match_summary": match_summary,
         "agent_persona": serialize_agent_persona(outcome.snapshot.agent_persona),
         "strength_level": outcome.snapshot.strength_level.value,
         "strength_level_ja": outcome.snapshot.strength_level.label_ja,
         "next_action": _build_wait_outcome_next_action(outcome),
-        "game_state": serialize_game_state(outcome.snapshot),
+        "game_state": serialize_game_state(
+            outcome.snapshot,
+            _match_summary=match_summary,
+            _match_summary_provided=True,
+        ),
         "legal_moves": legal,
         "legal_moves_count": len(legal),
         "recent_human_messages": [serialize_chat_message(m) for m in outcome.recent_human_messages],

@@ -400,3 +400,55 @@ def test_persona_voice_defaults_and_store_roundtrip(tmp_path: Path) -> None:
     bool_fallback = store.load()
     assert bool_fallback.custom.voice_id == DEFAULT_VOICE_ID
     assert bool_fallback.custom.voice_speed == pytest.approx(DEFAULT_VOICE_SPEED)
+
+
+def test_post_game_fallback_comments_cover_all_personas_and_outcomes() -> None:
+    """全 5 キャラクター種別 × 全 3 勝敗区分で口調に整合した定型終局感想が返ること."""
+    from shogi_mcp.application import get_post_game_fallback_comment
+    from shogi_mcp.domain import GameEndReason, GameResult, Turn
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    custom = build_custom_persona(CustomPersonaConfig(display_name="黒猫の将棋師"))
+    default_p = get_default_persona()
+
+    outcomes = [
+        GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),  # human win
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),  # agent win
+        GameResult(winner=None, reason=GameEndReason.REPETITION),  # draw
+    ]
+
+    for persona in (alice, sebastian, kanade, custom, default_p):
+        texts = [
+            get_post_game_fallback_comment(persona, res, human_turn=Turn.SENTE) for res in outcomes
+        ]
+        assert all(text.strip() for text in texts)
+        assert len(set(texts)) == 3
+
+    # 口調の特徴チェック（#119 刷新後の設定に整合）
+    alice_texts = [
+        get_post_game_fallback_comment(alice, res, human_turn=Turn.SENTE) for res in outcomes
+    ]
+    assert all("ですわ" in t or "よろしくてよ" in t for t in alice_texts)
+
+    sebastian_texts = [
+        get_post_game_fallback_comment(sebastian, res, human_turn=Turn.SENTE) for res in outcomes
+    ]
+    assert all("ございま" in t or "参りました" in t for t in sebastian_texts)
+
+    kanade_texts = [
+        get_post_game_fallback_comment(kanade, res, human_turn=Turn.SENTE) for res in outcomes
+    ]
+    assert all("……" in t for t in kanade_texts)
+
+    # 先後が逆転（人間が後手）でも勝敗判定が正しいこと
+    gote_human_win = get_post_game_fallback_comment(
+        alice,
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+        human_turn=Turn.GOTE,
+    )
+    assert gote_human_win == alice_texts[0]
+
+    # persona=None や result=None でも安全にフォールバックすること
+    assert get_post_game_fallback_comment(None, None, human_turn=Turn.SENTE).strip()
