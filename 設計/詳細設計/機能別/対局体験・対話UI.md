@@ -117,6 +117,12 @@ sequenceDiagram
 
 ## 4. スレッド安全性・イベント配信・カスタム描画および UI 状態同期設計
 
+- **ハイブリッド終局感想・遅延読み上げ・ライフサイクル整合（`ShogiMainWindow` × `GameOverOverlay` × `VoiceController`）**:
+  - `ShogiMainWindow._present_game_over_overlay()` で `self._overlay_shown_game_id` ガードを維持しつつ `self._is_ai_connected()` に応じて分岐する（接続済み: `set_review_waiting()` + `POST_GAME_COMMENT_TIMEOUT_MS=20_000` フォールバックタイマー起動／未接続・停止時: `get_post_game_fallback_comment()` で即座に `set_review_text()` + 対局画面表示中のみ `POST_GAME_VOICE_DELAY_MS=700` 遅延読み上げ）。
+  - 終局後の AI 発言は `_handle_post_game_agent_message()` で同一メッセージ重複処理を防止し、待機中ならタイマー停止→本文差し替え→1 回読み上げ（`_on_agent_chat_received()` との二重読み上げ抑止）、タイムアウト後ならチャット履歴追記を優先し定型音声再生中・遅延待機中は割り込まない。
+  - `VoiceController.has_pending_chunks` および `synthesis_started` / `synthesis_finished` / `synthesis_failed` / `AudioManager.voice_started` / `voice_finished` の組み合わせにより、文分割先行合成のチャンク間ギャップで「読み上げ」ボタン表示がチラつかないよう同期する。
+  - `game_changed`・`show_home_view()`・`closeEvent()` ではフォールバックタイマー・遅延読み上げタイマー・`_voice_controller.cancel()`・`game_over_overlay.shutdown()` を確実に実行する。
+
 ### 4.1 `GameSignalBridge` および `McpConnectionSignalBridge` のライフサイクル・順序保証
 - **対局イベント転送（`GameSignalBridge`）**:
   - `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。

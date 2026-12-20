@@ -1119,3 +1119,278 @@ def test_main_window_last_move_japanese_display_and_resign_preservation(qtbot: A
         assert window.move_info_label.text() == "3手目 · あなた=先手 · 直前手 ▲2二角成(8八)"
     finally:
         window.close()
+
+
+def test_post_game_comment_hybrid_connected_and_no_double_speak(qtbot: Any) -> None:
+    """AI 接続済み終局 -> ローディング -> 感想到着で差し替え・タイマー停止・二重再生なし."""
+    from unittest.mock import patch
+
+    from shogi_mcp.application import PERSONA_ID_ALICE, get_preset_persona
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    service = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    connected = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="TestClient",
+    )
+    window = ShogiMainWindow(service, mcp_info=connected, confirm_callback=lambda *_args: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        speak_calls: list[str] = []
+
+        def _fake_speak(text: str, **_kwargs: Any) -> int:
+            speak_calls.append(text)
+            return len(speak_calls)
+
+        with patch.object(window._voice_controller, "speak", side_effect=_fake_speak):
+            service.resign(Participant.AGENT)
+            qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+
+            assert window.game_over_overlay.is_review_waiting is True
+            assert window._review_fallback_timer.isActive()
+            assert window.game_over_overlay.persona_name_label.text() == alice.display_name
+
+            ai_comment = "くっ……今日はたまたま譲って差し上げただけですわ！"
+            service.send_chat(Participant.AGENT, ai_comment)
+            qtbot.waitUntil(
+                lambda: window.game_over_overlay.current_review_text == ai_comment,
+                timeout=3000,
+            )
+
+            assert window.game_over_overlay.is_review_waiting is False
+            assert not window._review_fallback_timer.isActive()
+            assert any(m.text == ai_comment for m in window.chat_panel.messages)
+            assert speak_calls == [ai_comment]
+
+            # 同一メッセージの再通知・終局再通知でも二重再生されないこと
+            window._on_chat_added(window.chat_panel.messages[-1])
+            window._on_game_finished(service.get_snapshot())
+            assert speak_calls == [ai_comment]
+    finally:
+        window.close()
+
+
+def test_post_game_comment_timeout_fallback_and_late_arrival_policy(qtbot: Any) -> None:
+    """AI 接続済みで無応答時は定型フォールバックへ遷移し、遅延感想で音声を割り込まない."""
+    from unittest.mock import patch
+
+    from shogi_mcp.application import (
+        PERSONA_ID_KANADE,
+        get_post_game_fallback_comment,
+        get_preset_persona,
+    )
+
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    service = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=kanade)
+    connected = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="TestClient",
+    )
+    window = ShogiMainWindow(service, mcp_info=connected, confirm_callback=lambda *_args: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        speak_calls: list[str] = []
+
+        def _fake_speak(text: str, **_kwargs: Any) -> int:
+            speak_calls.append(text)
+            return len(speak_calls)
+
+        with patch.object(window._voice_controller, "speak", side_effect=_fake_speak):
+            finished = service.resign(Participant.AGENT)
+            qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+            assert window.game_over_overlay.is_review_waiting is True
+
+            # タイムアウト発火をシミュレート
+            window._review_fallback_timer.stop()
+            window._on_review_fallback_timeout()
+
+            expected_fallback = get_post_game_fallback_comment(
+                kanade,
+                finished.result,
+                human_turn=Turn.SENTE,
+            )
+            assert window.game_over_overlay.is_review_waiting is False
+            assert window.game_over_overlay.current_review_text == expected_fallback
+            assert window._review_voice_delay_timer.isActive()
+
+            # 遅延タイマー発火で定型感想が読み上げられる
+            window._review_voice_delay_timer.stop()
+            window._on_review_voice_delay_timeout()
+            assert speak_calls == [expected_fallback]
+            assert window.game_over_overlay.is_voice_playing is True
+
+            # 再生中に遅れて届いた AI 感想はチャット記録のみ・音声割り込みなし
+            late_comment = "……遅くなった。……次は、負けない。"
+            service.send_chat(Participant.AGENT, late_comment)
+            qtbot.waitUntil(
+                lambda: any(m.text == late_comment for m in window.chat_panel.messages),
+                timeout=3000,
+            )
+            assert speak_calls == [expected_fallback]
+            assert window.game_over_overlay.current_review_text == expected_fallback
+
+            # 再生終了後に遅れて届いた AI 感想は音声再生なしで本文のみ差し替え
+            window._on_voice_synthesis_finished(1)
+            assert not window.game_over_overlay.is_voice_playing
+            later_comment = "……もう一局、指そう。"
+            service.send_chat(Participant.AGENT, later_comment)
+            qtbot.waitUntil(
+                lambda: window.game_over_overlay.current_review_text == later_comment,
+                timeout=3000,
+            )
+            assert speak_calls == [expected_fallback]
+    finally:
+        window.close()
+
+
+def test_post_game_comment_offline_dismiss_replay_and_lifecycle(qtbot: Any) -> None:
+    """AI 未接続即時フォールバック・閉じた後の非再表示・読み上げ状態・終了安全停止を検証する."""
+    from unittest.mock import patch
+
+    from shogi_mcp.application import (
+        PERSONA_ID_SEBASTIAN,
+        get_post_game_fallback_comment,
+        get_preset_persona,
+    )
+
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    service = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=sebastian)
+    offline = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=False,
+    )
+    window = ShogiMainWindow(
+        service,
+        mcp_info=offline,
+        confirm_callback=lambda *_args: True,
+        new_game_chooser=lambda *_args: Turn.SENTE,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        speak_calls: list[str] = []
+
+        def _fake_speak(text: str, **_kwargs: Any) -> int:
+            speak_calls.append(text)
+            return len(speak_calls)
+
+        with (
+            patch.object(window._voice_controller, "speak", side_effect=_fake_speak),
+            patch.object(window._voice_controller, "cancel") as mock_cancel,
+        ):
+            # 1. AI 未接続終局 -> ローディングを経ず即座に定型感想
+            finished = service.resign(Participant.AGENT)
+            qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+            expected = get_post_game_fallback_comment(
+                sebastian,
+                finished.result,
+                human_turn=Turn.SENTE,
+            )
+            assert not window.game_over_overlay.is_review_waiting
+            assert not window._review_fallback_timer.isActive()
+            assert window.game_over_overlay.current_review_text == expected
+            assert window._review_voice_delay_timer.isActive()
+
+            # 2. 「読み上げ」ボタン押下で即時再生＆チャンク間ギャップでチラつかない
+            qtbot.mouseClick(window.game_over_overlay.voice_button, Qt.MouseButton.LeftButton)
+            assert speak_calls == [expected]
+            assert not window._review_voice_delay_timer.isActive()
+            assert window.game_over_overlay.is_voice_playing is True
+
+            # 1 文目再生終了時に合成継続中であれば「再生中」を維持
+            window._on_voice_playback_finished()
+            assert window.game_over_overlay.is_voice_playing is True
+
+            # 合成完了後でも次チャンク再生中 (is_voice_playing=True) なら「再生中」を維持
+            window._audio_manager._is_voice_playing = True
+            window._on_voice_synthesis_finished(1)
+            assert window.game_over_overlay.is_voice_playing is True
+            window._on_voice_playback_finished()
+            assert window.game_over_overlay.is_voice_playing is True
+
+            # 合成完了・再生完了で「読み上げ」へ復帰
+            window._audio_manager._is_voice_playing = False
+            window._on_voice_playback_finished()
+            assert window.game_over_overlay.is_voice_playing is False
+
+            # 3. 再生中ボタン押下で停止
+            qtbot.mouseClick(window.game_over_overlay.voice_button, Qt.MouseButton.LeftButton)
+            assert window.game_over_overlay.is_voice_playing is True
+            cancel_before = mock_cancel.call_count
+            qtbot.mouseClick(window.game_over_overlay.voice_button, Qt.MouseButton.LeftButton)
+            assert not window.game_over_overlay.is_voice_playing
+            assert mock_cancel.call_count >= cancel_before + 1
+
+            # 4. 「閉じる」後に AI 感想が届いてもオーバーレイが再表示されない
+            qtbot.mouseClick(window.game_over_overlay.close_button, Qt.MouseButton.LeftButton)
+            assert not window.game_over_overlay.isVisible()
+            service.send_chat(Participant.AGENT, "お見事でございました。")
+            qtbot.waitUntil(
+                lambda: any(m.text == "お見事でございました。" for m in window.chat_panel.messages),
+                timeout=3000,
+            )
+            assert not window.game_over_overlay.isVisible()
+
+            # 5. 新規対局・ホーム復帰で遅延タイマーおよび状態が安全リセットされる
+            service.start_new_game(human_turn=Turn.SENTE, force=True)
+            qtbot.waitUntil(lambda: not window.result_banner.isVisible(), timeout=3000)
+            assert not window._review_fallback_timer.isActive()
+            assert not window._review_voice_delay_timer.isActive()
+
+            # AI 接続中へ戻して終局し、ホーム復帰でタイマーが停止することを確認
+            window.update_mcp_connection_info(
+                McpConnectionInfo(
+                    running=True,
+                    host="127.0.0.1",
+                    port=8765,
+                    endpoint_url="http://127.0.0.1:8765/mcp",
+                    agent_connected=True,
+                    connected_client_name="TestClient",
+                )
+            )
+            service.resign(Participant.AGENT)
+            qtbot.waitUntil(lambda: window._review_fallback_timer.isActive(), timeout=3000)
+            window.show_home_view()
+            assert not window._review_fallback_timer.isActive()
+            assert not window._review_voice_delay_timer.isActive()
+            assert window._review_wait_game_id is None
+            assert not window.game_over_overlay.is_review_waiting
+
+            # 6. AI 未接続時のコメント付き終局手では遅延定型読み上げタイマーが停止される
+            window.update_mcp_connection_info(offline)
+            service.start_new_game(human_turn=Turn.SENTE, force=True)
+            qtbot.waitUntil(lambda: not window.result_banner.isVisible(), timeout=3000)
+            window.show_game_view()
+            speak_calls.clear()
+            service.resign(Participant.AGENT, comment="見事な一局でございました。")
+            qtbot.waitUntil(
+                lambda: any(
+                    m.text == "見事な一局でございました。" for m in window.chat_panel.messages
+                ),
+                timeout=3000,
+            )
+            assert not window._review_voice_delay_timer.isActive()
+            assert speak_calls == ["見事な一局でございました。"]
+    finally:
+        window.close()
+        assert not window._review_fallback_timer.isActive()
+        assert not window._review_voice_delay_timer.isActive()
