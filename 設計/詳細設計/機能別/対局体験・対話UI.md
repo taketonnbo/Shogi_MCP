@@ -60,6 +60,7 @@ flowchart TD
     Board --> Theme
     Captured --> Theme
     PieceRender --> Theme
+    Overlay --> PersonaAssets
     Overlay --> Theme
     Chat --> Theme
 
@@ -71,6 +72,7 @@ flowchart TD
     PieceRender --> Domain
     Chat --> Domain
     Overlay --> Domain
+    Overlay --> AppSvc
 ```
 
 - **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`ChatPanel` の未接続案内バー・`McpConnectionDialog` を一括同期更新する。
