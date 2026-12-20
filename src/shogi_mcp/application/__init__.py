@@ -1,5 +1,13 @@
 """対局進行・対話履歴・キャラクター管理・スレッド安全な状態管理アプリケーション層."""
 
+from shogi_mcp.application.audio_settings import (
+    AUDIO_SETTINGS_FILENAME,
+    DEFAULT_BGM_VOLUME,
+    DEFAULT_SE_VOLUME,
+    DEFAULT_VOICE_VOLUME,
+    AudioSettings,
+    AudioSettingsStore,
+)
 from shogi_mcp.application.engine_settings import (
     ENGINE_SETTINGS_FILENAME,
     EngineSettings,
@@ -52,8 +60,12 @@ from shogi_mcp.engine import (
 __all__ = [
     "ALL_PERSONA_IDS",
     "ALL_STRENGTH_LEVELS",
+    "AUDIO_SETTINGS_FILENAME",
     "CUSTOM_ASSETS_DIRNAME",
+    "DEFAULT_BGM_VOLUME",
+    "DEFAULT_SE_VOLUME",
     "DEFAULT_STRENGTH_LEVEL",
+    "DEFAULT_VOICE_VOLUME",
     "ENGINE_SETTINGS_FILENAME",
     "MAX_AVATAR_ZOOM",
     "MIN_AVATAR_ZOOM",
@@ -65,6 +77,8 @@ __all__ = [
     "PRESET_PERSONA_IDS",
     "SETTINGS_FILENAME",
     "AgentPersona",
+    "AudioSettings",
+    "AudioSettingsStore",
     "AvatarCropRect",
     "CandidateMove",
     "CustomPersonaConfig",

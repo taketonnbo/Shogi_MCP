@@ -1,6 +1,6 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`）
 
 ## 1. 画面概要・画面遷移
