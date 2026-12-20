@@ -46,9 +46,17 @@ from shogi_mcp.gui.coaching_widgets import (
     BotOpponentBar,
     ChanceBannerWidget,
     CoachingActionBar,
+    PreviewReturnBar,
     SupportFrequencySelectorWidget,
 )
-from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
+from shogi_mcp.gui.game_over_overlay import (
+    GameOverOverlay,
+    format_coaching_overlay_headlines_ja,
+    format_next_level_button_text,
+    format_overlay_headline_ja,
+    format_review_highlight_label_ja,
+    next_bot_strength_level,
+)
 from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
@@ -142,6 +150,7 @@ __all__ = [
     "PersonaAssetLoader",
     "PersonaProfileDialog",
     "PersonaSelectorWidget",
+    "PreviewReturnBar",
     "PromotionChooser",
     "PromotionDialog",
     "ShogiBoardWidget",
@@ -154,9 +163,13 @@ __all__ = [
     "build_piece_polygon",
     "compute_crop_source_rect",
     "draw_shogi_piece",
+    "format_coaching_overlay_headlines_ja",
     "format_game_result_ja",
+    "format_next_level_button_text",
     "format_overlay_headline_ja",
+    "format_review_highlight_label_ja",
     "has_audio_output_device",
+    "next_bot_strength_level",
     "overlay_role_tokens",
     "qimage_to_png_bytes",
     "render_circular_avatar_image",

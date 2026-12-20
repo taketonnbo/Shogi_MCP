@@ -27,6 +27,8 @@ from shogi_mcp.application import (
     AgentPersona,
     AudioSettings,
     AudioSettingsStore,
+    CoachingHighlightPoint,
+    CoachingStats,
     CustomPersonaConfig,
     EngineSettings,
     EngineSettingsStore,
@@ -51,6 +53,7 @@ from shogi_mcp.domain import (
     Turn,
     format_move_ja,
     is_in_check,
+    reconstruct_position_at,
 )
 from shogi_mcp.gui.audio_manager import (
     BGM_TRACK_HOME,
@@ -84,8 +87,9 @@ from shogi_mcp.gui.coaching_widgets import (
     BotOpponentBar,
     ChanceBannerWidget,
     CoachingActionBar,
+    PreviewReturnBar,
 )
-from shogi_mcp.gui.game_over_overlay import GameOverOverlay
+from shogi_mcp.gui.game_over_overlay import GameOverOverlay, next_bot_strength_level
 from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
 from shogi_mcp.gui.mcp_status_widget import (
@@ -223,6 +227,7 @@ class ShogiMainWindow(QMainWindow):
         self._persona_profile_dialog: PersonaProfileDialog | None = None
         self._last_synced_persona: AgentPersona | None = None
         self._last_synced_agent_turn: Turn | None = None
+        self._preview_move_index: int | None = None
         self._game_session_started = False
         self._initial_position_applied = False
 
@@ -378,6 +383,10 @@ class ShogiMainWindow(QMainWindow):
         self.result_banner.setVisible(False)
         left_col.addWidget(self.result_banner)
 
+        # コーチング終局の 3 局面プレビュー復帰バー（プレビュー中のみ表示）
+        self.preview_return_bar = PreviewReturnBar(self.board_column)
+        left_col.addWidget(self.preview_return_bar)
+
         # コーチングモード専用バナー（「ちょっと待った！」・好機「チャンス到来！」）
         self.blunder_banner = BlunderBannerWidget(self.board_column)
         left_col.addWidget(self.blunder_banner)
@@ -455,9 +464,22 @@ class ShogiMainWindow(QMainWindow):
             asset_loader=self._persona_asset_loader,
         )
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
+        self.game_over_overlay.dismiss_requested.connect(self._on_overlay_dismissed)
         self.game_over_overlay.home_requested.connect(self.show_home_view)
         self.game_over_overlay.replay_voice_requested.connect(
             self._on_review_voice_replay_requested
+        )
+        self.game_over_overlay.highlight_preview_requested.connect(
+            self._on_highlight_preview_requested
+        )
+        self.game_over_overlay.rematch_low_support_requested.connect(
+            self._on_coaching_rematch_low_support
+        )
+        self.game_over_overlay.rematch_next_level_requested.connect(
+            self._on_coaching_rematch_next_level
+        )
+        self.preview_return_bar.return_to_review_requested.connect(
+            self._on_return_to_review_requested
         )
 
         # 感想ボイス再生状態同期（文分割先行合成のチャンク間ギャップによるチラつき防止）
@@ -867,6 +889,13 @@ class ShogiMainWindow(QMainWindow):
 
         persona = snapshot.agent_persona
         move_count = len(snapshot.move_history)
+        coaching_stats: CoachingStats | None = None
+        review_highlights: tuple[CoachingHighlightPoint, ...] = ()
+        if snapshot.is_coaching_mode:
+            cs = snapshot.coaching_state
+            coaching_stats = cs.coaching_stats if cs is not None else CoachingStats()
+            review_highlights = cs.review_highlights if cs is not None else ()
+
         if self._is_ai_connected():
             self._review_wait_game_id = snapshot.game_id
             self.game_over_overlay.set_review_waiting()
@@ -875,6 +904,10 @@ class ShogiMainWindow(QMainWindow):
                 human_turn=snapshot.human_turn,
                 move_count=move_count,
                 persona=persona,
+                game_mode=snapshot.game_mode,
+                bot_strength_level=snapshot.strength_level,
+                coaching_stats=coaching_stats,
+                review_highlights=review_highlights,
             )
             self._review_fallback_timer.start()
         else:
@@ -882,6 +915,7 @@ class ShogiMainWindow(QMainWindow):
                 persona,
                 snapshot.result,
                 human_turn=snapshot.human_turn,
+                game_mode=snapshot.game_mode,
             )
             self._review_resolved_game_id = snapshot.game_id
             self.game_over_overlay.set_review_text(fallback_text)
@@ -890,6 +924,10 @@ class ShogiMainWindow(QMainWindow):
                 human_turn=snapshot.human_turn,
                 move_count=move_count,
                 persona=persona,
+                game_mode=snapshot.game_mode,
+                bot_strength_level=snapshot.strength_level,
+                coaching_stats=coaching_stats,
+                review_highlights=review_highlights,
             )
             if self.is_game_view_active:
                 self._schedule_review_voice(snapshot.game_id, fallback_text, persona)
@@ -913,6 +951,7 @@ class ShogiMainWindow(QMainWindow):
             snap.agent_persona,
             snap.result,
             human_turn=snap.human_turn,
+            game_mode=snap.game_mode,
         )
         self.game_over_overlay.set_review_text(fallback_text)
         if self.is_game_view_active:
@@ -1173,11 +1212,82 @@ class ShogiMainWindow(QMainWindow):
         プレビュー中は将棋盤・上下持ち駒をプレビュー局面へ同期しつつ、
         盤面・持ち駒・コーチング操作バーからの着手入力を完全にガードする。
         """
+        if position is None:
+            self._preview_move_index = None
+            self.preview_return_bar.clear_preview()
         self.board_widget.set_preview_position(position)
         snap = self._current_snapshot
         if snap is not None:
             self._sync_captured_widgets_for_snapshot(snap)
             self._coaching_controller.refresh_action_bar(snap)
+
+    def _on_overlay_dismissed(self) -> None:
+        """終局オーバーレイを閉じて対局画面へ戻る際にプレビュー状態を確実に解除する."""
+        self.set_board_preview_position(None)
+
+    def _on_highlight_preview_requested(self, move_index: int) -> None:
+        """終局 3 局面振り返りカード選択時に対象手数の局面を読み取り専用プレビュー表示する."""
+        snap = self._current_snapshot
+        if snap is None or not snap.is_finished:
+            return
+        if move_index < 0 or move_index > len(snap.move_history):
+            self.statusBar().showMessage(
+                f"指定された手数（{move_index}手目）はプレビューできません。",
+                4000,
+            )
+            return
+        try:
+            preview_pos = reconstruct_position_at(snap.move_history, move_index)
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc), 4000)
+            return
+
+        matched_highlight: CoachingHighlightPoint | None = None
+        highlights_pool = self.game_over_overlay.current_highlights
+        if not highlights_pool and snap.coaching_state is not None:
+            highlights_pool = snap.coaching_state.review_highlights
+        for point in highlights_pool:
+            if point.move_index == move_index:
+                matched_highlight = point
+                break
+
+        self.game_over_overlay.hide_for_preview()
+        self._preview_move_index = move_index
+        self.set_board_preview_position(preview_pos)
+        self.preview_return_bar.show_preview(move_index, matched_highlight)
+        self.statusBar().showMessage(
+            f"振り返りプレビュー中（{move_index}手目・読み取り専用）",
+            5000,
+        )
+
+    def _on_return_to_review_requested(self) -> None:
+        """プレビュー復帰バーから終局 3 局面振り返りオーバーレイへ戻る."""
+        self.set_board_preview_position(None)
+        if self._current_snapshot is not None and self._current_snapshot.is_finished:
+            self.game_over_overlay.reopen_from_preview()
+
+    def _on_coaching_rematch_low_support(self) -> None:
+        """コーチング終局オーバーレイから同 BOT 強さ・サポート頻度「控えめ」で再戦する."""
+        snap = self._current_snapshot
+        current_strength = snap.strength_level if snap is not None else self._strength_level
+        current_turn = snap.human_turn if snap is not None else self.home_view.selected_turn
+        self.start_coaching_rematch(
+            support_frequency=SupportFrequency.LOW,
+            strength_level=current_strength,
+            human_turn=current_turn,
+        )
+
+    def _on_coaching_rematch_next_level(self) -> None:
+        """コーチング終局オーバーレイから次段階の BOT 強さで再戦する（梅→竹→松→松）."""
+        snap = self._current_snapshot
+        current_strength = snap.strength_level if snap is not None else self._strength_level
+        current_turn = snap.human_turn if snap is not None else self.home_view.selected_turn
+        next_level = next_bot_strength_level(current_strength)
+        self.start_coaching_rematch(
+            support_frequency=self._support_frequency,
+            strength_level=next_level,
+            human_turn=current_turn,
+        )
 
     def start_coaching_rematch(
         self,
@@ -1458,6 +1568,7 @@ class ShogiMainWindow(QMainWindow):
                 self._current_snapshot.agent_persona,
                 self._current_snapshot.result,
                 human_turn=self._current_snapshot.human_turn,
+                game_mode=self._current_snapshot.game_mode,
             )
             self.game_over_overlay.set_review_text(fallback_text)
         self._reset_post_game_review_state()
