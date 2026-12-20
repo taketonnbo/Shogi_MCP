@@ -6,7 +6,6 @@ from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QFont,
     QHideEvent,
-    QImage,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -188,18 +187,18 @@ class GameOverOverlay(QWidget):
 
         meta_card = QFrame(right_panel)
         meta_card.setProperty("panelRole", "overlayMeta")
-        meta_layout = QHBoxLayout(meta_card)
+        meta_layout = QVBoxLayout(meta_card)
         meta_layout.setContentsMargins(14, 8, 14, 8)
-        meta_layout.setSpacing(16)
+        meta_layout.setSpacing(4)
 
         self.reason_label = QLabel("", meta_card)
         self.reason_label.setProperty("labelRole", "overlaySubtitle")
+        self.reason_label.setWordWrap(True)
         meta_layout.addWidget(self.reason_label)
 
         self.move_count_label = QLabel("", meta_card)
         self.move_count_label.setProperty("labelRole", "overlaySubtitle")
         meta_layout.addWidget(self.move_count_label)
-        meta_layout.addStretch(1)
         right_layout.addWidget(meta_card)
 
         # 感想エリア（「MCP 感想」などの発信元バッジは配置しない）
@@ -346,17 +345,14 @@ class GameOverOverlay(QWidget):
         self.persona_subtitle_label.setText(subtitle)
         self.persona_subtitle_label.setVisible(bool(subtitle))
 
-        # 立ち絵パスが存在し正常に読み込める場合のみ PersonaAssetLoader 出力を採用
-        has_valid_standing = False
-        if persona.standing_image_path and not QImage(persona.standing_image_path).isNull():
-            pixmap = self._asset_loader.load_standing_pixmap(persona, _PORTRAIT_IMAGE_SIZE)
-            self.portrait_label.setPixmap(pixmap)
-            has_valid_standing = True
-
-        if not has_valid_standing:
-            self.portrait_label.setPixmap(
-                _draw_overlay_fallback_portrait(persona, _PORTRAIT_IMAGE_SIZE)
-            )
+        pixmap = self._asset_loader.load_standing_pixmap(
+            persona,
+            _PORTRAIT_IMAGE_SIZE,
+            fallback_on_missing=False,
+        )
+        if pixmap.isNull():
+            pixmap = _draw_overlay_fallback_portrait(persona, _PORTRAIT_IMAGE_SIZE)
+        self.portrait_label.setPixmap(pixmap)
 
     def _apply_loading_dots(self) -> None:
         for idx, dot in enumerate(self.loading_dots):
@@ -394,6 +390,8 @@ class GameOverOverlay(QWidget):
         self._current_review_text = cleaned
         self.comment_label.setText(cleaned)
         self.voice_button.setEnabled(bool(cleaned))
+        if not cleaned:
+            self.set_voice_playing(False)
         self.comment_stack.setCurrentWidget(self.text_page)
         self.comment_scroll.verticalScrollBar().setValue(0)
 

@@ -518,7 +518,7 @@ def build_app_stylesheet() -> str:
     }}
 
     QLabel[labelRole="overlayWaitingHint"] {{
-        color: {t["text-muted"]};
+        color: {t["text-secondary"]};
         font-size: 11px;
         background-color: transparent;
     }}
@@ -554,6 +554,11 @@ def build_app_stylesheet() -> str:
     }}
     QPushButton[btnRole="overlayVoice"][playing="true"]:hover {{
         background-color: {t["accent-primary-soft-hover"]};
+    }}
+    QPushButton[btnRole="overlayVoice"][playing="true"]:pressed {{
+        background-color: {t["status-connected-border"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary"]};
     }}
     QPushButton[btnRole="overlayVoice"]:disabled {{
         background-color: {t["surface-disabled"]};
