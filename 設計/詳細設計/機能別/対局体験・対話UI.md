@@ -1,6 +1,6 @@
 # 対局体験・対話 UI 詳細設計書
 
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md) / [音声・演出 原典](../../原典/機能要件/05_音声・演出.md)
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md) / [音声・演出 原典](../../原典/機能要件/05_音声・演出.md) / [コーチングモード 原典](../../原典/機能要件/06_コーチングモード.md)
 
 ## 1. 概要
 
@@ -20,7 +20,14 @@ flowchart TD
 
     McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
-    MainWin --> HomeView["HomeView<br/>(ホーム画面・手番＆キャラ＆強さ選択)"]
+    MainWin --> HomeView["HomeView<br/>(ホーム画面・モード2択＆手番＆キャラ＆強さ＆頻度)"]
+    MainWin --> CoachCtrl["CoachingUiController<br/>(コーチング状態同期・非ブロッキング操作調停)"]
+    MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・アクションバー・頻度UI)"]
+    CoachCtrl --> CoachWidgets
+    CoachCtrl --> Board
+    CoachCtrl --> Chat
+    CoachCtrl --> AppSvc
+    HomeView --> CoachWidgets
     MainWin --> StrengthSel["StrengthSelectorWidget<br/>(梅・竹・松 選択UI)"]
     MainWin --> McpBadge["McpStatusBadge<br/>(3段階接続ステータスバッジ)"]
     MainWin --> McpDialog["McpConnectionDialog<br/>(2段カード付き接続設定モーダル)"]
@@ -126,7 +133,7 @@ sequenceDiagram
 ### 4.1 `GameSignalBridge` および `McpConnectionSignalBridge` のライフサイクル・順序保証
 - **対局イベント転送（`GameSignalBridge`）**:
   - `GameApplicationService.subscribe()` のリスナーは `_BridgeLifetime` の排他ロック配下で `_raw_event.emit(event)` を行い、`Qt.ConnectionType.QueuedConnection` により Qt メインスレッドの `_on_main_thread()` へ安全に転送する。
-  - 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished`・`persona_changed`・`strength_level_changed`（`GameEventKind.STRENGTH_LEVEL_CHANGED` 時に `snapshot.strength_level` を配信）を取りこぼさず配信する。
+  - 単調増加する `snapshot.revision` を検証し、古い `revision` は破棄する。同一 `revision` 内で複数イベント（例: `MOVE_APPLIED` と `CHAT_ADDED` や `GAME_FINISHED`、`MOVE_UNDONE` と `COACHING_UPDATED`）が連続配信される場合は、`snapshot_updated` のみ初回 1 回に抑止しつつ `chat_added`・`game_finished`・`persona_changed`・`strength_level_changed`・`coaching_updated`・`blunder_detected`・`hint_updated`・`support_frequency_changed`・`move_undone` を取りこぼさず `QueuedConnection` でメインスレッドへ配信する。
 - **MCP 接続状態転送（`McpConnectionSignalBridge`）**:
   - `main.py` から購読登録関数（`ConnectionInfoSubscriber`）を受け取り、MCP バックグラウンドスレッドからの `McpConnectionInfo` 更新を `_BridgeLifetime` 配下で `Qt.ConnectionType.QueuedConnection` 経由の `connection_info_updated` シグナルへ安全に転送する（`ShogiMainWindow.update_mcp_connection_info` へ接続）。
 - **破棄安全**: 両ブリッジとも `dispose()` の明示呼び出し（冪等）に加え、`QObject.destroyed` シグナルへ `self` を強参照しない `_BridgeLifetime.dispose()` を接続し、親破棄時の購読リークと `RuntimeError` 競合を防止する。
@@ -159,10 +166,14 @@ sequenceDiagram
   - 新規対局ボタン押下時は事前確認に加え、`NewGameDialog` 復帰後に `is_game_in_progress()` が真へ変化していた場合も再度確認を挟み、進行中対局の無断破棄を防止する（`CN-APP-INV-003`）。
 
 ### 4.3 レスポンシブ将棋盤・五角形駒および木目調駒台のカスタム描画設計
-- **アスペクト比維持と双方向座標変換（`ShogiBoardWidget`）**:
+- **アスペクト比維持と双方向座標変換・コーチングオーバーレイ＆プレビュー（`ShogiBoardWidget`）**:
   - `_compute_layout()` がウィジェットの現在幅・高さから、本将棋標準の縦長マス比率（高さ/幅 = `1.09`）と座標余白・木枠幅を含む外接矩形（`board_rect`）および 9×9 グリッド矩形（`grid_rect`）を算出し、常にウィジェット中央へ均等配置する。
-  - `square_rect()`・`square_center()`・`square_at()` により、先手視点・後手反転視点（`is_flipped`）の双方で描画座標とマウスクリック座標を厳密に一致させる。
-  - `paintEvent()` では「影・外枠・本榧盤面（木目調線） → 段筋座標 → 直前手・選択・ホバーハイライト → 9×9 格子線と 4 箇所の星 → 五角形駒 → 合法手ドット／捕獲リングガイド」の順序でアンチエイリアス描画する。
+  - `square_rect()`・`square_center()`・`square_at()`・`arrow_endpoints()` により、先手視点・後手反転視点（`is_flipped`）の双方で描画座標・矢印座標・マウスクリック座標を厳密に一致させる。
+  - `paintEvent()` では「影・外枠・本榧盤面（木目調線） → 段筋座標 → 直前手・選択・ホバーハイライト → コーチングマス強調枠 → 9×9 格子線と 4 箇所の星 → 五角形駒 → 合法手ドット／捕獲リングガイド → コーチング候補手矢印／赤点線矢印 →（プレビュー時）プレビュー外枠」の順序でアンチエイリアス描画する。赤矢印（`OverlayRole.DANGER`）は行き先と点線矢印のみを描画し、固定の原因ラベル文字列は一切描画しない（`CN-COACH-INV-005`）。
+  - `set_preview_position(position | None)` によるプレビュー表示中は `_display_position()` がプレビュー局面を描画しつつ `_can_human_act()` を常に `False` へ固定して盤面クリック・持ち駒入力を完全に遮断する（`CN-COACH-INV-007`）。
+- **コーチング UI コントローラと専用ウィジェット群（`coaching_controller.py` / `coaching_widgets.py`）**:
+  - `CoachingUiController` が `GameApplicationService` と `BotOpponentBar` / `BlunderBannerWidget` / `ChanceBannerWidget` / `CoachingActionBar` / `ChatPanel` / `ShogiBoardWidget` の状態同期を担い、エンジン解析を伴う段階ヒント（`cycle_hint`）と 1手おまかせ（`execute_proxy_move`）をバックグラウンドスレッドで実行して完了結果を `Qt.ConnectionType.QueuedConnection` シグナル（`_worker_done`）でメインスレッドへ戻す（`CN-APP-INV-001`, `CN-COACH-INV-006`）。
+  - `ShogiMainWindow` は `set_board_preview_position()` および `start_coaching_rematch()` を公開し、終局振り返りプレビューや条件指定再戦から再利用できる構成とする。
 - **五角形黄楊風駒の共通描画（`piece_renderer.py`）**:
   - `draw_shogi_piece()` が駒種ごとのサイズ序列（玉・飛・角〜歩）を反映した五角形ポリゴン（`build_piece_polygon()`）、左上固定光源の微細な落ち影、上下グラデーション、縁取り、明朝系太字漢字を描画する。
   - 相手側の駒は記号接頭辞を付与せず `painter.rotate(180.0)` で 180 度回転描画し、成駒は `piece-promoted`（朱色）で識別性を高める。
