@@ -22,7 +22,7 @@ flowchart TD
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
     MainWin --> HomeView["HomeView<br/>(ホーム画面・モード2択＆手番＆キャラ＆強さ＆頻度)"]
     MainWin --> CoachCtrl["CoachingUiController<br/>(コーチング状態同期・非ブロッキング操作調停)"]
-    MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・アクションバー・頻度UI)"]
+    MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・プレビュー復帰バー・アクションバー・頻度UI)"]
     CoachCtrl --> CoachWidgets
     CoachCtrl --> Board
     CoachCtrl --> Chat
@@ -35,7 +35,7 @@ flowchart TD
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
     MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
     MainWin --> CutIn["CheckCutInOverlay<br/>(王手カットイン・和紙巻物型)"]
-    MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
+    MainWin --> Overlay["GameOverOverlay<br/>(終局リザルト・コーチング3局面振り返りオーバーレイ)"]
     MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
     MainWin --> VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"]
     MainWin --> AudioDlg["AudioSettingsDialog<br/>(音声・演出設定モーダル)"]
@@ -124,11 +124,13 @@ sequenceDiagram
 
 ## 4. スレッド安全性・イベント配信・カスタム描画および UI 状態同期設計
 
-- **ハイブリッド終局感想・遅延読み上げ・ライフサイクル整合（`ShogiMainWindow` × `GameOverOverlay` × `VoiceController`）**:
-  - `ShogiMainWindow._present_game_over_overlay()` で `self._overlay_shown_game_id` ガードを維持しつつ `self._is_ai_connected()` に応じて分岐する（接続済み: `set_review_waiting()` + `POST_GAME_COMMENT_TIMEOUT_MS=20_000` フォールバックタイマー起動／未接続・停止時: `get_post_game_fallback_comment()` で即座に `set_review_text()` + 対局画面表示中のみ `POST_GAME_VOICE_DELAY_MS=700` 遅延読み上げ）。
+- **ハイブリッド終局感想／コーチング 3 局面振り返り・プレビュー往復・再戦フロー（`ShogiMainWindow` × `GameOverOverlay` × `PreviewReturnBar` × `VoiceController`）**:
+  - `ShogiMainWindow._present_game_over_overlay()` で `self._overlay_shown_game_id` ガードを維持しつつ `self._is_ai_connected()` に応じて分岐する（接続済み: `set_review_waiting()` + `POST_GAME_COMMENT_TIMEOUT_MS=20_000` フォールバックタイマー起動／未接続・停止時: `get_post_game_fallback_comment(..., game_mode=snapshot.game_mode)`〔コーチング時は `get_coaching_post_game_fallback_comment()` でタッグ向けキャラ別定型総評〕を即座に `set_review_text()` + 対局画面表示中のみ `POST_GAME_VOICE_DELAY_MS=700` 遅延読み上げ）。コーチングモード時は `snapshot.coaching_state` の `coaching_stats`・`review_highlights` および `snapshot.strength_level` を `GameOverOverlay.show_result()` へ渡し、タッグ勝敗見出し・成長サマリ 3 点・最大 3 件の振り返りカード（0 件時は空カードを作らず控えめ案内文表示）・4 操作ボタンを表示する。
+  - 3 局面カードクリック時は `highlight_preview_requested(move_index)` を受け、`ShogiMainWindow._on_highlight_preview_requested()` が終局スナップショットの `move_history` に対して `domain.reconstruct_position_at(move_history, move_index)` を読み取り専用実行し、`GameOverOverlay.hide_for_preview()`・`set_board_preview_position(preview_pos)`（盤面＋上下持ち駒同期・入力完全遮断・終局局面無改変: `CN-COACH-INV-007`）・`PreviewReturnBar.show_preview()` を行う。「振り返りへ戻る」押下時は `set_board_preview_position(None)` ののち `GameOverOverlay.reopen_from_preview()` でローディングや到着済み総評を保持したまま終局オーバーレイへ復帰する。
+  - コーチング終局ボタン群は `rematch_low_support_requested`（同 BOT 強さ・`SupportFrequency.LOW` で `start_coaching_rematch()`）・`rematch_next_level_requested`（`next_bot_strength_level()` による梅→竹→松→松の次段階で `start_coaching_rematch()`）・`dismiss_requested`（プレビュー解除し対局画面確認）・`home_requested`（プレビュー・音声・タイマーを全解放して `show_home_view()`）へ配線される。`set_board_preview_position(None)` で必ず `PreviewReturnBar.clear_preview()` も同時に実行するため、新規対局開始・再戦・ホーム復帰・オーバーレイ閉じのいずれの経路でもプレビュー残留を防止する。
   - 終局後の AI 発言は `_handle_post_game_agent_message()` で同一メッセージ重複処理を防止し、待機中ならタイマー停止→本文差し替え→1 回読み上げ（`_on_agent_chat_received()` との二重読み上げ抑止）、タイムアウト後ならチャット履歴追記を優先し定型音声再生中・遅延待機中は割り込まない。
   - `VoiceController.has_pending_chunks` および `synthesis_started` / `synthesis_finished` / `synthesis_failed` / `AudioManager.voice_started` / `voice_finished` の組み合わせにより、文分割先行合成のチャンク間ギャップで「読み上げ」ボタン表示がチラつかないよう同期する。
-  - `game_changed`・`show_home_view()`・`closeEvent()` ではフォールバックタイマー・遅延読み上げタイマー・`_voice_controller.cancel()`・`game_over_overlay.shutdown()` を確実に実行する。
+  - `game_changed`・`show_home_view()`・`closeEvent()` ではプレビュー解除・フォールバックタイマー・遅延読み上げタイマー・`_voice_controller.cancel()`・`game_over_overlay.shutdown()` を確実に実行する。
 
 ### 4.1 `GameSignalBridge` および `McpConnectionSignalBridge` のライフサイクル・順序保証
 - **対局イベント転送（`GameSignalBridge`）**:
