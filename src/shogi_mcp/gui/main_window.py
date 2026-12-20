@@ -87,6 +87,7 @@ ConfirmCallback = Callable[[QWidget, str, str], bool]
 NewGameChooser = Callable[[QWidget | None, Turn], Turn | None]
 CLIMAX_MOVE_THRESHOLD = 60
 _BGM_FADE_MS = 450
+_AUDIO_SAVE_DEBOUNCE_MS = 150
 
 
 def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
@@ -141,6 +142,11 @@ class ShogiMainWindow(QMainWindow):
         self._audio_manager = self._init_audio_manager(audio_manager, audio_settings_store)
         self._audio_settings: AudioSettings = self._audio_manager.settings
         self._audio_settings_dialog: AudioSettingsDialog | None = None
+        self._audio_save_pending = False
+        self._audio_save_timer = QTimer(self)
+        self._audio_save_timer.setSingleShot(True)
+        self._audio_save_timer.setInterval(_AUDIO_SAVE_DEBOUNCE_MS)
+        self._audio_save_timer.timeout.connect(self.flush_pending_audio_save)
         self._pre_mute_flags: tuple[bool, bool, bool] | None = None
         self._persona_asset_loader = PersonaAssetLoader()
         self._persona_settings = self._build_initial_persona_settings(service, persona_store)
@@ -426,7 +432,29 @@ class ShogiMainWindow(QMainWindow):
         self.game_audio_mute_button.setAccessibleName(tooltip)
         refresh_widget_style(self.game_audio_mute_button)
 
-    def _apply_audio_settings(self, settings: AudioSettings, *, persist: bool = True) -> None:
+    def _persist_audio_settings_now(self, settings: AudioSettings) -> None:
+        if self._audio_settings_store is None:
+            return
+        try:
+            self._audio_settings_store.save(settings)
+        except OSError:
+            logger.exception("音声・演出設定の保存に失敗しました。")
+
+    def flush_pending_audio_save(self) -> None:
+        """保留中の音声・演出設定保存を即時実行する."""
+        self._audio_save_timer.stop()
+        if not self._audio_save_pending:
+            return
+        self._audio_save_pending = False
+        self._persist_audio_settings_now(self._audio_settings)
+
+    def _apply_audio_settings(
+        self,
+        settings: AudioSettings,
+        *,
+        persist: bool = True,
+        debounce_save: bool = False,
+    ) -> None:
         """音声・演出設定を即時反映し、必要に応じてストアへ永続化する."""
         normalized = settings.normalized()
         self._audio_settings = normalized
@@ -434,17 +462,30 @@ class ShogiMainWindow(QMainWindow):
         self._sync_audio_mute_buttons()
         if self._audio_settings_dialog is not None:
             self._audio_settings_dialog.update_settings(normalized)
-        if persist and self._audio_settings_store is not None:
-            try:
-                self._audio_settings_store.save(normalized)
-            except OSError:
-                logger.exception("音声・演出設定の保存に失敗しました。")
+        if not persist or self._audio_settings_store is None:
+            return
+        if debounce_save:
+            self._audio_save_pending = True
+            self._audio_save_timer.start()
+        else:
+            self._audio_save_timer.stop()
+            self._audio_save_pending = False
+            self._persist_audio_settings_now(normalized)
 
     def _on_audio_settings_changed(self, settings: object) -> None:
         if not isinstance(settings, AudioSettings):
             return
+        prev = self._audio_settings
         self._pre_mute_flags = None
-        self._apply_audio_settings(settings, persist=True)
+        # スライダードラッグ中は連続的なディスク書き込みを抑えるため保存のみデバウンスする
+        volume_only_change = (
+            settings.bgm_muted == prev.bgm_muted
+            and settings.se_muted == prev.se_muted
+            and settings.voice_muted == prev.voice_muted
+            and settings.tts_enabled == prev.tts_enabled
+            and settings.cutin_enabled == prev.cutin_enabled
+        )
+        self._apply_audio_settings(settings, persist=True, debounce_save=volume_only_change)
 
     def toggle_quick_mute(self) -> None:
         """全チャンネル（BGM / SE / ボイス）のミュートを一括トグルし永続化する."""
@@ -484,6 +525,10 @@ class ShogiMainWindow(QMainWindow):
                 parent=self,
             )
             self._audio_settings_dialog.settings_changed.connect(self._on_audio_settings_changed)
+            self._audio_settings_dialog.save_flush_requested.connect(self.flush_pending_audio_save)
+            self._audio_settings_dialog.finished.connect(
+                lambda _result: self.flush_pending_audio_save()
+            )
         dialog = self._audio_settings_dialog
         dialog.update_settings(self._audio_settings)
         if not dialog.isVisible():
@@ -805,6 +850,12 @@ class ShogiMainWindow(QMainWindow):
         """対局画面へ切り替える."""
         self.view_stack.setCurrentWidget(self.game_view)
         self._sync_komadai_alignment()
+        if (
+            self._current_snapshot is not None
+            and self._current_snapshot.is_finished
+            and self._current_snapshot.result is not None
+        ):
+            self._play_game_over_audio_once(self._current_snapshot)
         self._update_bgm_for_current_state(fade_ms=_BGM_FADE_MS)
         if self.game_over_overlay.isVisible():
             self.game_over_overlay.sync_to_parent()
@@ -961,7 +1012,8 @@ class ShogiMainWindow(QMainWindow):
                     human_turn=snapshot.human_turn,
                     move_count=move_count,
                 )
-                self._play_game_over_audio_once(snapshot)
+                if self.is_game_view_active:
+                    self._play_game_over_audio_once(snapshot)
         elif snapshot.current_participant is Participant.HUMAN:
             self.turn_status_label.setText(f"あなたの手番（{snapshot.position.turn.display_ja}）")
             self.turn_status_label.setProperty("statusRole", "human_turn")
@@ -1022,7 +1074,7 @@ class ShogiMainWindow(QMainWindow):
             return
         if message not in self.chat_panel.messages:
             self.chat_panel.append_message(message)
-            if message.sender is Participant.AGENT:
+            if self.is_game_view_active and message.sender is Participant.AGENT:
                 self._play_chat_receive_se()
 
     def _on_game_finished(self, snapshot: GameSnapshot) -> None:
@@ -1231,6 +1283,7 @@ class ShogiMainWindow(QMainWindow):
             self._persona_profile_dialog.reject()
         if self._audio_settings_dialog is not None and self._audio_settings_dialog.isVisible():
             self._audio_settings_dialog.reject()
+        self.flush_pending_audio_save()
         self._bridge.dispose()
         self._audio_manager.shutdown()
         if not self._closed_once:

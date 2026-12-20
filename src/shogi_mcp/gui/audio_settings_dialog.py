@@ -33,6 +33,7 @@ class AudioSettingsDialog(QDialog):
     """BGM・効果音・キャラボイス音量、ミュート、読み上げ・王手カットイン ON/OFF 設定モーダル."""
 
     settings_changed = Signal(object)
+    save_flush_requested = Signal()
 
     def __init__(
         self,
@@ -178,6 +179,7 @@ class AudioSettingsDialog(QDialog):
         slider.setSingleStep(5)
         slider.setPageStep(10)
         slider.valueChanged.connect(self._on_control_changed)
+        slider.sliderReleased.connect(self.save_flush_requested.emit)
         row_box.addWidget(slider)
 
         container_layout.addLayout(row_box)
@@ -266,3 +268,4 @@ class AudioSettingsDialog(QDialog):
         defaults = AudioSettings()
         self.update_settings(defaults)
         self.settings_changed.emit(defaults)
+        self.save_flush_requested.emit()
