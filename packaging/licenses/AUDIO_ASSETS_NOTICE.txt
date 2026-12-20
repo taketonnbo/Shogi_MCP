@@ -1,0 +1,67 @@
+Shogi_MCP - Audio Assets & Built-in TTS Model License Notice
+==============================================================
+Last updated: 2026-12-20
+References: CN-APP-004, CN-APP-005, CN-AUD-INV-003
+
+1. BGM Assets (EXCLUDED from the MIT License)
+---------------------------------------------
+Location: shogi_mcp/assets/audio/bgm/
+Files (5 tracks):
+  - bgm_home.ogg
+  - bgm_match_normal.ogg
+  - bgm_match_climax.ogg
+  - bgm_result_win.ogg
+  - bgm_result_lose.ogg
+
+License / Terms:
+  These BGM files are project-specific audio assets generated under the terms
+  of a paid Suno Pro subscription plan and bundled with Shogi_MCP.
+  They are NOT covered by the Shogi_MCP source code MIT License.
+  Do not extract or redistribute these BGM tracks independently as
+  MIT-licensed open-source material.
+
+2. Sound Effect (SE) Assets (MIT License)
+-----------------------------------------
+Location: shogi_mcp/assets/audio/se/
+Files (9 effects):
+  - se_move_normal.wav
+  - se_move_capture.wav
+  - se_promote.wav
+  - se_check.wav
+  - se_game_start.wav
+  - se_select.wav
+  - se_invalid.wav
+  - se_chat_receive.wav
+  - se_game_over.wav
+
+License / Terms:
+  Original procedurally synthesized sound effects created for Shogi_MCP.
+  Licensed under the MIT License (see accompanying LICENSE file).
+
+3. Built-in Offline TTS Model: Kokoro-82M (Apache License 2.0)
+--------------------------------------------------------------
+Optional bundle location: shogi_mcp/assets/audio/tts/
+User-provided fallback location: %APPDATA%\Shogi_MCP\tts\
+Files:
+  - kokoro-v1.0.int8.onnx
+  - voices-v1.0.bin
+
+License / Terms:
+  Kokoro-82M model weights and voice definitions are licensed under the
+  Apache License, Version 2.0 (Apache-2.0).
+  Upstream:
+    - https://huggingface.co/hexgrad/Kokoro-82M
+    - https://github.com/hexgrad/kokoro
+
+  Note on GPL avoidance:
+  Shogi_MCP intentionally does NOT use GPL-licensed packages such as
+  kokoro-onnx, misaki, phonemizer, or espeakng-loader.
+  Instead, Shogi_MCP performs direct ONNX CPU inference using permissive
+  runtime dependencies:
+    - onnxruntime (MIT License)
+    - numpy (BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0)
+    - pyopenjtalk-plus (MIT License)
+    - SudachiPy (Apache-2.0)
+    - sudachidict-core (Apache-2.0)
+    - protobuf (BSD-3-Clause)
+    - flatbuffers (Apache-2.0)

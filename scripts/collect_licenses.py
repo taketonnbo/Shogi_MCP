@@ -41,6 +41,27 @@ REQUIRED_QT_LGPL_FILES: tuple[tuple[str, str, str], ...] = (
     ("GPL-3.0-only.txt", "GNU GENERAL PUBLIC LICENSE", "Version 3"),
 )
 
+# 音声アセットおよび内蔵 TTS モデルのライセンス表記ファイル (CN-APP-004, CN-AUD-INV-003)
+AUDIO_ASSETS_NOTICE_FILENAME = "AUDIO_ASSETS_NOTICE.txt"
+REQUIRED_BGM_FILENAMES: tuple[str, ...] = (
+    "bgm_home.ogg",
+    "bgm_match_normal.ogg",
+    "bgm_match_climax.ogg",
+    "bgm_result_win.ogg",
+    "bgm_result_lose.ogg",
+)
+REQUIRED_SE_FILENAMES: tuple[str, ...] = (
+    "se_move_normal.wav",
+    "se_move_capture.wav",
+    "se_promote.wav",
+    "se_check.wav",
+    "se_game_start.wav",
+    "se_select.wav",
+    "se_invalid.wav",
+    "se_chat_receive.wav",
+    "se_game_over.wav",
+)
+
 _LICENSE_FILE_PREFIXES: tuple[str, ...] = (
     "license",
     "licence",
@@ -197,6 +218,12 @@ def generate_license_bundle(
         if not src_file.is_file():
             raise FileNotFoundError(f"LGPL-3.0 準拠用ライセンス原文が見つかりません: {src_file}")
 
+    audio_notice_src = qt_lgpl_src_dir / AUDIO_ASSETS_NOTICE_FILENAME
+    if not audio_notice_src.is_file():
+        raise FileNotFoundError(
+            f"音声アセット・TTS モデルライセンス表記が見つかりません: {audio_notice_src}"
+        )
+
     shutil.copy2(root_license, output_dir / "LICENSE")
 
     licenses_dir = output_dir / "licenses"
@@ -209,6 +236,11 @@ def generate_license_bundle(
     qt_lgpl_dest_dir.mkdir(parents=True, exist_ok=True)
     for fname, _, _ in REQUIRED_QT_LGPL_FILES:
         shutil.copy2(qt_lgpl_src_dir / fname, qt_lgpl_dest_dir / fname)
+
+    # BGM / SE / Kokoro-82M ライセンス表記ファイルを同梱 (CN-APP-004, CN-AUD-INV-003)
+    audio_notice_dest_dir = licenses_dir / "audio-assets"
+    audio_notice_dest_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(audio_notice_src, audio_notice_dest_dir / AUDIO_ASSETS_NOTICE_FILENAME)
 
     records: list[PackageLicenseRecord] = []
     for dist in collect_runtime_distributions(root_package=root_package):
@@ -267,15 +299,37 @@ def generate_license_bundle(
         "  * licenses/qt-lgpl-3.0/LGPL-3.0-only.txt",
         "  * licenses/qt-lgpl-3.0/GPL-3.0-only.txt",
         "- Shogi_MCP is distributed in PyInstaller --onedir layout so that the Qt 6 /",
-        "  PySide6 shared libraries (DLLs) remain dynamically linked and replaceable",
-        "  by compatible builds under LGPL-3.0 Section 4(d).",
+        "  PySide6 shared libraries (DLLs, including QtMultimedia) remain dynamically",
+        "  linked and replaceable by compatible builds under LGPL-3.0 Section 4(d).",
         "- Excluded components: PySide6-WebEngine and PySide6-Pdf are excluded from",
         "  this distribution bundle.",
         "- Corresponding Qt 6 and PySide6 source code is available from:",
         "  * https://download.qt.io/official_releases/qt/",
         "  * https://code.qt.io/cgit/pyside/pyside-setup.git/",
         "",
-        "3. Bundled Runtime Dependencies",
+        "3. Audio Assets & Built-in TTS Model Notice",
+        "-------------------------------------------",
+        "Detailed notice file: licenses/audio-assets/AUDIO_ASSETS_NOTICE.txt",
+        "- BGM Assets (5 tracks under shogi_mcp/assets/audio/bgm/):",
+        "  bgm_home.ogg, bgm_match_normal.ogg, bgm_match_climax.ogg,",
+        "  bgm_result_win.ogg, bgm_result_lose.ogg.",
+        "  These tracks are project-specific assets generated under a paid Suno Pro",
+        "  plan and bundled with Shogi_MCP. They are NOT covered by the MIT License",
+        "  that governs the Shogi_MCP source code.",
+        "- Sound Effect (SE) Assets (9 files under shogi_mcp/assets/audio/se/):",
+        "  se_move_normal.wav, se_move_capture.wav, se_promote.wav, se_check.wav,",
+        "  se_game_start.wav, se_select.wav, se_invalid.wav, se_chat_receive.wav,",
+        "  se_game_over.wav.",
+        "  Original procedurally synthesized assets licensed under the MIT License.",
+        "- Built-in TTS Model - Kokoro-82M (kokoro-v1.0.int8.onnx / voices-v1.0.bin):",
+        "  Licensed under Apache-2.0 (https://huggingface.co/hexgrad/Kokoro-82M).",
+        "  Optionally bundled in shogi_mcp/assets/audio/tts/ or placed by the user in",
+        "  %APPDATA%\\Shogi_MCP\\tts\\. GPL-licensed kokoro-onnx / misaki / phonemizer /",
+        "  espeakng-loader packages are NOT used; Shogi_MCP runs direct ONNX inference",
+        "  via onnxruntime (MIT), numpy, pyopenjtalk-plus (MIT), SudachiPy (Apache-2.0),",
+        "  and sudachidict-core (Apache-2.0).",
+        "",
+        "4. Bundled Runtime Dependencies",
         "-------------------------------",
     ]
     for rec in records:
@@ -295,8 +349,9 @@ def verify_distribution_dir(
     dist_dir: Path,
     *,
     require_executables: bool = False,
+    require_audio_assets: bool = False,
 ) -> list[str]:
-    """配布ディレクトリのライセンス同梱および除外モジュール未混入を検証する."""
+    """配布ディレクトリのライセンス同梱・音声アセット同梱・除外モジュール未混入を検証する."""
     errors: list[str] = []
     if not dist_dir.is_dir():
         return [f"配布ディレクトリが存在しません: {dist_dir}"]
@@ -318,6 +373,12 @@ def verify_distribution_dir(
             errors.append("THIRD_PARTY_LICENSES.txt に PySide6 の表記がありません。")
         if "LGPL-3.0" not in notice_text:
             errors.append("THIRD_PARTY_LICENSES.txt に LGPL-3.0 準拠表記がありません。")
+        if "Suno" not in notice_text:
+            errors.append("THIRD_PARTY_LICENSES.txt に BGM（Suno）の表記がありません。")
+        if "Kokoro-82M" not in notice_text or "Apache-2.0" not in notice_text:
+            errors.append(
+                "THIRD_PARTY_LICENSES.txt に Kokoro-82M (Apache-2.0) の表記がありません。"
+            )
 
     licenses_subdir = dist_dir / "licenses"
     if not licenses_subdir.is_dir() or not any(p.is_file() for p in licenses_subdir.rglob("*")):
@@ -334,10 +395,39 @@ def verify_distribution_dir(
             if expected_title not in body or expected_ver not in body:
                 errors.append(f"ライセンス原文 {fname} の内容検証に失敗しました。")
 
+    # 音声アセット・Kokoro-82M モデルライセンス表記ファイルの同梱を検証
+    audio_notice_file = licenses_subdir / "audio-assets" / AUDIO_ASSETS_NOTICE_FILENAME
+    if not audio_notice_file.is_file():
+        errors.append(f"音声アセットライセンス表記が不足しています: {AUDIO_ASSETS_NOTICE_FILENAME}")
+    else:
+        audio_notice_body = audio_notice_file.read_text(encoding="utf-8", errors="replace")
+        for marker in ("Suno", "Kokoro-82M", "Apache-2.0", "MIT"):
+            if marker not in audio_notice_body:
+                errors.append(f"{AUDIO_ASSETS_NOTICE_FILENAME} に {marker} の表記がありません。")
+
     if require_executables:
         for exe_name in ("Shogi_MCP.exe", "shogi-mcp-bridge.exe", "shogi-mcp-engine.exe"):
             if not (dist_dir / exe_name).is_file():
                 errors.append(f"必須実行ファイルが不足しています: {exe_name}")
+
+    if require_audio_assets:
+        bgm_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "bgm"
+        for fname in REQUIRED_BGM_FILENAMES:
+            if not (bgm_dir / fname).is_file():
+                errors.append(f"必須 BGM アセットが不足しています: {fname}")
+        se_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "se"
+        for fname in REQUIRED_SE_FILENAMES:
+            if not (se_dir / fname).is_file():
+                errors.append(f"必須 SE アセットが不足しています: {fname}")
+        if require_executables:
+            pyside_dir = dist_dir / "_internal" / "PySide6"
+            has_qt_multimedia = pyside_dir.is_dir() and any(
+                "qtmultimedia" in p.name.lower() or "qt6multimedia" in p.name.lower()
+                for p in pyside_dir.rglob("*")
+                if p.is_file()
+            )
+            if not has_qt_multimedia:
+                errors.append("PySide6.QtMultimedia バイナリが配布ディレクトリに見当たりません。")
 
     for path in dist_dir.rglob("*"):
         if not path.is_file():
@@ -378,6 +468,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--require-audio-assets",
+        action="store_true",
+        help=(
+            "--verify-dir 検証時に BGM 5 曲・SE 9 音の同梱"
+            "（および exe 要求時は QtMultimedia）を必須とする"
+        ),
+    )
+    parser.add_argument(
         "--project-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
@@ -402,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
         errors = verify_distribution_dir(
             args.verify_dir,
             require_executables=args.require_executables,
+            require_audio_assets=args.require_audio_assets,
         )
         if errors:
             print("[FAIL] 配布ディレクトリ検証に失敗しました:")
