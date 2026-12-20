@@ -477,11 +477,11 @@ class AudioManager(QObject):
             return True
         except Exception as exc:
             logger.warning("キャラボイス再生に失敗したためスキップします: %s", exc)
-            self._release_voice_buffer(buf)
-            self._voice_bytes = None
-            self._voice_buffer = None
-            self._is_voice_playing = False
-            self.set_ducking(False)
+            current_buf = self._voice_buffer
+            self._release_voice_resources(stop_player=True)
+            # buf.open() 失敗等で _voice_buffer 代入前に例外が出た場合のみ追加解放する
+            if buf is not None and buf is not current_buf:
+                self._release_voice_buffer(buf)
             return False
 
     def _release_voice_buffer(self, buf: QBuffer | None) -> None:

@@ -156,7 +156,6 @@ class VoiceController(QObject):
         # メインスレッド専有の先行合成キュー状態
         self._active_gen = -1
         self._pending_chunks: deque[bytes] = deque()
-        self._synth_total = 0
         self._synth_done = 0
         self._synthesized_any = False
         self._last_error = ""
@@ -256,7 +255,7 @@ class VoiceController(QObject):
         with self._lock:
             if self._shutdown_called:
                 return 0
-        normalized = normalize_for_tts(text)
+        normalized = normalize_for_tts(text, preserve_newlines=True)
         if not normalized:
             return 0
         chunks = split_tts_sentences(normalized)
@@ -275,7 +274,7 @@ class VoiceController(QObject):
             gen = self._generation
 
         # キューを先に切り替えてから stop_voice() を呼ぶことで、同期 voice_finished 誤進行を防ぐ
-        self._reset_playback_queue(active_gen=gen, synth_total=len(chunks))
+        self._reset_playback_queue(active_gen=gen)
         self._audio_manager.stop_voice()
         self.synthesis_started.emit(gen)
 
@@ -291,10 +290,9 @@ class VoiceController(QObject):
         self._thread_pool.start(task)
         return gen
 
-    def _reset_playback_queue(self, *, active_gen: int, synth_total: int) -> None:
+    def _reset_playback_queue(self, *, active_gen: int) -> None:
         self._active_gen = active_gen
         self._pending_chunks.clear()
-        self._synth_total = synth_total
         self._synth_done = 0
         self._synthesized_any = False
         self._last_error = ""
@@ -420,7 +418,7 @@ class VoiceController(QObject):
         """進行中の合成結果・待機中チャンクを無効化し、再生中ボイスを即時停止する."""
         with self._lock:
             self._generation += 1
-        self._reset_playback_queue(active_gen=-1, synth_total=0)
+        self._reset_playback_queue(active_gen=-1)
         self._audio_manager.stop_voice()
 
     def wait_for_done(self, timeout_ms: int = 2000) -> bool:
@@ -434,7 +432,7 @@ class VoiceController(QObject):
                 return
             self._shutdown_called = True
             self._generation += 1
-        self._reset_playback_queue(active_gen=-1, synth_total=0)
+        self._reset_playback_queue(active_gen=-1)
         with contextlib.suppress(RuntimeError, TypeError):
             self._audio_manager.voice_finished.disconnect(self._on_audio_voice_finished)
         self._audio_manager.stop_voice()
@@ -442,7 +440,9 @@ class VoiceController(QObject):
             # 外部注入プール利用時は呼び出し元がライフサイクル管理を行うため競合を避ける
             return
         self._thread_pool.clear()
-        done = self._thread_pool.waitForDone(1500)
+        # 実測初回 warmup() が約 1646ms のため、起動直後の終了でも正常完了→close() できるよう
+        # 3000ms を上限としつつ無期限ブロックは回避する
+        done = self._thread_pool.waitForDone(3000)
         if not done:
             # 推論ロック保持中の close() による GUI スレッド無期限ブロックを回避する
             logger.warning(
