@@ -103,6 +103,20 @@
       ]
     },
     {
+      "name": "audio-tts-backend",
+      "code_patterns": [
+        "src/shogi_mcp/audio/**"
+      ],
+      "primary_specs": [
+        "設計/基本設計/機能仕様/対局体験・対話UI.md",
+        "設計/詳細設計/機能別/対局体験・対話UI.md"
+      ],
+      "related_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md",
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ]
+    },
+    {
       "name": "packaging-installer-and-licenses",
       "code_patterns": [
         "scripts/collect_licenses.py",

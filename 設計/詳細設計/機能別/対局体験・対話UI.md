@@ -30,6 +30,10 @@ flowchart TD
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
     AudioMgr --> AudioAssets["assets/audio<br/>(BGM 5曲 .ogg / SE 9音 .wav)"]
+    VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"] --> AudioMgr
+    VoiceCtrl --> TtsBackend["audio/tts_backend.py<br/>(KokoroOnnxTtsBackend / TtsBackend)"]
+    TtsBackend --> ShogiReading["audio/shogi_reading.py<br/>(将棋用語読み補正)"]
+    PersonaSel --> TtsBackend
     MainWin --> NewGameDlg["NewGameDialog"]
     MainWin --> ProfileDlg["PersonaProfileDialog<br/>(閲覧専用プロフィールモーダル)"]
     HomeView --> McpBadge
@@ -172,3 +176,19 @@ sequenceDiagram
 - **SE チャンネル**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。
 - **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
 - **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
+
+---
+
+## 7. 内蔵 TTS バックエンドおよび非同期ボイス再生（`src/shogi_mcp/audio/`・`src/shogi_mcp/gui/voice_controller.py`）
+
+- **依存関係とライセンス（`CN-APP-004`, `CN-AUD-INV-003`）**:
+  - `kokoro-onnx` は GPL-3.0-or-later の `phonemizer` および GPL-3.0 の `espeakng-loader` に依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存の `onnxruntime` + `numpy` + `pyopenjtalk-plus` で `kokoro-v1.0.int8.onnx` + `voices-v1.0.bin` を CPU 直接推論する。
+  - 大容量モデルファイルは Git 追跡外とし、`resolve_tts_model_paths()` により `sys._MEIPASS/shogi_mcp/assets/audio/tts/` → `src/shogi_mcp/assets/audio/tts/` → `%APPDATA%/Shogi_MCP/tts/` の順で解決する（Phase 5 #106 でインストーラー同梱予定）。
+- **将棋読み前処理（`shogi_reading.py`）**:
+  - 標準ライブラリのみで URL・Markdown 装飾・コードブロック・絵文字を除去し、指し手表記（`▲７六歩` → `ななろくふ`、`△２二角成` → `にーにーかくなり`、`７六歩打` → `ななろくふうち` 等）および将棋用語（`香車`・`桂馬`・`銀`・`王手`・`詰み`・`投了`・`千日手` 等）を正規化する。
+- **非ブロッキング合成ワーカー（`VoiceController`）**:
+  - `QThreadPool`（最大スレッド数 1 の直列ワーカ）で `TtsBackend.synthesize()` を実行し、完了結果を `QueuedConnection` シグナルでメインスレッドへ返却する（GUI 非ブロッキング、`CN-APP-003` / `CN-AUD-INV-001`）。
+  - 連続発話時は世代番号（`generation`）を更新して古い未再生リクエストを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座に進行中結果を無効化して `AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする。
+- **ペルソナ声色連携**:
+  - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_gongitsune`/`1.0`、セバスチャン=`jm_kumo`/`0.95`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
+  - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、後続の `main_window.py` 配線で `VoiceController.speak()` / `preview()` へ疎結合接続する。

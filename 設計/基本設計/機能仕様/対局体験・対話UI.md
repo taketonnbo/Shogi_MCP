@@ -82,3 +82,9 @@ PySide6 デスクトップアプリケーション上で、人間が直感的に
 
 ### 2.8 音声再生基盤・設定永続化（Phase 1） `[CN-AUD-001]` `[CN-AUD-002]` `[CN-AUD-004]` `[CN-AUD-006]`
 - 同梱 BGM 5 曲（`bgm_*.ogg`）・効果音 9 音（`se_*.wav`）を `src/shogi_mcp/assets/audio/` に備え、`AudioManager`（BGM/SE/Voice 3 チャンネル・フェード・ダッキング・デバイス不在時サイレント継続）および `AudioSettingsStore`（`audio_settings.json` アトミック保存・破損時既定値復帰）を提供する。画面イベント・操作連動および音声設定 UI は後続フェーズで接続する。
+
+### 2.9 内蔵 TTS 音声合成バックエンド・将棋読み補正およびペルソナ声色連携（Phase 3） `[CN-AUD-003]` `[CN-AUD-006]` `[CN-AUD-INV-001]` `[CN-AUD-INV-002]` `[CN-AUD-INV-003]`
+- **完全オフライン・非 GPL 推論基盤**: `kokoro-onnx` は GPL-3.0 系の `phonemizer` / `espeakng-loader` へ依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存のみ（`onnxruntime` + `numpy` + `pyopenjtalk-plus`）で `kokoro-v1.0.int8.onnx` および `voices-v1.0.bin` を遅延ロード・CPU 推論する `KokoroOnnxTtsBackend`（`TtsBackend` プロトコル準拠）を提供する。モデル未配置・ロード失敗・推論失敗時は例外を送出せず安全に TTS 無効へフォールバックする。
+- **将棋用語読み補正（`shogi_reading.py`）**: 発話前に指し手表記（例: `▲７六歩` → `ななろくふ`、`△２二角成` → `にーにーかくなり`、`７六歩打` → `ななろくふうち`）・将棋用語（`香車`・`桂馬`・`銀`・`王手`・`詰み`・`投了`・`千日手` 等）を自然な日本語読みへ変換し、URL・Markdown 装飾・絵文字・不要記号を除去する（`銀行` 等の一般語誤変換は回避）。
+- **非ブロッキング再生キュー（`VoiceController`）**: `QThreadPool` ワーカースレッドで合成を実行して GUI スレッドを一切ブロックせず、連続発話時は世代番号で古い未再生リクエストをスキップし最新メッセージを優先再生する。`cancel()` / `shutdown()` で即時停止・`AudioManager.stop_voice()` を呼び、再生中は BGM ダッキングと連動する。
+- **キャラクター声色・話速設定**: 既定 3 キャラクターへ声色・話速を割り当て（かなで: `jf_alpha` / `1.05`、アリス: `jf_gongitsune` / `1.0`、セバスチャン: `jm_kumo` / `0.95`）、カスタム編集パネルに日本語 5 ボイス（`jf_alpha`, `jf_gongitsune`, `jf_nezumi`, `jf_tebukuro`, `jm_kumo`）選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested` シグナル）を提供する。設定は `persona_settings.json` へ永続化する。
