@@ -845,10 +845,10 @@ async def test_mcp_http_exposes_agent_persona_in_state_wait_and_instructions() -
             persona_payload = state_alice["agent_persona"]
             assert isinstance(persona_payload, dict)
             assert persona_payload["id"] == PERSONA_ID_ALICE
-            assert persona_payload["name"] == "アリス"
+            assert persona_payload["name"] == "アリス・白鷺"
             assert "わたくし" in persona_payload["roleplay_instruction"]
             assert "キャラクター厳守" in state_alice["next_action"]
-            assert "アリス" in state_alice["next_action"]
+            assert "アリス・白鷺" in state_alice["next_action"]
             assert "わたくし" in state_alice["next_action"]
 
             # 1b. chat_received 時もトップレベル agent_persona と next_action へ露出する
@@ -865,7 +865,7 @@ async def test_mcp_http_exposes_agent_persona_in_state_wait_and_instructions() -
             assert wait_chat["status"] == "chat_received"
             assert wait_chat["agent_persona"]["id"] == PERSONA_ID_ALICE
             assert "キャラクター厳守" in wait_chat["next_action"]
-            assert "アリス" in wait_chat["next_action"]
+            assert "アリス・白鷺" in wait_chat["next_action"]
 
             chat_reply = _extract_payload(
                 await session.call_tool(

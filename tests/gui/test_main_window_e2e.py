@@ -976,18 +976,18 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
         alice = get_preset_persona(PERSONA_ID_ALICE)
         service.set_persona(alice)
         qtbot.waitUntil(
-            lambda: window.chat_panel.header_persona_button.text() == "アリス",
+            lambda: window.chat_panel.header_persona_button.text() == "アリス・白鷺",
             timeout=3000,
         )
-        assert "アリス" in window.agent_captured_widget.title_text
-        assert window.chat_panel.bubbles[0].sender_label.text() == "アリス"
+        assert "アリス・白鷺" in window.agent_captured_widget.title_text
+        assert window.chat_panel.bubbles[0].sender_label.text() == "アリス・白鷺"
 
         qtbot.mouseClick(
             window.agent_captured_widget.persona_avatar_button, Qt.MouseButton.LeftButton
         )
         modal2 = window.active_persona_profile_dialog
         assert modal2 is not None
-        assert modal2.name_label.text() == "アリス"
+        assert modal2.name_label.text() == "アリス・白鷺"
         assert modal2.profile_label.text() == alice.profile_text
         assert alice.instruction_prompt not in modal2.profile_label.text()
         qtbot.mouseClick(modal2.close_button, Qt.MouseButton.LeftButton)
