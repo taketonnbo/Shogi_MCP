@@ -30,10 +30,11 @@ flowchart TD
     MainWin --> CutIn["CheckCutInOverlay<br/>(王手カットイン・和紙巻物型)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
+    MainWin --> VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"]
     MainWin --> AudioDlg["AudioSettingsDialog<br/>(音声・演出設定モーダル)"]
     AudioDlg --> Theme
     AudioMgr --> AudioAssets["assets/audio<br/>(BGM 5曲 .ogg / SE 9音 .wav)"]
-    VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"] --> AudioMgr
+    VoiceCtrl --> AudioMgr
     VoiceCtrl --> TtsBackend["audio/tts_backend.py<br/>(KokoroOnnxTtsBackend / TtsBackend)"]
     TtsBackend --> ShogiReading["audio/shogi_reading.py<br/>(将棋用語読み補正)"]
     PersonaSel --> TtsBackend
@@ -170,7 +171,7 @@ sequenceDiagram
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
 | 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベル、`AudioSettingsStore` から保存済み音声・演出設定を読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示。音声設定の破損・欠落時は既定値へ復帰 |
 | GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `AudioManager` を生成のうえ `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` / `audio_manager` / `audio_settings_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
-| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `audio_manager.shutdown()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・音声再生停止および一時ファイル削除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`, `CN-AUD-INV-004`） |
+| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `check_cutin_overlay.shutdown()` → `voice_controller.shutdown()` → `audio_manager.shutdown()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・TTS 合成停止・音声再生停止および一時ファイル削除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`, `CN-AUD-INV-004`） |
 
 ---
 
@@ -191,7 +192,7 @@ sequenceDiagram
 
 - **依存関係とライセンス（`CN-APP-004`, `CN-AUD-INV-003`）**:
   - `kokoro-onnx` は GPL-3.0-or-later の `phonemizer` および GPL-3.0 の `espeakng-loader` に依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存の `onnxruntime` + `numpy` + `pyopenjtalk-plus` で `kokoro-v1.0.int8.onnx` + `voices-v1.0.bin` を CPU 直接推論する。
-  - 大容量モデルファイルは Git 追跡外とし、`resolve_tts_model_paths()` により `sys._MEIPASS/shogi_mcp/assets/audio/tts/` → `src/shogi_mcp/assets/audio/tts/` → `%APPDATA%/Shogi_MCP/tts/` の順で解決する（Phase 5 #106 でインストーラー同梱予定）。
+  - 大容量モデルファイルは Git 追跡外とし、`resolve_tts_model_paths()` により `sys._MEIPASS/shogi_mcp/assets/audio/tts/` → `src/shogi_mcp/assets/audio/tts/` → `%APPDATA%/Shogi_MCP/tts/` の順で解決する。`packaging/shogi_mcp.spec` はローカル配置時のみ安全に同梱し、未配置時は警告出力のうえスキップする。
 - **将棋読み前処理（`shogi_reading.py`）**:
   - 標準ライブラリのみで URL・Markdown 装飾・コードブロック・絵文字を除去し、指し手表記（`▲７六歩` → `ななろくふ`、`△２二角成` → `にーにーかくなり`、`７六歩打` → `ななろくふうち` 等）および将棋用語（`香車`・`桂馬`・`銀`・`王手`・`詰み`・`投了`・`千日手` 等）を正規化する。
 - **非ブロッキング合成ワーカー（`VoiceController`）**:
@@ -199,4 +200,5 @@ sequenceDiagram
   - 連続発話時は世代番号（`generation`）を更新して古い未再生リクエストを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座に進行中結果を無効化して `AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする。
 - **ペルソナ声色連携**:
   - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_gongitsune`/`1.0`、セバスチャン=`jm_kumo`/`0.95`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
-  - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、後続の `main_window.py` 配線で `VoiceController.speak()` / `preview()` へ疎結合接続する。
+  - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
+  - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時は `VoiceController.cancel()`、`closeEvent()` 時は `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。
