@@ -115,6 +115,18 @@ THEME_TOKENS: dict[str, str] = {
     "persona-placeholder-fg": "#5E6269",
     "crop-canvas-bg": "#262A30",
     "crop-guide-ring": "#FFFFFF",
+    # 王手カットイン演出（案B: 和紙巻物・墨筆一閃型）
+    "cutin-band-bg": "#181512",
+    "cutin-band-washi": "#2B2520",
+    "cutin-band-edge": "#0E0C0A",
+    "cutin-gold": "#D4AF5A",
+    "cutin-gold-bright": "#F0D68A",
+    "cutin-text": "#F7F1E3",
+    "cutin-text-sub": "#E6D5B8",
+    "cutin-text-shadow": "#0B0907",
+    "cutin-ink-splash": "#14110F",
+    "cutin-vermilion": "#B83227",
+    "cutin-vermilion-light": "#E05A47",
 }
 
 
