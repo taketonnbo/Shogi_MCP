@@ -67,11 +67,20 @@ def test_game_over_overlay_renders_all_presets_and_fallbacks(qtbot: Any, tmp_pat
     assert overlay.persona_name_label.text() == "破損テスト"
     assert not overlay.portrait_label.pixmap().isNull()
 
-    # 親リサイズ追従（狭小幅・通常幅）
+    # 親リサイズ追従（狭小幅・長文終局理由でも見切れないこと）
+    perpetual_res = GameResult(winner=Turn.SENTE, reason=GameEndReason.PERPETUAL_CHECK)
+    overlay.show_result(
+        perpetual_res,
+        human_turn=Turn.SENTE,
+        move_count=123,
+        persona=get_preset_persona(PERSONA_ID_ALICE),
+    )
     parent.resize(700, 600)
     qtbot.wait(20)
     assert overlay.geometry() == parent.rect()
     assert overlay.card.width() <= parent.width()
+    assert overlay.card.minimumSizeHint().width() <= parent.width()
+    assert overlay.reason_label.wordWrap() is True
 
     # format_overlay_headline_ja 後方互換性
     draw_res = GameResult(winner=None, reason=GameEndReason.REPETITION)
@@ -192,3 +201,26 @@ def test_game_over_overlay_signals_escape_and_shutdown_stop_timers(qtbot: Any) -
     assert not overlay.is_review_waiting
     assert not overlay.is_voice_playing
     assert not overlay._loading_timer.isActive()
+
+    # 空文字の感想設定時は読み上げボタン無効化および再生中表示リセット
+    overlay.set_voice_playing(True)
+    overlay.set_review_text("   ")
+    assert overlay.current_review_text == ""
+    assert not overlay.voice_button.isEnabled()
+    assert not overlay.is_voice_playing
+
+    # 暗幕クリックが背面へ貫通しない（accept される）こと
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    mouse_event = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        QPointF(4.0, 4.0),
+        QPointF(4.0, 4.0),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    mouse_event.ignore()
+    overlay.mousePressEvent(mouse_event)
+    assert mouse_event.isAccepted()
