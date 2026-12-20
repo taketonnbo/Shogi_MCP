@@ -33,6 +33,7 @@ from shogi_mcp.audio.tts_backend import (
     VOICE_MAX_GAIN,
     VOICE_PEAK_CEILING,
     VOICE_SILENCE_RMS_FLOOR,
+    VOICE_SOFT_LIMITER_KNEE,
     VOICE_TARGET_RMS,
     _float_pcm_to_wav_bytes,
 )
@@ -354,7 +355,7 @@ def test_float_pcm_does_not_amplify_silence_or_tiny_noise() -> None:
     t = np.linspace(0.0, 0.1, 2400, endpoint=False, dtype=np.float32)
     tiny_noise = (tiny_amp * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
     out_tiny = _decode_wav_float(_float_pcm_to_wav_bytes(tiny_noise))
-    assert float(np.max(np.abs(out_tiny))) < 1e-3
+    assert float(np.max(np.abs(out_tiny))) <= tiny_amp + (1.0 / 32767.0)
 
 
 def test_float_pcm_caps_gain_and_sanitizes_invalid_samples() -> None:
@@ -371,3 +372,32 @@ def test_float_pcm_caps_gain_and_sanitizes_invalid_samples() -> None:
     out_corrupted = _decode_wav_float(_float_pcm_to_wav_bytes(corrupted))
     assert np.all(np.isfinite(out_corrupted))
     assert float(np.max(np.abs(out_corrupted))) <= VOICE_PEAK_CEILING + 1e-4
+
+
+def test_float_pcm_linear_region_and_shape_boundaries() -> None:
+    # 1. VOICE_SOFT_LIMITER_KNEE 未満の波形は非線形圧縮されず線形透過すること
+    t = np.linspace(0.0, 0.1, 2400, endpoint=False, dtype=np.float32)
+    linear_wave = (0.10 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    raw_rms = float(np.sqrt(np.mean(linear_wave.astype(np.float64) ** 2)))
+    expected_gain = min(VOICE_TARGET_RMS / raw_rms, VOICE_MAX_GAIN)
+    expected = linear_wave.astype(np.float64) * expected_gain
+    assert float(np.max(np.abs(expected))) < VOICE_SOFT_LIMITER_KNEE
+
+    out_linear = _decode_wav_float(_float_pcm_to_wav_bytes(linear_wave))
+    assert np.allclose(out_linear, expected, atol=1.5 / 32767.0)
+
+    # 2. 2D 配列入力 (1, N) でも 1D 入力と同一の WAV を生成すること
+    wav_1d = _float_pcm_to_wav_bytes(linear_wave)
+    wav_2d = _float_pcm_to_wav_bytes(linear_wave.reshape(1, -1))
+    assert wav_2d == wav_1d
+
+    # 3. 1 サンプル波形でも例外なく目標レベル／上限内に収まること
+    out_single_quiet = _decode_wav_float(
+        _float_pcm_to_wav_bytes(np.array([0.05], dtype=np.float32))
+    )
+    assert out_single_quiet.shape == (1,)
+    assert float(out_single_quiet[0]) == pytest.approx(VOICE_TARGET_RMS, abs=1.5 / 32767.0)
+
+    out_single_loud = _decode_wav_float(_float_pcm_to_wav_bytes(np.array([2.0], dtype=np.float32)))
+    assert out_single_loud.shape == (1,)
+    assert abs(float(out_single_loud[0])) <= VOICE_PEAK_CEILING + 1e-4
