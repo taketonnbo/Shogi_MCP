@@ -30,7 +30,11 @@ import urllib.request
 from pathlib import Path
 
 from check_licenses import check_installed_distributions, check_rust_engine_license
-from collect_licenses import generate_license_bundle, verify_distribution_dir
+from collect_licenses import (
+    REQUIRED_TTS_MODEL_FILENAMES,
+    generate_license_bundle,
+    verify_distribution_dir,
+)
 
 
 def read_project_version(project_root: Path) -> str:
@@ -212,7 +216,37 @@ def _smoke_test_rust_engine(
         )
 
 
-def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
+def compute_directory_size_bytes(directory: Path) -> int:
+    """ディレクトリ配下の全ファイル合計サイズ（バイト）を算出する."""
+    return sum(p.stat().st_size for p in directory.rglob("*") if p.is_file())
+
+
+def verify_bundled_tts_models(dist_dir: Path) -> dict[str, int]:
+    """PyInstaller `--onedir` 配布物内の TTS モデル配置・非空性を検証しサイズ辞書を返す.
+
+    冷凍実行時は `sys._MEIPASS == <dist_dir>/_internal` となるため、
+    `resolve_tts_model_paths()` が参照する
+    `_internal/shogi_mcp/assets/audio/tts/` 配下に 2 ファイルが非空で存在する契約を確認する。
+    """
+    tts_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "tts"
+    sizes: dict[str, int] = {}
+    for fname in REQUIRED_TTS_MODEL_FILENAMES:
+        model_path = tts_dir / fname
+        if not model_path.is_file():
+            raise RuntimeError(f"内蔵 TTS モデルが配布ディレクトリに存在しません: {model_path}")
+        size = model_path.stat().st_size
+        if size <= 0:
+            raise RuntimeError(f"内蔵 TTS モデルが空ファイルです: {model_path}")
+        sizes[fname] = size
+    return sizes
+
+
+def smoke_test_executables(
+    dist_dir: Path,
+    expected_version: str,
+    *,
+    require_tts_models: bool = False,
+) -> None:
     """ビルド済み単体実行ファイルが Python 環境非依存で起動・応答することを検証する."""
     env = {k: v for k, v in os.environ.items() if k not in _CLEAN_ENV_DROP_KEYS}
     env["QT_QPA_PLATFORM"] = "offscreen"
@@ -264,6 +298,17 @@ def smoke_test_executables(dist_dir: Path, expected_version: str) -> None:
     engine_exe = dist_dir / "shogi-mcp-engine.exe"
     _smoke_test_rust_engine(engine_exe, cwd=dist_dir, env=env)
 
+    # 内蔵 TTS モデル解決パス整合・非空検証（--require-tts-models 指定時）
+    if require_tts_models:
+        model_sizes = verify_bundled_tts_models(dist_dir)
+        detail = ", ".join(
+            f"{name}={size / (1024 * 1024):.2f} MB" for name, size in model_sizes.items()
+        )
+        print(f"[OK] 内蔵 TTS モデル配置・サイズ検証合格: {detail}")
+
+    bundle_mb = compute_directory_size_bytes(dist_dir) / (1024 * 1024)
+    print(f"[INFO] 配布ディレクトリ合計サイズ: {bundle_mb:.2f} MB ({dist_dir})")
+
 
 def build_rust_engine(project_root: Path) -> Path:
     """同梱用の自作 Rust 将棋エンジン (`shogi-mcp-engine.exe`) を release ビルドしてパスを返す."""
@@ -285,12 +330,18 @@ def build_distribution(
     skip_pyinstaller: bool = False,
     skip_inno: bool = False,
     require_inno: bool = False,
+    require_tts_models: bool = False,
 ) -> Path:
     """配布バンドル（および Inno Setup インストーラー）をビルドして出力パスを返す."""
     if skip_pyinstaller and require_inno:
         raise ValueError(
             "--skip-pyinstaller と --require-inno は同時指定できません"
             "（実行ファイル未検証のままインストーラーを生成しないため）。"
+        )
+    if skip_pyinstaller and require_tts_models:
+        raise ValueError(
+            "--skip-pyinstaller と --require-tts-models は同時指定できません"
+            "（バンドル未生成のまま TTS モデル同梱検証をスキップしないため）。"
         )
     version = read_project_version(project_root)
     dist_dir = project_root / "dist" / "Shogi_MCP"
@@ -333,13 +384,14 @@ def build_distribution(
         dist_dir,
         require_executables=not skip_pyinstaller,
         require_audio_assets=not skip_pyinstaller,
+        require_tts_models=require_tts_models,
     )
     if errors:
         raise RuntimeError("配布検証失敗:\n" + "\n".join(f"- {e}" for e in errors))
 
     # 4. 実行ファイル起動スモーク検証
     if not skip_pyinstaller:
-        smoke_test_executables(dist_dir, version)
+        smoke_test_executables(dist_dir, version, require_tts_models=require_tts_models)
 
     # 5. Inno Setup コンパイル（--skip-pyinstaller 時は実行ファイル未構築のためスキップ）
     if skip_inno or skip_pyinstaller:
@@ -362,6 +414,8 @@ def build_distribution(
     installer_exe = project_root / "dist" / "installer" / f"Shogi_MCP-Setup-{version}.exe"
     if not installer_exe.is_file():
         raise FileNotFoundError(f"インストーラー出力が見つかりません: {installer_exe}")
+    installer_mb = installer_exe.stat().st_size / (1024 * 1024)
+    print(f"[INFO] インストーラーサイズ: {installer_mb:.2f} MB ({installer_exe.name})")
     return installer_exe
 
 
@@ -390,6 +444,14 @@ def main(argv: list[str] | None = None) -> int:
         help="ISCC.exe が見つからない場合に失敗させる（CI リリース検証用）",
     )
     parser.add_argument(
+        "--require-tts-models",
+        action="store_true",
+        help=(
+            "内蔵 TTS モデル（kokoro-v1.0.int8.onnx / voices-v1.0.bin）の"
+            "非空同梱検証を必須とする（CI リリースビルド用）"
+        ),
+    )
+    parser.add_argument(
         "--smoke-test-dir",
         type=Path,
         default=None,
@@ -406,7 +468,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.smoke_test_dir is not None:
         try:
             version = read_project_version(args.project_root)
-            smoke_test_executables(args.smoke_test_dir, version)
+            smoke_test_executables(
+                args.smoke_test_dir,
+                version,
+                require_tts_models=args.require_tts_models,
+            )
         except Exception as exc:
             print(f"[FAIL] 実行ファイルスモーク検証エラー: {exc}", file=sys.stderr)
             return 1
@@ -419,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_pyinstaller=args.skip_pyinstaller,
             skip_inno=args.skip_inno,
             require_inno=args.require_inno,
+            require_tts_models=args.require_tts_models,
         )
     except Exception as exc:
         print(f"[FAIL] 配布ビルドエラー: {exc}", file=sys.stderr)
