@@ -19,6 +19,7 @@ from shogi_mcp.application import (
     CoachingHighlightPoint,
     CoachingStats,
     HighlightKind,
+    HintCandidate,
     HintStage,
     OverlayRole,
     SupportFrequency,
@@ -401,7 +402,7 @@ def test_build_staged_hint_masks_answer_strictly_at_strategy_and_piece_stages() 
 
 
 def test_build_staged_hint_piece_stage_handles_drop_move_without_leaking_pv() -> None:
-    """持ち駒打ち候補では `PIECE` 段階で打つ先マスのみ強調し具体 USI や PV を伏せること."""
+    """持ち駒打ちでは `PIECE` 段階で打ち先マスのみ強調し駒種・具体手・PV を伏せること."""
     board = Board.from_pieces(
         {
             Square(5, 1): Piece(Turn.GOTE, PieceType.KING),
@@ -434,9 +435,11 @@ def test_build_staged_hint_piece_stage_handles_drop_move_without_leaking_pv() ->
     assert hint_piece.highlights[0].square == Square(5, 2)
     assert hint_piece.arrows == ()
     assert hint_piece.candidates == ()
+    assert hint_piece.piece_hints_ja == ("持ち駒を打つ手（攻め）",)
     serialized = json.dumps(hint_piece.to_dict(), ensure_ascii=False)
-    assert "G*5b" not in serialized
-    assert "5a6a" not in serialized
+    # 打ち先マス強調と同時に駒種が露出すると具体手が一意特定されるため厳禁 (CN-COACH-INV-004)
+    for leaked in ("G*5b", "5a6a", "金", "▲5二金打"):
+        assert leaked not in serialized
 
     hint_arrow = analyzer.build_staged_hint(pos, analysis, HintStage.ARROW)
     assert len(hint_arrow.arrows) == 1
@@ -799,3 +802,106 @@ def test_classify_and_staged_hint_work_symmetrically_for_gote() -> None:
     serialized = json.dumps(hint_piece.to_dict(), ensure_ascii=False)
     for leaked in ("8f8g+", "5a4b", "8g", "4b", "8七", "4二"):
         assert leaked not in serialized
+
+
+def test_build_staged_hint_piece_stage_guards_empty_piece_hints() -> None:
+    """`from_square=None` かつ `drop_piece=None` の候補でも `PIECE` 要約が破綻しないこと."""
+    pos = create_initial_position()
+    analysis = _make_analysis((CandidateMove(1, "7g7f", "", 20, None, ("7g7f",), 6),))
+    malformed = (
+        HintCandidate(
+            rank=1,
+            move_usi="7g7f",
+            move_ja="▲7六歩(7七)",
+            category=CandidateCategory.OFFENSE,
+            score_cp=20,
+            mate_plies=None,
+            from_square=None,
+            to_square=Square(7, 6),
+            drop_piece=None,
+            area_hint_ja="左サイド（7〜9筋あたり）",
+        ),
+    )
+    analyzer = CoachingAnalyzer()
+    hint = analyzer.build_staged_hint(pos, analysis, HintStage.PIECE, classified=malformed)
+    assert hint.piece_hints_ja == ()
+    assert hint.summary_ja != "が有力です。"
+    assert len(hint.summary_ja) > 0
+
+
+def test_evaluate_blunder_excludes_unverified_opp_move_and_sanitizes_pv() -> None:
+    """非合法な相手最善手は出力から除外し、`pv` も合法適用できた先頭のみに揃えること."""
+    pos = create_initial_position()
+    before = _make_analysis((CandidateMove(1, "7g7f", "", 100, None, ("7g7f",), 8),))
+    analyzer = CoachingAnalyzer()
+
+    # 1) opp_best.move_usi が非合法な場合: 未検証の opp_best_usi / pv を一切残さない
+    after_illegal = _make_analysis(
+        (CandidateMove(1, "1a9i", "△不正", 600, None, ("1a9i", "7g7f"), 8),)
+    )
+    warn_illegal = analyzer.evaluate_blunder(
+        pos, "2g2f", before, after_illegal, SupportFrequency.NORMAL
+    )
+    assert warn_illegal is not None
+    assert warn_illegal.opp_best_usi is None
+    assert warn_illegal.opp_best_ja is None
+    assert warn_illegal.opp_to_square is None
+    assert warn_illegal.arrow is None
+    assert warn_illegal.highlight is None
+    assert warn_illegal.pv == ()
+    assert warn_illegal.pv_ja == ()
+
+    # 2) opp_best.move_usi は合法だが PV 2 手目が非合法: 合法先頭 1 手のみ残し len(pv) == len(pv_ja)
+    after_partial_pv = _make_analysis(
+        (CandidateMove(1, "3c3d", "", 600, None, ("3c3d", "1a9i", "7g7f"), 8),)
+    )
+    warn_partial = analyzer.evaluate_blunder(
+        pos, "2g2f", before, after_partial_pv, SupportFrequency.NORMAL
+    )
+    assert warn_partial is not None
+    assert warn_partial.opp_best_usi == "3c3d"
+    assert warn_partial.pv == ("3c3d",)
+    assert len(warn_partial.pv) == len(warn_partial.pv_ja) == 1
+
+
+def test_evaluate_blunder_missed_winning_mate_avoids_internal_score_constant() -> None:
+    """人間の勝ち詰み逃し時に内部換算値（29997 等）が `summary_ja` へ露出しないこと."""
+    pos = create_initial_position()
+    before_win_mate = _make_analysis((CandidateMove(1, "7g7f", "", None, 3, ("7g7f",), 8),))
+    after_even = _make_analysis((CandidateMove(1, "3c3d", "", 0, None, ("3c3d",), 8),))
+
+    analyzer = CoachingAnalyzer()
+    warning = analyzer.evaluate_blunder(
+        pos, "2g2f", before_win_mate, after_even, SupportFrequency.LOW
+    )
+    assert warning is not None
+    assert warning.is_mated is False
+    assert "詰みを逃す" in warning.summary_ja
+    assert "29997" not in warning.summary_ja
+    assert "30000" not in warning.summary_ja
+
+
+def test_select_review_highlights_tiebreak_is_order_independent() -> None:
+    """完全同点の重複ハイライトでも入力順によらず決定論的に同一件が選ばれること."""
+    analyzer = CoachingAnalyzer()
+    first = CoachingHighlightPoint(
+        move_index=20,
+        kind=HighlightKind.GREAT_MOVE,
+        summary_ja="要約B",
+        move_usi="7g7f",
+        score_swing_cp=300,
+        importance=500,
+    )
+    second = CoachingHighlightPoint(
+        move_index=20,
+        kind=HighlightKind.GREAT_MOVE,
+        summary_ja="要約A",
+        move_usi="2g2f",
+        score_swing_cp=300,
+        importance=500,
+    )
+    res_ab = analyzer.select_review_highlights([first, second])
+    res_ba = analyzer.select_review_highlights([second, first])
+    assert res_ab == res_ba
+    assert len(res_ab) == 1
+    assert res_ab[0].move_usi == "2g2f"
