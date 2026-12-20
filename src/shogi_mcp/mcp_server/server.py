@@ -10,7 +10,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from shogi_mcp import __version__
-from shogi_mcp.application import EngineAnalysisResult, GameApplicationService
+from shogi_mcp.application import EngineAnalysisResult, GameApplicationService, StrengthLevel
 from shogi_mcp.domain import Participant, ShogiError
 from shogi_mcp.mcp_server.schemas import (
     build_game_state_next_action,
@@ -42,10 +42,11 @@ _SERVER_INSTRUCTIONS = (
     "未終局（`game_state.status != 'finished'`）であれば"
     "ユーザーへ応答終了せず即座に `wait_for_turn` を再呼び出しする。"
     "- `coaching_event`（コーチングモード）: `coaching_event_type`（`bot_move_commentary` / "
-    "`hint_requested` / `blunder_warning` / `chance_notice` / `intent_question` / "
-    "`proxy_move_done` / `move_undone` / `bot_error`）と検証済み `coaching_payload` に基づき、"
+    "`blunder_warning` / `chance_notice` / `intent_question` / `proxy_move_done` / "
+    "`move_undone` / `bot_error`）と検証済み `coaching_payload` に基づき、"
     "`make_move` / `resign` は呼ばず味方のコーチとして `send_chat_message` で 1〜2 文の"
-    "実況・ヒント・警告解説・質問回答を送信した直後に即座に `wait_for_turn` を再呼び出しする。"
+    "実況・警告解説・質問回答を送信した直後に即座に `wait_for_turn` を再呼び出しする"
+    "（段階ヒント切替は盤面とチップ表示で完結するため、通常は自動発話イベントを発火しません）。"
     "- `chat_received`: 人間から新規チャット（`recent_human_messages`）が届いた状態です。"
     "`make_move` / `resign` は呼ばず、`send_chat_message` でアプリ内へ返信した直後に即座に "
     "`wait_for_turn` を再呼び出しする。"
@@ -78,8 +79,12 @@ _SERVER_INSTRUCTIONS = (
     "相手最善応手・読み筋・被詰み有無）のみに基づき優しく解説し、断定できない固定の原因ラベルを"
     "捏造しないこと。"
     "4. 人間からの質問（「別の手だとどうなる？」等）に対する事実確認では読み取り専用の "
-    "`analyze_position` を利用できますが、未開示の段階ヒントの答えを自発的にネタバレしないこと。"
-    "5. すべての発言は `send_chat_message` で 1〜2 文のテンポよい口調にまとめ、未終局時は送信直後に"
+    "`analyze_position`（コーチングモードでは常に最高精度の松固定で解析）を利用できますが、"
+    "未開示の段階ヒントの答えを自発的にネタバレしないこと。"
+    "5. キャラクター没入・メタ表現厳禁: 発話に『将棋エンジン』『AI』『解析』『ツール』"
+    "『評価値（点数/cp）』『松/竹/梅の読み』などの裏側・メタ用語を一切出さず、必ず"
+    "キャラクター自身の読み・感覚として自然な言葉で語ること。"
+    "6. すべての発言は `send_chat_message` で 1〜2 文のテンポよい口調にまとめ、未終局時は送信直後に"
     "必ず `wait_for_turn` を再呼び出しして待機を継続すること。"
     "【内蔵将棋エンジン解析（`analyze_position`）の活用指針】"
     "アプリ側で選択されている強さ設定（`strength_level`: 梅 `ume` / 竹 `take` / 松 `matsu`）に"
@@ -164,9 +169,11 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "このツールは盤面・持ち駒・手番・手数・対話履歴を一切変更しません。"
             "通常対局では返却された候補手から対話の流れやキャラクターの棋風に合う一手を自ら選んで "
             "`make_move` で着手してください。"
-            "コーチングモードでも人間からの質問（「別の手だとどうなる？」等）の事実確認用として"
-            "読み取り専用で利用できますが、`make_move` / `resign` は呼ばず、未開示の段階ヒントの"
-            "答えを自発的にネタバレしないでください。"
+            "コーチングモードでは対戦相手 BOT の強さ設定にかかわらず常に最高精度（松 `matsu`）"
+            "固定で解析し、人間からの質問（「別の手だとどうなる？」等）の事実確認用として"
+            "読み取り専用で利用できます。受け取った読み筋はキャラクター自身の頭の中の読みとして"
+            "扱い、『エンジン』『解析』『松/竹/梅の読み』『評価値』等のメタ表現を口に出さず、"
+            "`make_move` / `resign` は呼ばず、未開示の段階ヒントの答えを自発的にネタバレしないでください。"
             "エンジンが利用不可（`available == false`）の場合は "
             "`fallback_legal_moves` や `get_legal_moves` から自力で合法手を選んで"
             "対局を継続できます。"
@@ -177,7 +184,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         movetime_ms: int | None = None,
     ) -> dict[str, Any]:
         snapshot = service.get_snapshot()
-        level = snapshot.strength_level
+        level = StrengthLevel.MATSU if snapshot.is_coaching_mode else snapshot.strength_level
 
         if (
             isinstance(multi_pv, bool)

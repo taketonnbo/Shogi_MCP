@@ -72,6 +72,15 @@ def _sanitize_coaching_payload(
     return payload
 
 
+_COACH_IMMERSION_DIRECTIVE = (
+    "【キャラ没入・メタ表現厳禁】将棋エンジン・AI・解析・ツール出力・評価値（◯◯点/cp）・"
+    "松/竹/梅の読みといった裏側やシステム用語は発話に一切出さず、受け取った読み筋や形勢は"
+    "すべて『あなた自身の頭の中の読み』として消化し、キャラクター自身の言葉・一人称・感覚で"
+    "自然に語ってください（NG例:『竹の読みでは〜』『松の解析によると〜』『評価値が〜』 / "
+    "OK例:『私が見るかぎり〜』『この局面なら〜と進みそうですわ』）。"
+)
+
+
 def _build_coach_roleplay_prefix(
     persona: AgentPersona,
     *,
@@ -84,10 +93,11 @@ def _build_coach_roleplay_prefix(
         f"人間の対戦相手ではなく『人間の隣で一緒に{bot_desc}と戦う味方のコーチ（セコンド）』"
         "として振る舞ってください。"
         "以下のキャラクター設定・一人称・口調・性格になりきって 1〜2 文のテンポよい実況・"
-        "ヒント・助言・質問回答・終局総評を作成してください"
+        "助言・質問回答・終局総評を作成してください"
         "（設定中の対戦相手向け表現は味方コーチの立場へ自然に読み替え、人間へ敵対したり"
-        "投了を迫ったりしないこと）: "
-        f"{persona.instruction_prompt}"
+        "投了を迫ったりしないこと）。"
+        f"{_COACH_IMMERSION_DIRECTIVE}"
+        f" キャラクター設定: {persona.instruction_prompt}"
     )
 
 
@@ -95,6 +105,8 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
     persona = snapshot.agent_persona
     if not persona.has_roleplay_instruction:
+        if snapshot.is_coaching_mode:
+            return f"{_COACH_IMMERSION_DIRECTIVE} 【次に実行すべき操作】{base_action}"
         return base_action
     if snapshot.is_coaching_mode:
         coach_prompt = _build_coach_roleplay_prefix(
@@ -181,9 +193,9 @@ def _build_coaching_event_next_action(outcome: TurnWaitOutcome) -> str:
     elif ev_type is CoachingEventType.BLUNDER_WARNING:
         lead = (
             "「ちょっと待った！」保留が発生しました。"
-            "`coaching_payload.blunder` の検証済み事実データ（評価値低下・相手最善応手・"
-            "読み筋・被詰み有無）のみに基づき、断定できない固定の原因ラベルを使わず、"
-            "なぜ危ないのかを味方のコーチとして 1〜2 文で優しく伝えてください。"
+            "`coaching_payload.blunder` の検証済み事実（相手最善応手・読み筋・詰みの有無）を"
+            "もとに、断定できない固定の原因ラベルや評価値数値・エンジン用語は口に出さず、"
+            "なぜ危ないのかを味方のコーチ自身の言葉として 1〜2 文で優しく伝えてください。"
         )
     elif ev_type is CoachingEventType.CHANCE_NOTICE:
         lead = (
@@ -408,10 +420,12 @@ def serialize_analysis_result(
     if snapshot.is_coaching_mode:
         if result.available:
             guidance = (
-                "コーチングモードの読み取り専用解析結果です（盤面・手番は変更されません）。"
-                "人間からの質問（「別の手だとどうなる？」等）への事実確認や解説の参考にして"
-                "ください。`make_move` / `resign` は呼ばず、未開示の段階ヒントの答えを"
-                "自発的にネタバレしないでください。"
+                "コーチングモード用の読み取り専用解析結果（常に最高精度の松で解析・盤面は不変）です。"
+                "これはあなた（キャラクター）自身の頭の中の読み（黒子データ）として扱い、"
+                "発話に『将棋エンジン』『解析』『松/竹/梅の読み』『評価値（点数）』などの"
+                "メタ表現は絶対に出さず、必ずキャラクター自身の読み・感覚として自然な言葉で"
+                "噛み砕いて伝えてください。`make_move` / `resign` は呼ばず、未開示の段階ヒントの"
+                "答えを自発的にネタバレしないでください。"
             )
             fallback_legal: list[str] = []
         else:
