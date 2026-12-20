@@ -395,14 +395,38 @@ def test_main_window_cutin_dismissed_when_game_changed_by_service(
     )
     assert window.check_cutin_overlay.isVisible() is True
 
-    # 別対局へ切り替わったらクリアされる
-    resigned = replace(svc.resign(Participant.HUMAN), revision=base_rev + 2)
-    window._apply_snapshot(resigned)
-    assert window.check_cutin_overlay.isVisible() is False
+    # 可視状態のカットインから直接 start_new_game(force=True) を適用し game_changed 単独クリアを検証
     next_snap = replace(
         svc.start_new_game(human_turn=Turn.SENTE, force=True),
-        revision=base_rev + 3,
+        revision=base_rev + 2,
     )
     window._apply_snapshot(next_snap)
     assert window.check_cutin_overlay.isVisible() is False
+
+    # 終局時（resign）もカットインが確実にクリアされる
+    window._apply_snapshot(
+        _make_check_snapshot(
+            svc,
+            revision=base_rev + 3,
+            attacker_turn=Turn.GOTE,
+            persona=alice,
+        )
+    )
+    assert window.check_cutin_overlay.isVisible() is True
+    resigned = replace(svc.resign(Participant.HUMAN), revision=base_rev + 4)
+    window._apply_snapshot(resigned)
+    assert window.check_cutin_overlay.isVisible() is False
     window.close()
+
+
+def test_cutin_overlay_ignores_show_check_after_shutdown(qtbot: Any) -> None:
+    parent = QWidget()
+    parent.resize(960, 600)
+    qtbot.addWidget(parent)
+    overlay = CheckCutInOverlay(parent, duration_ms=120)
+    parent.show()
+
+    overlay.shutdown()
+    overlay.show_check(get_preset_persona("alice"), attacker_is_human=False)
+    assert overlay.isVisible() is False
+    assert overlay.is_playing is False
