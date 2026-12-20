@@ -333,14 +333,16 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
             ):
                 await session.initialize()
 
-                # STRATEGY 段階（方針 ●○○）: 具体マス・駒・指し手・PV が JSON に一切含まれない
+                # STRATEGY 段階（方針 ●○○）: 自動発話イベントを発火せず、get_game_state のみ厳密マスク提供
                 svc.set_hint_stage(HintStage.STRATEGY)
                 ev_strategy = _extract_payload(
-                    await session.call_tool("wait_for_turn", {"timeout_sec": 2.0})
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 0.05})
                 )
-                assert ev_strategy["status"] == "coaching_event"
-                assert ev_strategy["coaching_event_type"] == "hint_requested"
-                hint_s = ev_strategy["coaching_payload"]["hint"]
+                assert ev_strategy["status"] == "timeout"
+
+                state_s = _extract_payload(await session.call_tool("get_game_state", {}))
+                hint_s = state_s["coaching_context"]["hint"]
+                assert hint_s is not None
                 assert hint_s["stage"] == "strategy"
                 assert hint_s["stage_dots"] == "●○○"
                 for forbidden_key in ("piece_hints_ja", "highlights", "arrows", "candidates"):
@@ -348,20 +350,17 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
                 hint_s_json = json.dumps(hint_s, ensure_ascii=False)
                 for secret in ("7g7f", "7f", "5i6h", "6h", "3c3d", "8h2b+"):
                     assert secret not in hint_s_json
-                assert "ネタバレ" in ev_strategy["next_action"]
-                assert "wait_for_turn" in ev_strategy["next_action"]
 
-                state_s = _extract_payload(await session.call_tool("get_game_state", {}))
-                assert state_s["coaching_context"]["hint"] == hint_s
-
-                # PIECE 段階（駒 ●●○）: 移動元マスのみ、移動先マス・具体手・PV は一切含まれない
+                # PIECE 段階（駒 ●●○）: 自動発話なし・移動元マスのみ、移動先・具体手・PV は一切含まない
                 svc.set_hint_stage(HintStage.PIECE)
                 ev_piece = _extract_payload(
-                    await session.call_tool("wait_for_turn", {"timeout_sec": 2.0})
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 0.05})
                 )
-                assert ev_piece["status"] == "coaching_event"
-                assert ev_piece["coaching_event_type"] == "hint_requested"
-                hint_p = ev_piece["coaching_payload"]["hint"]
+                assert ev_piece["status"] == "timeout"
+
+                state_p = _extract_payload(await session.call_tool("get_game_state", {}))
+                hint_p = state_p["coaching_context"]["hint"]
+                assert hint_p is not None
                 assert hint_p["stage"] == "piece"
                 assert hint_p["stage_dots"] == "●●○"
                 assert "highlights" in hint_p and len(hint_p["highlights"]) >= 1
@@ -371,14 +370,16 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
                 for secret in ("7g7f", "7f", "７六", "5i6h", "6h", "６八", "3c3d", "8h2b+"):
                     assert secret not in hint_p_json
 
-                # ARROW 段階（矢印 ●●●）: 矢印・候補手・読み筋が開示される
+                # ARROW 段階（矢印 ●●●）: 自動発話なしで get_game_state へ矢印・候補手・PV を開示
                 svc.set_hint_stage(HintStage.ARROW)
                 ev_arrow = _extract_payload(
-                    await session.call_tool("wait_for_turn", {"timeout_sec": 2.0})
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 0.05})
                 )
-                assert ev_arrow["status"] == "coaching_event"
-                assert ev_arrow["coaching_event_type"] == "hint_requested"
-                hint_a = ev_arrow["coaching_payload"]["hint"]
+                assert ev_arrow["status"] == "timeout"
+
+                state_a = _extract_payload(await session.call_tool("get_game_state", {}))
+                hint_a = state_a["coaching_context"]["hint"]
+                assert hint_a is not None
                 assert hint_a["stage"] == "arrow"
                 assert hint_a["stage_dots"] == "●●●"
                 assert len(hint_a["arrows"]) >= 1
@@ -692,6 +693,7 @@ async def test_coaching_analyze_position_readonly_and_chat_received() -> None:
     svc = GameApplicationService(
         initial_human_turn=Turn.SENTE,
         initial_persona=get_preset_persona(PERSONA_ID_SEBASTIAN),
+        initial_strength_level=StrengthLevel.TAKE,
         engine_analyzer=engine,
         initial_game_mode=GameMode.COACHING,
     )
@@ -719,18 +721,22 @@ async def test_coaching_analyze_position_readonly_and_chat_received() -> None:
                 assert "analyze_position" in chat_ev["next_action"]
                 assert "make_move" in chat_ev["next_action"]
                 assert "wait_for_turn" in chat_ev["next_action"]
+                assert "メタ表現厳禁" in chat_ev["next_action"]
                 assert chat_ev["agent_persona"]["role"] == "coach"
+                assert "メタ表現厳禁" in chat_ev["agent_persona"]["roleplay_instruction"]
 
-                # analyze_position を事実確認用として読み取り専用で利用可能 (CN-MCP-INV-005)
+                # analyze_position は BOT 強さ（竹）にかかわらず常に松（最高精度）固定で解析される
                 before = svc.get_snapshot()
                 analysis = _extract_payload(
                     await session.call_tool("analyze_position", {"multi_pv": 2})
                 )
                 assert analysis["available"] is True
                 assert analysis["game_mode"] == "coaching"
+                assert analysis["strength_level"] == "matsu"
                 assert analysis["candidates_count"] == 2
                 assert analysis["candidates"][0]["move_usi"] == "7g7f"
                 assert "コーチングモード" in analysis["guidance"]
+                assert "メタ表現" in analysis["guidance"]
                 assert "ネタバレ" in analysis["guidance"]
 
                 after = svc.get_snapshot()

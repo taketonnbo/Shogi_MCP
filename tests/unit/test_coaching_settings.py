@@ -50,8 +50,10 @@ def test_coaching_settings_save_and_load_roundtrip(tmp_path: Path) -> None:
     # 一時ファイル（.tmp）が残留していないこと
     assert list(tmp_path.glob("*.tmp")) == []
 
+    # コーチ側の解析強さは常に賢さ最大（松）固定へ正規化される
     loaded = store.load()
-    assert loaded == expected
+    assert loaded == expected.normalized()
+    assert loaded.coach_strength_level is StrengthLevel.MATSU
     assert store.resolve_support_frequency() is SupportFrequency.HIGH
     assert store.resolve_last_game_mode() is GameMode.COACHING
 
@@ -102,7 +104,8 @@ def test_coaching_settings_sanitizes_unknown_and_mixed_fields(tmp_path: Path) ->
     assert loaded.support_frequency is SupportFrequency.NORMAL
     assert loaded.last_game_mode is GameMode.COACHING
     assert loaded.bot_strength_level is DEFAULT_STRENGTH_LEVEL
-    assert loaded.coach_strength_level is StrengthLevel.UME
+    # 保存 JSON に梅・竹が入っていてもコーチ側解析強さは常に松（最大）固定へ正規化される
+    assert loaded.coach_strength_level is StrengthLevel.MATSU
 
 
 def test_coaching_settings_atomic_save_cleans_up_temp_on_replace_failure(

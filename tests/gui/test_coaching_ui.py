@@ -584,16 +584,20 @@ def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
         qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=2000)
         assert mock_voice.speak.called
 
-        # 「？ 相手の狙いは」ボタンと「相手の狙いは？」クイックチップで INTENT_QUESTION を発行
+        # 「？ 相手の狙いは」ボタンと「相手の狙いは？」クイックチップで
+        # チャットに「あなた」のメッセージとして表示されつつ INTENT_QUESTION を発行する
         assert window.coaching_action_bar.intent_button.isEnabled()
         qtbot.mouseClick(window.coaching_action_bar.intent_button, Qt.MouseButton.LeftButton)
-        QApplication.processEvents()
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 3, timeout=2000)
+        assert window.chat_panel.messages[2].sender is Participant.HUMAN
+        assert window.chat_panel.messages[2].text == "相手の狙いは？"
+
         chip_intent = window.chat_panel.quick_question_buttons[0]
         assert chip_intent.text() == "相手の狙いは？"
         qtbot.mouseClick(chip_intent, Qt.MouseButton.LeftButton)
-        QApplication.processEvents()
-        # 相手の狙い質問は構造化イベント経由とし、チャット重複追記しないこと
-        assert len(window.chat_panel.messages) == 2
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 4, timeout=2000)
+        assert window.chat_panel.messages[3].sender is Participant.HUMAN
+        assert window.chat_panel.messages[3].text == "相手の狙いは？"
 
         # 3. サポート頻度切替（非破壊＋永続化＋チャットチップ＋ブリッジ同期: CN-COACH-006）
         freq_signals: list[object] = []

@@ -251,18 +251,20 @@ def test_coaching_opening_human_gote_bot_plays_first_move() -> None:
 
 
 def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
-    """段階ヒントの循環・同一局面キャッシュ再利用・STRATEGY/PIECE マスク保持を検証する."""
+    """段階ヒントの循環・キャッシュ再利用・マスク保持・松固定・キャラ無発話を検証する."""
     engine = FakeEngineAnalyzer(handler=_default_handler)
     svc = GameApplicationService(
         initial_human_turn=Turn.SENTE,
         initial_game_mode=GameMode.COACHING,
+        initial_strength_level=StrengthLevel.UME,
+        coach_strength_level=StrengthLevel.UME,
         engine_analyzer=engine,
     )
     try:
         events: list[GameEvent] = []
         svc.subscribe(events.append)
 
-        # OFF -> STRATEGY (初回解析実行)
+        # OFF -> STRATEGY (初回解析は BOT 強さにかかわらず常に松固定で実行)
         s1 = svc.cycle_hint()
         assert s1.coaching_state is not None
         assert s1.coaching_state.hint_stage is HintStage.STRATEGY
@@ -273,20 +275,17 @@ def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
         assert s1.coaching_state.coaching_stats.hint_count == 1
         calls_after_first = len(engine.calls)
         assert calls_after_first == 1
+        assert engine.calls[0].strength_level is StrengthLevel.MATSU
 
-        # wait_for_agent_turn の COACHING_EVENT でも STRATEGY 段階の具体手がマスクされていること
-        wait1 = svc.wait_for_agent_turn(timeout=1.0)
-        assert wait1.status is TurnWaitStatus.COACHING_EVENT
-        assert wait1.coaching_event_type is CoachingEventType.HINT_REQUESTED
-        assert wait1.coaching_payload is not None
-        hint_dict1 = wait1.coaching_payload["hint"]
-        assert isinstance(hint_dict1, dict)
+        # ヒント切替は盤面・チップ表示で完結し、MCP コーチを自動発話起床させない
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+        hint_dict1 = s1.coaching_state.staged_hint.to_dict()
         assert hint_dict1["stage"] == "strategy"
         assert "arrows" not in hint_dict1
         assert "candidates" not in hint_dict1
         assert "highlights" not in hint_dict1
 
-        # STRATEGY -> PIECE (キャッシュ再利用でエンジン追加呼び出し 0)
+        # STRATEGY -> PIECE (キャッシュ再利用でエンジン追加呼び出し 0・自動発話なし)
         s2 = svc.cycle_hint()
         assert len(engine.calls) == calls_after_first
         assert s2.coaching_state is not None
@@ -296,17 +295,13 @@ def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
         assert s2.coaching_state.staged_hint.arrows == ()
         assert s2.coaching_state.staged_hint.candidates == ()
         assert s2.coaching_state.coaching_stats.hint_count == 1
-
-        wait2 = svc.wait_for_agent_turn(timeout=1.0)
-        assert wait2.status is TurnWaitStatus.COACHING_EVENT
-        assert wait2.coaching_payload is not None
-        hint_dict2 = wait2.coaching_payload["hint"]
-        assert isinstance(hint_dict2, dict)
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+        hint_dict2 = s2.coaching_state.staged_hint.to_dict()
         assert hint_dict2["stage"] == "piece"
         assert "arrows" not in hint_dict2
         assert "candidates" not in hint_dict2
 
-        # PIECE -> ARROW (キャッシュ再利用でエンジン追加呼び出し 0、矢印と候補手を開示)
+        # PIECE -> ARROW (キャッシュ再利用でエンジン追加呼び出し 0、矢印と候補手を開示・自動発話なし)
         s3 = svc.cycle_hint()
         assert len(engine.calls) == calls_after_first
         assert s3.coaching_state is not None
@@ -314,13 +309,10 @@ def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
         assert s3.coaching_state.staged_hint is not None
         assert len(s3.coaching_state.staged_hint.arrows) >= 1
         assert len(s3.coaching_state.staged_hint.candidates) >= 1
-
-        wait3 = svc.wait_for_agent_turn(timeout=1.0)
-        assert wait3.status is TurnWaitStatus.COACHING_EVENT
-        assert wait3.coaching_payload is not None
-        hint_dict3 = wait3.coaching_payload["hint"]
-        assert isinstance(hint_dict3, dict)
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+        hint_dict3 = s3.coaching_state.staged_hint.to_dict()
         assert hint_dict3["stage"] == "arrow"
+        assert isinstance(hint_dict3["arrows"], list)
         assert len(hint_dict3["arrows"]) >= 1
 
         # ARROW -> OFF
@@ -330,6 +322,7 @@ def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
         assert s4.coaching_state.hint_stage is HintStage.OFF
         assert s4.coaching_state.staged_hint is None
         assert any(e.kind is GameEventKind.HINT_UPDATED for e in events)
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
     finally:
         svc.shutdown()
 
@@ -657,14 +650,26 @@ def test_ask_intent_support_frequency_persistence_and_proactive_strategy(tmp_pat
         assert "arrows" not in proactive_payload
         assert "candidates" not in proactive_payload
 
-        # 相手の狙い質問 -> INTENT_QUESTION イベント配信
-        svc.ask_opponent_intent("この3四歩の狙いは？")
+        # 相手の狙い質問 -> 人間チャットへ記録されつつ INTENT_QUESTION のみ 1 回配信（二重起床なし）
+        snap_intent = svc.ask_opponent_intent("この3四歩の狙いは？")
+        assert len(snap_intent.chat_messages) == 1
+        assert snap_intent.chat_messages[-1].sender is Participant.HUMAN
+        assert snap_intent.chat_messages[-1].text == "この3四歩の狙いは？"
+        assert any(e.kind is GameEventKind.CHAT_ADDED for e in events)
+
         w_intent = svc.wait_for_agent_turn(timeout=1.0)
         assert w_intent.status is TurnWaitStatus.COACHING_EVENT
         assert w_intent.coaching_event_type is CoachingEventType.INTENT_QUESTION
         assert w_intent.coaching_payload is not None
         assert w_intent.coaching_payload["bot_move_usi"] == "3c3d"
         assert w_intent.coaching_payload["question"] == "この3四歩の狙いは？"
+        # CHAT_RECEIVED として二重起床しないこと
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # コーチ側解析 (analyze_current_position) は BOT 強さにかかわらず常に松固定であること
+        svc.set_strength_level(StrengthLevel.UME)
+        _, analyzed = svc.analyze_current_position(multi_pv=2)
+        assert analyzed.strength_level is StrengthLevel.MATSU
 
         # 「控えめ」へ切り替えると先回り方針案内が消え、盤面は非破壊
         snap_low = svc.set_support_frequency(SupportFrequency.LOW)
@@ -1104,26 +1109,19 @@ def test_pending_events_discarded_on_blunder_resolution_undo_and_hint_cycling() 
         )
         assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
 
-        # 3. 段階ヒントを STRATEGY -> PIECE -> ARROW 連続切替すると最新段階 1 件のみ配信される
+        # 3. 段階ヒントを STRATEGY -> PIECE -> ARROW 連続切替しても MCP 待機イベントは積まない
         svc.cycle_hint()  # STRATEGY
         svc.cycle_hint()  # PIECE
         svc.cycle_hint()  # ARROW
-        out_hint = svc.wait_for_agent_turn(timeout=1.0)
-        assert out_hint.status is TurnWaitStatus.COACHING_EVENT
-        assert out_hint.coaching_event_type is CoachingEventType.HINT_REQUESTED
-        assert out_hint.coaching_payload is not None
-        hint_dict = out_hint.coaching_payload["hint"]
-        assert isinstance(hint_dict, dict)
-        assert hint_dict["stage"] == "arrow"
         assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
 
-        # 4. ヒント開示後に即 OFF へ戻すと未配信 HINT_REQUESTED も破棄される
+        # 4. ヒント開示後に OFF へ戻しても未配信イベントなし
         svc.set_hint_stage(HintStage.OFF)
         svc.set_hint_stage(HintStage.STRATEGY)
         svc.set_hint_stage(HintStage.OFF)
         assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
 
-        # 5. 待った時は過去局面の HINT_REQUESTED / INTENT_QUESTION を破棄し MOVE_UNDONE のみ届く
+        # 5. 待った時は過去局面の INTENT_QUESTION を破棄し MOVE_UNDONE のみ届く
         svc.set_hint_stage(HintStage.STRATEGY)
         svc.ask_opponent_intent("直前手の狙いは？")
         svc.undo_last_human_turn()
@@ -1133,7 +1131,7 @@ def test_pending_events_discarded_on_blunder_resolution_undo_and_hint_cycling() 
         assert out_after_undo.coaching_event_type is CoachingEventType.MOVE_UNDONE
         assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
 
-        # 6. 人間着手時に前局面の未配信 HINT_REQUESTED が破棄され、最新 BOT 解説のみ届く
+        # 6. 人間着手時に前局面の未配信イベントが破棄され、最新 BOT 解説のみ届く
         svc.set_hint_stage(HintStage.STRATEGY)
         svc.apply_move(Participant.HUMAN, "7g7f")
         assert svc.wait_for_coaching_idle(timeout=3.0)
