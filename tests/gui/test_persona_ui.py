@@ -520,10 +520,11 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
     from datetime import UTC, datetime
 
     from shogi_mcp.domain import ChatMessage, Participant
-    from shogi_mcp.gui import ChatPanel
+    from shogi_mcp.gui import ChatPanel, build_app_stylesheet
 
     alice = get_preset_persona(PERSONA_ID_ALICE)
     panel = ChatPanel(initial_persona=alice)
+    panel.setStyleSheet(build_app_stylesheet())
     qtbot.addWidget(panel)
     panel.show()
 
@@ -562,9 +563,8 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
 
     # 長すぎるカスタム名でも幅 300px で動的省略され最小幅を超過しないこと
     from shogi_mcp.application import build_custom_persona, get_default_persona
-    from shogi_mcp.gui import PersonaProfileDialog, build_app_stylesheet
+    from shogi_mcp.gui import PersonaProfileDialog
 
-    panel.setStyleSheet(build_app_stylesheet())
     long_custom = build_custom_persona(
         CustomPersonaConfig(display_name="とてもとても長いカスタムキャラクター名テスト")
     )
@@ -611,3 +611,82 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
     svc.apply_move(Participant.HUMAN, "7g7f")
     qtbot.wait(30)
     assert call_count == 0
+
+
+def test_fullname_personas_layout_cards_profile_chat_captured_and_cutin(qtbot: Any) -> None:
+    """フルネーム化 3 キャラの各 UI（カード・詳細・プロフィール・チャット等）表示崩れなしを検証."""
+    from shogi_mcp.gui import (
+        ChatPanel,
+        PersonaProfileDialog,
+        build_app_stylesheet,
+    )
+    from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
+
+    expected_short_labels = {
+        PERSONA_ID_ALICE: "アリス",
+        PERSONA_ID_SEBASTIAN: "セバスチャン",
+        PERSONA_ID_KANADE: "かなで",
+    }
+    expected_full_names = {
+        PERSONA_ID_ALICE: "アリス・白鷺",
+        PERSONA_ID_SEBASTIAN: "セバスチャン・桐生",
+        PERSONA_ID_KANADE: "如月 かなで",
+    }
+
+    # 1. 通常・コンパクト双方の 5 択カード短縮ラベルと詳細パネルのフルネーム整合
+    for compact in (False, True):
+        selector = PersonaSelectorWidget(compact=compact)
+        selector.setStyleSheet(build_app_stylesheet())
+        qtbot.addWidget(selector)
+        selector.resize(520 if compact else 720, 320)
+        selector.show()
+        for preset in list_preset_personas():
+            qtbot.mouseClick(selector.persona_buttons[preset.persona_id], Qt.MouseButton.LeftButton)
+            btn = selector.persona_buttons[preset.persona_id]
+            assert btn.text() == expected_short_labels[preset.persona_id]
+            assert selector.detail_name_label.text() == expected_full_names[preset.persona_id]
+            assert selector.detail_subtitle_label.text() == preset.subtitle
+            assert selector.detail_profile_label.text() == preset.profile_text
+            assert btn.width() >= btn.sizeHint().width()
+
+    # 2. プロフィールモーダルのウィンドウタイトル・見出し・肩書き・立ち絵サイズ整合
+    for preset in list_preset_personas():
+        dlg = PersonaProfileDialog(preset)
+        dlg.setStyleSheet(build_app_stylesheet())
+        qtbot.addWidget(dlg)
+        dlg.show()
+        assert dlg.windowTitle() == f"{expected_full_names[preset.persona_id]} — プロフィール"
+        assert dlg.name_label.text() == expected_full_names[preset.persona_id]
+        assert dlg.subtitle_label.text() == preset.subtitle
+        assert dlg.standing_label.width() == 220
+        assert dlg.standing_label.height() == 294
+
+    # 3. 狭幅チャットパネル（300px）での省略・最小幅・アクセシビリティ名整合
+    panel = ChatPanel()
+    panel.setStyleSheet(build_app_stylesheet())
+    qtbot.addWidget(panel)
+    panel.resize(300, 500)
+    panel.show()
+    for preset in list_preset_personas():
+        panel.set_persona(preset)
+        full_name = expected_full_names[preset.persona_id]
+        assert panel.minimumSizeHint().width() <= 300
+        assert panel.header_persona_button.accessibleName() == f"{full_name} のプロフィールを表示"
+        header_text = panel.header_persona_button.text()
+        assert header_text == full_name or header_text.endswith("…")
+
+    # 4. 相手駒台ヘッダーと王手カットインサブテキストのフルネーム表示整合
+    for preset in list_preset_personas():
+        full_name = expected_full_names[preset.persona_id]
+        svc = GameApplicationService(initial_persona=preset)
+        win = ShogiMainWindow(svc)
+        qtbot.addWidget(win)
+        assert full_name in win.agent_captured_widget.title_text
+        assert full_name in win.agent_captured_widget.toolTip()
+
+        overlay = CheckCutInOverlay(win)
+        qtbot.addWidget(overlay)
+        overlay.show_check(preset, attacker_is_human=False)
+        assert overlay.has_standing_portrait is True
+        assert overlay._resolve_subtitle_text() == f"{full_name}の王手"
+        overlay.shutdown()
