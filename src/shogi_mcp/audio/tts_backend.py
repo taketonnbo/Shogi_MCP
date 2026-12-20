@@ -49,6 +49,17 @@ KOKORO_VOICES_FILENAME = "voices-v1.0.bin"
 KOKORO_SAMPLE_RATE = 24000
 MAX_PHONEME_LENGTH = 510
 
+# ボイス出力ラウドネス正規化・ソフトリミッティング定数 (CN-AUD-003)
+# Kokoro 実モデル全 5 日本語ボイスの生出力は全体 RMS 約 -20.6〜-21.6 dBFS
+# （jm_kumo は生最大ピーク +0.85 dBFS でクリップ発生）。
+# BGM 5 曲は -16.00 LUFS 統一済み・SE 9 音はアクティブ RMS 約 -14.8〜-19.9 dBFS のため、
+# 全体 RMS を -15.0 dBFS 目標へ正規化しつつ -1.0 dBFS 上限の tanh ソフトリミッタで保護する。
+VOICE_TARGET_RMS = 0.1778  # -15.0 dBFS (10 ** (-15.0 / 20.0))
+VOICE_PEAK_CEILING = 0.89125  # -1.0 dBFS (10 ** (-1.0 / 20.0))
+VOICE_SOFT_LIMITER_KNEE = 0.65  # -3.7 dBFS（未満は完全線形透過）
+VOICE_SILENCE_RMS_FLOOR = 1e-4  # -80.0 dBFS（無音・極小ノイズ過剰増幅防止フロア）
+VOICE_MAX_GAIN = 4.0  # +12.0 dB（過剰増幅防止ゲイン上限）
+
 
 @dataclass(frozen=True)
 class VoiceOption:
@@ -584,16 +595,48 @@ def _split_phoneme_batches(phonemes: str, max_len: int = MAX_PHONEME_LENGTH) -> 
     return batches
 
 
-def _float_pcm_to_wav_bytes(samples: Any, sample_rate: int = KOKORO_SAMPLE_RATE) -> bytes:
-    """float32 波形配列（-1.0〜1.0）を 16bit モノラル WAV バイト列へ変換する."""
+def _normalize_and_limit_pcm(
+    samples: Any,
+    *,
+    target_rms: float = VOICE_TARGET_RMS,
+    peak_ceiling: float = VOICE_PEAK_CEILING,
+    knee: float = VOICE_SOFT_LIMITER_KNEE,
+    silence_floor: float = VOICE_SILENCE_RMS_FLOOR,
+    max_gain: float = VOICE_MAX_GAIN,
+) -> Any:
+    """float 波形を目標 RMS へ正規化し、C1 連続 tanh ソフトリミッタで上限保護する."""
     import numpy as np
 
-    arr = np.asarray(samples, dtype=np.float32).ravel()
+    arr = np.asarray(samples, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return arr.astype(np.float32)
+
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms >= silence_floor:
+        gain = min(target_rms / rms, max_gain)
+        arr = arr * gain
+
+    safe_knee = min(knee, peak_ceiling)
+    headroom = peak_ceiling - safe_knee
+    mag = np.abs(arr)
+    over = mag > safe_knee
+    if np.any(over) and headroom > 0.0:
+        excess = (mag[over] - safe_knee) / headroom
+        arr = arr.copy()
+        arr[over] = np.sign(arr[over]) * (safe_knee + headroom * np.tanh(excess))
+
+    return np.clip(arr, -peak_ceiling, peak_ceiling).astype(np.float32)
+
+
+def _float_pcm_to_wav_bytes(samples: Any, sample_rate: int = KOKORO_SAMPLE_RATE) -> bytes:
+    """float32 波形配列を RMS 正規化・ソフトリミットし 16bit モノラル WAV バイト列へ変換する."""
+    import numpy as np
+
+    arr = _normalize_and_limit_pcm(samples)
     if arr.size == 0:
         return b""
-    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
-    clipped = np.clip(arr, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype(np.int16)
+    pcm16 = (arr * 32767.0).astype(np.int16)
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
