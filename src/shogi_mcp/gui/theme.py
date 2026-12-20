@@ -893,6 +893,7 @@ def build_app_stylesheet() -> str:
         background-color: {t["persona-card-selected-bg"]};
         color: {t["status-connected-text"]};
         border: 2px solid {t["accent-primary"]};
+        padding: 7px 5px;
     }}
     QPushButton[btnRole="personaCard"][selected="true"]:hover {{
         background-color: {t["persona-card-selected-hover"]};
