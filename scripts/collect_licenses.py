@@ -61,6 +61,10 @@ REQUIRED_SE_FILENAMES: tuple[str, ...] = (
     "se_chat_receive.wav",
     "se_game_over.wav",
 )
+REQUIRED_TTS_MODEL_FILENAMES: tuple[str, ...] = (
+    "kokoro-v1.0.int8.onnx",
+    "voices-v1.0.bin",
+)
 
 _LICENSE_FILE_PREFIXES: tuple[str, ...] = (
     "license",
@@ -323,8 +327,9 @@ def generate_license_bundle(
         "  Original procedurally synthesized assets licensed under the MIT License.",
         "- Built-in TTS Model - Kokoro-82M (kokoro-v1.0.int8.onnx / voices-v1.0.bin):",
         "  Licensed under Apache-2.0 (https://huggingface.co/hexgrad/Kokoro-82M).",
-        "  Optionally bundled in shogi_mcp/assets/audio/tts/ or placed by the user in",
-        "  %APPDATA%\\Shogi_MCP\\tts\\. Packages with GPL-3.0 transitive dependencies",
+        "  Bundled in release builds under shogi_mcp/assets/audio/tts/ (fetched with",
+        "  SHA-256 verification) or placed by the user in %APPDATA%\\Shogi_MCP\\tts\\.",
+        "  Packages with GPL-3.0 transitive dependencies",
         "  (kokoro-onnx [MIT], misaki [Apache-2.0]) and GPL-licensed packages",
         "  (phonemizer, espeakng-loader) are NOT used; Shogi_MCP runs direct ONNX",
         "  inference via onnxruntime (MIT), numpy, pyopenjtalk-plus (MIT),",
@@ -351,6 +356,7 @@ def verify_distribution_dir(
     *,
     require_executables: bool = False,
     require_audio_assets: bool = False,
+    require_tts_models: bool = False,
 ) -> list[str]:
     """配布ディレクトリのライセンス同梱・音声アセット同梱・除外モジュール未混入を検証する."""
     errors: list[str] = []
@@ -402,7 +408,7 @@ def verify_distribution_dir(
         errors.append(f"音声アセットライセンス表記が不足しています: {AUDIO_ASSETS_NOTICE_FILENAME}")
     else:
         audio_notice_body = audio_notice_file.read_text(encoding="utf-8", errors="replace")
-        for marker in ("Suno", "Kokoro-82M", "Apache-2.0", "MIT"):
+        for marker in ("Suno", "NOT covered", "Kokoro-82M", "Apache-2.0", "MIT"):
             if marker not in audio_notice_body:
                 errors.append(f"{AUDIO_ASSETS_NOTICE_FILENAME} に {marker} の表記がありません。")
 
@@ -429,6 +435,15 @@ def verify_distribution_dir(
             )
             if not has_qt_multimedia:
                 errors.append("PySide6.QtMultimedia バイナリが配布ディレクトリに見当たりません。")
+
+    if require_tts_models:
+        tts_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "tts"
+        for fname in REQUIRED_TTS_MODEL_FILENAMES:
+            model_file = tts_dir / fname
+            if not model_file.is_file():
+                errors.append(f"必須内蔵 TTS モデルが不足しています: {fname}")
+            elif model_file.stat().st_size == 0:
+                errors.append(f"必須内蔵 TTS モデルが空ファイルです: {fname}")
 
     for path in dist_dir.rglob("*"):
         if not path.is_file():
@@ -477,6 +492,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--require-tts-models",
+        action="store_true",
+        help=(
+            "--verify-dir 検証時に内蔵 TTS モデル"
+            "（kokoro-v1.0.int8.onnx / voices-v1.0.bin）の非空同梱を必須とする"
+        ),
+    )
+    parser.add_argument(
         "--project-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
@@ -502,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             args.verify_dir,
             require_executables=args.require_executables,
             require_audio_assets=args.require_audio_assets,
+            require_tts_models=args.require_tts_models,
         )
         if errors:
             print("[FAIL] 配布ディレクトリ検証に失敗しました:")
