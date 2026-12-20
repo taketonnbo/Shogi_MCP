@@ -177,8 +177,12 @@ _STANDALONE_GIN_RE = re.compile(r"(?<![水白金黄])銀(?![行貨河色座メ�
 # 残った先後手記号・空白正規化
 _TURN_SYMBOLS_RE = re.compile(r"[▲△☗☖]+")
 _MULTI_SPACE_RE = re.compile(r"[\s　]+")
+_INLINE_SPACE_RE = re.compile(r"[^\S\n]+")
+_MULTI_NEWLINE_RE = re.compile(r"\n+")
+_SPACE_AROUND_NEWLINE_RE = re.compile(r" *\n *")
 _ELLIPSIS_RE = re.compile(r"(?:…{2,}|\.{3,})")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([、。！？,.\!\?])")
+_INLINE_SPACE_BEFORE_PUNCT_RE = re.compile(r"[^\S\n]+([、。！？,.\!\?])")
 
 
 def _replace_move_match(match: re.Match[str]) -> str:
@@ -198,12 +202,13 @@ def _replace_move_match(match: re.Match[str]) -> str:
     return f"{coord_reading}{piece_reading}{suffix_reading}"
 
 
-def normalize_for_tts(text: str) -> str:
+def normalize_for_tts(text: str, *, preserve_newlines: bool = False) -> str:
     """発話テキストを内蔵 TTS 向けに正規化・読み補正する.
 
     - URL・Markdown 装飾・コードブロック・絵文字・不要記号を除去する
     - 指し手表記（例: `▲７六歩` → `ななろくふ`, `△２二角成` → `にーにーかくなり`）を変換する
     - 将棋専門用語（`香車`, `桂馬`, `銀`, `王手`, `詰み`, `投了`, `千日手` 等）を補正する
+    - `preserve_newlines=True` 指定時は行区切り `\\n` を保持し、後段の文境界分割へ引き渡す
     """
     if not text:
         return ""
@@ -232,8 +237,14 @@ def normalize_for_tts(text: str) -> str:
     s = _TURN_SYMBOLS_RE.sub("", s)
     s = _EMOJI_AND_SYMBOL_RE.sub(" ", s)
     s = _ELLIPSIS_RE.sub("、", s)
-    s = _MULTI_SPACE_RE.sub(" ", s)
-    s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+    if preserve_newlines:
+        s = _INLINE_SPACE_RE.sub(" ", s)
+        s = _INLINE_SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+        s = _SPACE_AROUND_NEWLINE_RE.sub("\n", s)
+        s = _MULTI_NEWLINE_RE.sub("\n", s)
+    else:
+        s = _MULTI_SPACE_RE.sub(" ", s)
+        s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
     s = s.strip()
 
     # 句読点や記号しか残っていない場合は発話なしとして空文字を返す

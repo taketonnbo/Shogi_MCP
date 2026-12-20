@@ -403,6 +403,14 @@ class ShogiMainWindow(QMainWindow):
         self._sync_audio_mute_buttons()
         self._apply_snapshot(service.get_snapshot())
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=0)
+        # 初期表示の描画完了後にバックグラウンドで TTS ウォームアップを開始（非ブロッキング）
+        QTimer.singleShot(150, self, self._trigger_tts_warmup)
+
+    def _trigger_tts_warmup(self) -> None:
+        """ウィンドウ稼働中のみ TTS バックエンドの非ブロッキング事前ロードを起動する."""
+        if self._closed_once:
+            return
+        self._voice_controller.warmup()
 
     def _init_audio_manager(
         self,

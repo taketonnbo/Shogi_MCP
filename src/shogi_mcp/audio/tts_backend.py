@@ -463,6 +463,60 @@ _HEPBURN_IPA: dict[str, str] = {
 _SUTEGANA = frozenset("ぁぃぅぇぉゃゅょゎ")
 _PUNCT_SURFACE_KEYS = frozenset("。、，？！「」『』：；（）《》〜～—…・")
 _CHUNK_SPLIT_RE = re.compile(r"(?<=[.!?])|(?<=,)")
+_SENTENCE_ITEM_RE = re.compile(r"[^。！？!?\n]+(?:[。！？!?]+[」』”\")）]*)?")
+_NON_SPEECH_CHARS_RE = re.compile(r"[\s。、，．.,！？!?「」『』“”\"'()（）《》：；;:—～〜…・]+")
+_WARMUP_DUMMY_TEXT = "あ。"
+
+
+def split_tts_sentences(text: str) -> list[str]:
+    """読み補正済みテキストを句点・感嘆符・疑問符等の文境界で分割する.
+
+    - 連続する終止符（例: `！？`）や閉じ括弧（例: `」`）は直前の文へ保持する。
+    - 空白や記号のみの断片は除外し、読み上げ可能な文のみを元の順序で返す。
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    raw_parts = _SENTENCE_ITEM_RE.findall(stripped)
+    sentences: list[str] = []
+    for part in raw_parts:
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if not _NON_SPEECH_CHARS_RE.sub("", candidate):
+            continue
+        sentences.append(candidate)
+    if not sentences:
+        return [stripped] if _NON_SPEECH_CHARS_RE.sub("", stripped) else []
+    return sentences
+
+
+def _build_session_options(ort_module: Any) -> Any | None:
+    """実測結果に基づき CPU 推論向けの `onnxruntime.SessionOptions` を構築する."""
+    session_options_cls = getattr(ort_module, "SessionOptions", None)
+    if session_options_cls is None:
+        return None
+    opts = session_options_cls()
+    opt_level_enum = getattr(ort_module, "GraphOptimizationLevel", None)
+    if opt_level_enum is not None and hasattr(opt_level_enum, "ORT_ENABLE_ALL"):
+        opts.graph_optimization_level = opt_level_enum.ORT_ENABLE_ALL
+    exec_mode_enum = getattr(ort_module, "ExecutionMode", None)
+    if exec_mode_enum is not None and hasattr(exec_mode_enum, "ORT_SEQUENTIAL"):
+        opts.execution_mode = exec_mode_enum.ORT_SEQUENTIAL
+    opts.inter_op_num_threads = 1
+    opts.intra_op_num_threads = 0  # ORT が物理コア数に応じて最適スレッド数を自動選択
+    add_config = getattr(opts, "add_session_config_entry", None)
+    if callable(add_config):
+        # ビジーウェイト spinning を無効化し、レイテンシ改善と
+        # GUI/MCP/エンジン共存時の CPU 占有抑制を両立する
+        try:
+            add_config("session.intra_op.allow_spinning", "0")
+        except Exception as exc:
+            logger.warning(
+                "ONNX Runtime セッション設定の適用をスキップしました: %s",
+                exc,
+            )
+    return opts
 
 
 def _katakana_to_hiragana(text: str) -> str:
@@ -686,6 +740,7 @@ class KokoroOnnxTtsBackend:
         self._lock = threading.Lock()
         self._loaded = False
         self._load_failed = False
+        self._warmed_up = False
         self._session: Any = None
         self._voices: Any = None
         self._voice_cache: dict[str, Any] = {}
@@ -743,10 +798,18 @@ class KokoroOnnxTtsBackend:
                 np = importlib.import_module("numpy")
                 pyopenjtalk = importlib.import_module("pyopenjtalk")
 
-                session = ort.InferenceSession(
-                    str(paths.model_path),
-                    providers=["CPUExecutionProvider"],
-                )
+                session_options = _build_session_options(ort)
+                if session_options is not None:
+                    session = ort.InferenceSession(
+                        str(paths.model_path),
+                        sess_options=session_options,
+                        providers=["CPUExecutionProvider"],
+                    )
+                else:
+                    session = ort.InferenceSession(
+                        str(paths.model_path),
+                        providers=["CPUExecutionProvider"],
+                    )
                 voices = np.load(str(paths.voices_path))
                 embedded = _extract_embedded_vocab(session)
                 if embedded:
@@ -873,6 +936,36 @@ class KokoroOnnxTtsBackend:
             logger.warning("内蔵 TTS 音声合成に失敗したためスキップします: %s", exc)
             return b""
 
+    def warmup(self) -> bool:
+        """モデル・ボイス・OpenJTalk を事前ロードし、極短ダミー推論で初回ラグを解消する.
+
+        - モデル欠損・ロード失敗・例外発生時は例外を送出せず False を返す。
+        - 二重実行（複数回・複数スレッド呼び出し）は抑止し、2 回目以降は即 True を返す。
+        """
+        if not self.is_available():
+            return False
+        if not self._ensure_loaded():
+            return False
+
+        with self._lock:
+            if self._warmed_up:
+                return True
+            if not self._loaded or self._openjtalk is None:
+                return False
+            try:
+                phonemes = japanese_to_kokoro_phonemes(_WARMUP_DUMMY_TEXT, self._openjtalk)
+                batches = _split_phoneme_batches(phonemes, MAX_PHONEME_LENGTH)
+                if batches:
+                    tokens = self._tokenize(batches[0])
+                    if tokens:
+                        self._infer_batch(tokens, DEFAULT_VOICE_ID, DEFAULT_VOICE_SPEED)
+                self._warmed_up = True
+                logger.info("内蔵 TTS のウォームアップが完了しました。")
+                return True
+            except Exception as exc:
+                logger.warning("内蔵 TTS のウォームアップに失敗したためスキップします: %s", exc)
+                return False
+
     def close(self) -> None:
         """保持している ONNX セッション・ボイスリソースを安全に解放する."""
         with self._lock:
@@ -883,3 +976,4 @@ class KokoroOnnxTtsBackend:
             self._openjtalk = None
             self._np = None
             self._loaded = False
+            self._warmed_up = False
