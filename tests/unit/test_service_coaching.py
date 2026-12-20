@@ -758,3 +758,285 @@ def test_chance_notice_and_endgame_review_highlights_integration() -> None:
         svc.shutdown()
 
 
+def test_normal_mode_protection_and_coaching_agent_move_resign_rejection() -> None:
+    """通常対局でのコーチング操作拒否と、コーチング中でのエージェント着手/投了拒否を検証する."""
+    # 1. 通常対局モードでは待った・おまかせ・ヒント・保留操作・質問を拒否 (CN-COACH-INV-001)
+    normal_svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.NORMAL,
+    )
+    try:
+        assert normal_svc.get_snapshot().coaching_state is None
+        normal_svc.apply_move(Participant.HUMAN, "7g7f")
+        normal_svc.apply_move(Participant.AGENT, "3c3d")
+
+        with pytest.raises(UndoNotAllowedError):
+            normal_svc.undo_last_human_turn()
+        with pytest.raises(CoachingActionNotAllowedError):
+            normal_svc.execute_proxy_move()
+        with pytest.raises(CoachingActionNotAllowedError):
+            normal_svc.cycle_hint()
+        with pytest.raises(CoachingActionNotAllowedError):
+            normal_svc.undo_pending_blunder()
+        with pytest.raises(CoachingActionNotAllowedError):
+            normal_svc.confirm_pending_blunder()
+        with pytest.raises(CoachingActionNotAllowedError):
+            normal_svc.ask_opponent_intent()
+    finally:
+        normal_svc.shutdown()
+
+    # 2. コーチングモードではエージェントの apply_move / resign を拒否し
+    #    TURN_ARRIVED も返さない (CN-COACH-INV-003)
+    coach_svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        auto_start_bot=False,
+        engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+    )
+    try:
+        before = coach_svc.get_snapshot()
+        with pytest.raises(CoachingActionNotAllowedError) as move_exc:
+            coach_svc.apply_move(Participant.AGENT, "7g7f")
+        assert move_exc.value.code == "coaching_mode_move_not_allowed"
+
+        with pytest.raises(CoachingActionNotAllowedError) as resign_exc:
+            coach_svc.resign(Participant.AGENT)
+        assert resign_exc.value.code == "coaching_mode_resign_not_allowed"
+
+        assert coach_svc.get_snapshot().position == before.position
+        assert coach_svc.get_snapshot().result is None
+
+        # BOT 手番であっても wait_for_agent_turn は TURN_ARRIVED を返さずタイムアウトする
+        wait_out = coach_svc.wait_for_agent_turn(timeout=0.05)
+        assert wait_out.status is TurnWaitStatus.TIMEOUT
+
+        # 終局後のコーチング操作も GameAlreadyFinishedError で拒否
+        coach_svc.resign(Participant.HUMAN)
+        with pytest.raises(GameAlreadyFinishedError):
+            coach_svc.cycle_hint()
+        with pytest.raises(GameAlreadyFinishedError):
+            coach_svc.execute_proxy_move()
+    finally:
+        coach_svc.shutdown()
+
+
+def test_engine_failure_timeout_illegal_move_fallback_and_safe_shutdown() -> None:
+    """エンジン例外・非合法手・タイムアウト時の安全フォールバックとシャットダウン回収を検証する."""
+
+    # 1. 例外送出エンジン -> クラッシュせず合法手フォールバック＋エラー通知
+    def failing_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del position, strength_level, multi_pv
+        raise RuntimeError("simulated engine crash")
+
+    svc_crash = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=failing_handler),
+    )
+    try:
+        assert svc_crash.wait_for_coaching_idle(timeout=3.0)
+        snap = svc_crash.get_snapshot()
+        assert snap.position.move_number == 1
+        assert snap.current_participant is Participant.HUMAN
+        assert snap.coaching_state is not None
+        assert snap.coaching_state.bot_error_message is not None
+        snap.position.validate_piece_conservation()
+
+        w_err = svc_crash.wait_for_agent_turn(timeout=1.0)
+        assert w_err.status is TurnWaitStatus.COACHING_EVENT
+        assert w_err.coaching_event_type is CoachingEventType.BOT_ERROR
+    finally:
+        svc_crash.shutdown()
+
+    # 2. 非合法手を返すエンジン -> 合法手へ安全フォールバック
+    def illegal_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        return _make_result(
+            position,
+            moves=[("1a9i", 100, None, ("1a9i",))],
+            strength_level=strength_level,
+        )
+
+    svc_illegal = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=illegal_handler),
+    )
+    try:
+        assert svc_illegal.wait_for_coaching_idle(timeout=3.0)
+        snap = svc_illegal.get_snapshot()
+        assert snap.position.move_number == 1
+        assert snap.coaching_state is not None
+        assert snap.coaching_state.bot_error_message is not None
+        snap.position.validate_piece_conservation()
+    finally:
+        svc_illegal.shutdown()
+
+    # 3. シャットダウン時にブロック中ワーカー・エンジンがハングせず安全回収されること
+    entered = threading.Event()
+    cancelled = threading.Event()
+
+    class BlockingCancelEngine(FakeEngineAnalyzer):
+        def analyze(
+            self,
+            position: Position,
+            *,
+            strength_level: StrengthLevel,
+            multi_pv: int = 3,
+            movetime_ms: int | None = None,
+            timeout_sec: float = 10.0,
+        ) -> EngineAnalysisResult:
+            del position, multi_pv, movetime_ms, timeout_sec
+            entered.set()
+            cancelled.wait(timeout=3.0)
+            return EngineAnalysisResult(
+                available=False,
+                strength_level=strength_level,
+                error_code="cancelled",
+                error_message="cancelled",
+            )
+
+        def cancel_current_analysis(self) -> None:
+            super().cancel_current_analysis()
+            cancelled.set()
+
+    blocking_engine = BlockingCancelEngine()
+    svc_shutdown = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=blocking_engine,
+    )
+    assert entered.wait(timeout=2.0)
+    svc_shutdown.shutdown()
+    assert svc_shutdown.is_shutdown()
+    assert blocking_engine.cancel_count >= 1
+    assert blocking_engine.close_count == 1
+    assert svc_shutdown.wait_for_agent_turn(timeout=0.5).status is TurnWaitStatus.SERVER_SHUTDOWN
+
+
+def test_coaching_wait_chat_restart_and_new_game_discards_inflight_bot() -> None:
+    """コーチング待機でのチャット・新規対局通知と、新規対局による進行中 BOT 思考破棄を検証する."""
+    bot_entered = threading.Event()
+    bot_release = threading.Event()
+
+    def slow_first_game_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        if position.move_number == 1 and position.turn is Turn.GOTE and not bot_release.is_set():
+            bot_entered.set()
+            bot_release.wait(timeout=3.0)
+            return _make_result(
+                position, moves=[("8c8d", 0, None, ("8c8d",))], strength_level=strength_level
+            )
+        return _default_handler(position, strength_level, 1)
+
+    engine = FakeEngineAnalyzer(handler=slow_first_game_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=engine,
+    )
+    try:
+        # 1. コーチング中の人間チャット -> CHAT_RECEIVED (コーチ専任ガイダンス付き)
+        svc.send_chat(Participant.HUMAN, "序盤のコツを教えてください")
+        w_chat = svc.wait_for_agent_turn(timeout=1.0)
+        assert w_chat.status is TurnWaitStatus.CHAT_RECEIVED
+        assert "make_move" in w_chat.reason
+        assert len(w_chat.recent_human_messages) == 1
+
+        # 2. BOT 思考中に新規対局 (force=True) を開始 -> 旧世代 BOT 結果が破棄されること
+        old_game_id = svc.get_snapshot().game_id
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert bot_entered.wait(timeout=2.0)
+
+        restarted = svc.start_new_game(
+            human_turn=Turn.SENTE,
+            force=True,
+            game_mode=GameMode.COACHING,
+            support_frequency=SupportFrequency.NORMAL,
+        )
+        assert restarted.game_id == old_game_id + 1
+        assert restarted.position.move_number == 0
+
+        bot_release.set()
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        assert svc.get_snapshot().game_id == restarted.game_id
+        assert svc.get_snapshot().position.move_number == 0
+
+        # 旧 game_id で待機していたエージェントには GAME_RESTARTED が返ること
+        w_restart = svc.wait_for_agent_turn(timeout=1.0, expected_game_id=old_game_id)
+        assert w_restart.status is TurnWaitStatus.GAME_RESTARTED
+        assert w_restart.snapshot.game_mode is GameMode.COACHING
+        assert "コーチ専任" in w_restart.reason
+    finally:
+        bot_release.set()
+        svc.shutdown()
+
+
+def test_proxy_move_fallback_and_offline_standalone_session() -> None:
+    """エンジン利用不可時の 1手おまかせフォールバックと MCP 未接続オフライン完結を検証する."""
+
+    def unavailable_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del position, multi_pv
+        return EngineAnalysisResult(
+            available=False,
+            strength_level=strength_level,
+            error_code="timeout",
+            error_message="mock timeout",
+        )
+
+    svc_fallback = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=unavailable_handler),
+    )
+    try:
+        snap_proxy = svc_fallback.execute_proxy_move()
+        assert snap_proxy.position.move_number == 1
+        assert snap_proxy.coaching_state is not None
+        assert snap_proxy.coaching_state.coaching_stats.proxy_move_count == 1
+        assert snap_proxy.coaching_state.bot_error_message is not None
+        assert svc_fallback.wait_for_coaching_idle(timeout=3.0)
+        snap_after = svc_fallback.get_snapshot()
+        assert snap_after.position.move_number == 2
+        snap_after.position.validate_piece_conservation()
+    finally:
+        svc_fallback.shutdown()
+
+    # MCP 未接続（wait_for_agent_turn を一切呼ばない）で全基本操作が完結すること (CN-COACH-002)
+    svc_offline = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+    )
+    try:
+        svc_offline.cycle_hint()
+        svc_offline.apply_move(Participant.HUMAN, "7g7f")
+        assert svc_offline.wait_for_coaching_idle(timeout=3.0)
+        svc_offline.execute_proxy_move()
+        assert svc_offline.wait_for_coaching_idle(timeout=3.0)
+        svc_offline.undo_last_human_turn()
+        snap_end = svc_offline.resign(Participant.HUMAN)
+        assert snap_end.is_finished
+        assert snap_end.coaching_state is not None
+        assert snap_end.coaching_state.coaching_stats.hint_count == 1
+        assert snap_end.coaching_state.coaching_stats.proxy_move_count == 1
+        assert snap_end.coaching_state.coaching_stats.undo_count == 1
+        assert svc_offline.get_match_summary() is not None
+    finally:
+        svc_offline.shutdown()
