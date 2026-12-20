@@ -17,8 +17,11 @@ from build_installer import (
     read_project_version,
 )
 from collect_licenses import (
+    AUDIO_ASSETS_NOTICE_FILENAME,
     EXCLUDED_DISTRIBUTION_NAMES,
+    REQUIRED_BGM_FILENAMES,
     REQUIRED_QT_LGPL_FILES,
+    REQUIRED_SE_FILENAMES,
     collect_runtime_distributions,
     generate_license_bundle,
     normalize_dist_name,
@@ -35,7 +38,7 @@ def test_collect_runtime_distributions_includes_extras_and_excludes_dev_and_webe
     dists = collect_runtime_distributions("shogi-mcp")
     names = {normalize_dist_name(d.metadata.get("Name") or "") for d in dists}
 
-    # 必須ランタイム依存および mcp -> pyjwt[crypto] 経由の推移依存が含まれること
+    # 必須ランタイム依存および mcp -> pyjwt[crypto] 経由・TTS 推移依存が含まれること
     for required in (
         "pyside6",
         "pyside6-essentials",
@@ -46,6 +49,13 @@ def test_collect_runtime_distributions_includes_extras_and_excludes_dev_and_webe
         "cryptography",
         "cffi",
         "pycparser",
+        "onnxruntime",
+        "numpy",
+        "pyopenjtalk-plus",
+        "sudachipy",
+        "sudachidict-core",
+        "protobuf",
+        "flatbuffers",
     ):
         assert required in names, f"{required} がランタイム依存一覧に見つかりません"
 
@@ -69,6 +79,11 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     assert "PySide6" in notice_text
     assert "cryptography" in notice_text.lower()
     assert "--onedir" in notice_text
+    assert "Suno" in notice_text
+    assert "NOT covered by the MIT License" in notice_text
+    assert "procedurally synthesized" in notice_text
+    assert "Kokoro-82M" in notice_text
+    assert "Apache-2.0" in notice_text
 
     # LGPL-3.0 Section 4(b) 必須の原文ファイルが同梱されていること
     for fname, title, version in REQUIRED_QT_LGPL_FILES:
@@ -76,6 +91,16 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
         assert fpath.is_file()
         body = fpath.read_text(encoding="utf-8")
         assert title in body and version in body
+
+    # 音声アセット・Kokoro-82M 表記ファイルが同梱されていること
+    audio_notice = dist_dir / "licenses" / "audio-assets" / AUDIO_ASSETS_NOTICE_FILENAME
+    assert audio_notice.is_file()
+    audio_notice_text = audio_notice.read_text(encoding="utf-8")
+    assert "Suno Pro" in audio_notice_text
+    assert "NOT covered by the Shogi_MCP source code MIT License" in audio_notice_text
+    assert "MIT License" in audio_notice_text
+    assert "Kokoro-82M" in audio_notice_text
+    assert "Apache License, Version 2.0" in audio_notice_text
 
     assert verify_distribution_dir(dist_dir, require_executables=False) == []
 
@@ -89,6 +114,29 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     (dist_dir / "shogi-mcp-bridge.exe").write_bytes(b"stub")
     (dist_dir / "shogi-mcp-engine.exe").write_bytes(b"stub")
     assert verify_distribution_dir(dist_dir, require_executables=True) == []
+
+    # require_audio_assets=True で BGM/SE と QtMultimedia の同梱検証が動作する
+    audio_errors = verify_distribution_dir(
+        dist_dir, require_executables=True, require_audio_assets=True
+    )
+    assert any("bgm_home.ogg" in e for e in audio_errors)
+    assert any("se_move_normal.wav" in e for e in audio_errors)
+    assert any("QtMultimedia" in e for e in audio_errors)
+
+    bgm_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "bgm"
+    se_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "se"
+    pyside_dir = dist_dir / "_internal" / "PySide6"
+    bgm_dir.mkdir(parents=True)
+    se_dir.mkdir(parents=True)
+    pyside_dir.mkdir(parents=True)
+    for fname in REQUIRED_BGM_FILENAMES:
+        (bgm_dir / fname).write_bytes(b"ogg")
+    for fname in REQUIRED_SE_FILENAMES:
+        (se_dir / fname).write_bytes(b"wav")
+    (pyside_dir / "Qt6Multimedia.dll").write_bytes(b"dll")
+    assert (
+        verify_distribution_dir(dist_dir, require_executables=True, require_audio_assets=True) == []
+    )
 
 
 def test_verify_distribution_dir_detects_missing_texts_dirs_and_forbidden_paths(
@@ -128,7 +176,13 @@ def test_verify_distribution_dir_detects_missing_texts_dirs_and_forbidden_paths(
     lgpl_errors = verify_distribution_dir(dist_dir)
     assert any("LGPL-3.0-only.txt" in e for e in lgpl_errors)
 
-    # 3. 本体 LICENSE 欠損検知
+    # 3. 音声アセットライセンス表記欠損検知
+    audio_notice = dist_dir / "licenses" / "audio-assets" / AUDIO_ASSETS_NOTICE_FILENAME
+    audio_notice.unlink()
+    audio_notice_errors = verify_distribution_dir(dist_dir)
+    assert any(AUDIO_ASSETS_NOTICE_FILENAME in e for e in audio_notice_errors)
+
+    # 4. 本体 LICENSE 欠損検知
     (dist_dir / "LICENSE").unlink()
     missing_errors = verify_distribution_dir(dist_dir)
     assert any("LICENSE" in e for e in missing_errors)
@@ -157,7 +211,18 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "qpdf.dll",
         "_filter_toc",
         "shogi_mcp/assets/personas",
+        "shogi_mcp/assets/audio/bgm",
+        "shogi_mcp/assets/audio/se",
+        "shogi_mcp/assets/audio/tts",
+        "kokoro-v1.0.int8.onnx",
+        "voices-v1.0.bin",
+        "onnxruntime",
+        "pyopenjtalk",
+        "sudachipy",
+        "sudachidict_core",
         "GUI_DATAS",
+        "GUI_BINARIES",
+        "GUI_HIDDEN_IMPORTS",
         'name="Shogi_MCP"',
         'name="shogi-mcp-bridge"',
         "shogi-mcp-engine.exe",
@@ -165,6 +230,14 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "COLLECT(",
     ):
         assert token in spec_text, f"shogi_mcp.spec に {token} が見当たりません"
+
+    # PySide6.QtMultimedia が EXCLUDED_MODULES に含まれていないこと (PR #108 申し送り)
+    import re
+
+    excluded_match = re.search(r"EXCLUDED_MODULES\s*=\s*\[(.*?)\]", spec_text, re.DOTALL)
+    assert excluded_match is not None
+    assert '"PySide6.QtMultimedia"' not in excluded_match.group(1)
+    assert "'PySide6.QtMultimedia'" not in excluded_match.group(1)
 
     personas_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "personas"
     for fname in (
@@ -176,6 +249,12 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "kanade_avatar.png",
     ):
         assert (personas_dir / fname).is_file(), f"同梱アセットが欠落しています: {fname}"
+
+    audio_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "audio"
+    for fname in REQUIRED_BGM_FILENAMES:
+        assert (audio_dir / "bgm" / fname).is_file(), f"同梱 BGM が欠落しています: {fname}"
+    for fname in REQUIRED_SE_FILENAMES:
+        assert (audio_dir / "se" / fname).is_file(), f"同梱 SE が欠落しています: {fname}"
 
     iss_text = iss_path.read_text(encoding="utf-8")
     for token in (
