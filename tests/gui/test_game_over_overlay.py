@@ -348,11 +348,13 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     assert overlay.is_review_waiting is True
     assert overlay._loading_timer.isActive()
 
-    # 狭小幅 (700x600) でも見切れないこと
+    # 狭小幅 (700x600) でも見切れず、長文になりやすい次レベル挑戦ボタンへ十分な幅配分があること
     parent.resize(700, 600)
     qtbot.wait(20)
     assert overlay.card.width() <= parent.width()
     assert overlay.card.minimumSizeHint().width() <= parent.width()
+    assert overlay.rematch_next_level_button.width() > overlay.rematch_low_support_button.width()
+    assert overlay.rematch_next_level_button.toolTip().strip()
 
     # 0 件時は空カードを出さず控えめな案内を表示する
     overlay.show_result(
@@ -384,6 +386,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     assert "引き分け（松 BOT と熱戦）" in overlay.headline_label.text()
     assert "如月 かなで" in overlay.coaching_tag_subtitle_label.text()
     assert overlay.rematch_next_level_button.text() == "もう一度「松 BOT（上級）」に挑戦 →"
+    assert "松 BOT" in overlay.rematch_next_level_button.toolTip()
 
     # 4 操作ボタンのシグナル発火確認
     qtbot.mouseClick(overlay.rematch_low_support_button, Qt.MouseButton.LeftButton)

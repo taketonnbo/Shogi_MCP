@@ -666,3 +666,124 @@ def test_normal_mode_game_over_overlay_non_regression_e2e(qtbot: Any) -> None:
     finally:
         window.close()
         service.shutdown()
+
+
+def test_coaching_e2e_preview_boundary_out_of_range_and_async_review_update(
+    qtbot: Any,
+) -> None:
+    """プレビュー範囲外 move_index ガードおよびプレビュー中の総評到着／タイムアウト復帰を検証."""
+    analyzer = _ScriptedAnalyzer(
+        lambda pos, lv, mpv: _pick_legal_fallback(
+            pos, lv, mpv, ("7g7f",) if pos.turn is Turn.SENTE else ("3c3d",)
+        )
+    )
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        initial_persona=alice,
+        engine_analyzer=analyzer,
+    )
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+    )
+    mock_audio, mock_voice = _build_mock_audio_and_voice()
+    window = ShogiMainWindow(
+        service,
+        mcp_info=connected_info,
+        audio_manager=mock_audio,
+        voice_controller=mock_voice,
+        confirm_callback=lambda _p, _t, _m: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 2 手進めて終局（MCP 接続状態のため応答待ちローディングで開始）
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2
+                and service.get_snapshot().current_participant is Participant.HUMAN
+            ),
+            timeout=3000,
+        )
+        finished = service.resign(Participant.HUMAN)
+        qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+
+        overlay = window.game_over_overlay
+        assert overlay.is_review_waiting is True
+
+        # 1. 範囲外 move_index（負値・手数超過）はプレビューへ遷移せず安全に無視されること
+        for invalid_idx in (-1, len(finished.move_history) + 1):
+            overlay.highlight_preview_requested.emit(invalid_idx)
+            QApplication.processEvents()
+            assert overlay.isVisible()
+            assert not window.board_widget.is_preview_mode
+            assert not window.preview_return_bar.isVisible()
+            assert service.get_snapshot().sfen == finished.sfen
+
+        # 2. プレビュー中に MCP 総評が到着しても勝手に再表示されず、「振り返りへ戻る」で反映される
+        overlay.highlight_preview_requested.emit(1)
+        assert not overlay.isVisible()
+        assert window.board_widget.is_preview_mode is True
+        assert window.preview_return_bar.isVisible()
+
+        arrived_review = "プレビュー中に届いたコーチからの総評ですわ！"
+        service.send_chat(Participant.AGENT, arrived_review)
+        qtbot.waitUntil(lambda: overlay.current_review_text == arrived_review, timeout=3000)
+        # 勝手にオーバーレイを再表示しない
+        assert not overlay.isVisible()
+        assert window.board_widget.is_preview_mode is True
+
+        qtbot.mouseClick(window.preview_return_bar.return_button, Qt.MouseButton.LeftButton)
+        assert overlay.isVisible()
+        assert not window.board_widget.is_preview_mode
+        assert not window.preview_return_bar.isVisible()
+        assert overlay.is_review_waiting is False
+        assert overlay.current_review_text == arrived_review
+
+        # 3. プレビュー中のタイムアウトでも勝手に再表示されず、「振り返りへ戻る」で定型総評を表示
+        window.start_coaching_rematch(
+            support_frequency=SupportFrequency.NORMAL,
+            strength_level=StrengthLevel.TAKE,
+            human_turn=Turn.SENTE,
+        )
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2
+                and service.get_snapshot().current_participant is Participant.HUMAN
+            ),
+            timeout=3000,
+        )
+        finished2 = service.resign(Participant.HUMAN)
+        qtbot.waitUntil(lambda: overlay.isVisible(), timeout=3000)
+        assert overlay.is_review_waiting is True
+
+        overlay.highlight_preview_requested.emit(1)
+        assert not overlay.isVisible()
+        assert window.board_widget.is_preview_mode is True
+
+        window._review_fallback_timer.stop()
+        window._on_review_fallback_timeout()
+        expected_fallback = get_coaching_post_game_fallback_comment(
+            alice,
+            finished2.result,
+            human_turn=Turn.SENTE,
+        )
+        assert not overlay.isVisible()
+        assert overlay.is_review_waiting is False
+        assert overlay.current_review_text == expected_fallback
+
+        qtbot.mouseClick(window.preview_return_bar.return_button, Qt.MouseButton.LeftButton)
+        assert overlay.isVisible()
+        assert not window.board_widget.is_preview_mode
+        assert overlay.current_review_text == expected_fallback
+    finally:
+        window.close()
+        service.shutdown()
