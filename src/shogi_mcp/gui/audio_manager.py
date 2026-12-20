@@ -293,7 +293,9 @@ class AudioManager(QObject):
         ):
             self._pending_bgm = (track_id, loop, clamped_fade)
             self._start_fade(
-                target=0.0, duration_ms=max(100, clamped_fade // 2), phase="fade_out_switch"
+                target=0.0,
+                duration_ms=max(25, clamped_fade // 2),
+                phase="fade_out_switch",
             )
             return True
 
@@ -397,7 +399,7 @@ class AudioManager(QObject):
             path = self.resolve_bgm_path(track_id)
             if path is not None:
                 self._activate_bgm_track(
-                    track_id, path, loop=loop, fade_in_ms=max(100, full_fade // 2)
+                    track_id, path, loop=loop, fade_in_ms=max(25, full_fade // 2)
                 )
             else:
                 self._finish_bgm_stop()
@@ -420,9 +422,6 @@ class AudioManager(QObject):
             logger.warning("未知の効果音 ID が指定されました: %s", se_id)
             return False
         if self._settings.se_muted or self._settings.effective_se_volume <= 0.0:
-            return False
-        if self.resolve_se_path(se_id) is None:
-            logger.warning("効果音ファイルが見つからないためスキップします: %s", se_id)
             return False
 
         effect = self._se_effects.get(se_id)
@@ -477,6 +476,8 @@ class AudioManager(QObject):
             self._is_voice_playing = True
             self.set_ducking(True)
             self._voice_player.play()
+            if not self._is_voice_playing:
+                return False
             self.voice_started.emit()
             return True
         except Exception as exc:
@@ -487,28 +488,29 @@ class AudioManager(QObject):
             self.set_ducking(False)
             return False
 
-    def stop_voice(self) -> None:
-        """再生中ボイスを即時停止し、一時ファイル削除とダッキング解除を行う."""
+    def _release_voice_resources(self, *, stop_player: bool) -> bool:
+        """Voice 再生状態・ソース URL・一時 WAV・ダッキングを一括解放する."""
         was_playing = self._is_voice_playing
         self._is_voice_playing = False
         if self._voice_player is not None:
             with contextlib.suppress(Exception):
-                self._voice_player.stop()
+                if stop_player:
+                    self._voice_player.stop()
                 self._voice_player.setSource(QUrl())
         old_path = self._voice_temp_path
         self._voice_temp_path = None
         _remove_file_quietly(old_path)
         self.set_ducking(False)
-        if was_playing:
+        return was_playing
+
+    def stop_voice(self) -> None:
+        """再生中ボイスを即時停止し、一時ファイル削除とダッキング解除を行う."""
+        if self._release_voice_resources(stop_player=True):
             self.voice_finished.emit()
 
     def _on_voice_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         if state == QMediaPlayer.PlaybackState.StoppedState and self._is_voice_playing:
-            self._is_voice_playing = False
-            old_path = self._voice_temp_path
-            self._voice_temp_path = None
-            _remove_file_quietly(old_path)
-            self.set_ducking(False)
+            self._release_voice_resources(stop_player=False)
             self.voice_finished.emit()
 
     def _on_voice_error(self, _error: QMediaPlayer.Error, error_string: str) -> None:
