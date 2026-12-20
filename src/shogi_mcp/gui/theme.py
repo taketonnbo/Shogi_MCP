@@ -190,10 +190,41 @@ def build_app_stylesheet() -> str:
         border-radius: 14px;
     }}
 
+    QFrame[panelRole="overlayCardRich"] {{
+        background-color: {t["surface-elevated"]};
+        border: 2px solid {t["board-frame-accent"]};
+        border-radius: 14px;
+    }}
+
+    QFrame[panelRole="overlayPortrait"] {{
+        background: qlineargradient(
+            x1: 0, y1: 0, x2: 0, y2: 1,
+            stop: 0 {t["cutin-band-bg"]},
+            stop: 0.55 {t["cutin-band-washi"]},
+            stop: 1 {t["cutin-band-bg"]}
+        );
+        border-top-left-radius: 12px;
+        border-bottom-left-radius: 12px;
+        border-right: 1px solid {t["cutin-gold"]};
+    }}
+
     QFrame[panelRole="overlayMeta"] {{
         background-color: {t["surface-subtle"]};
         border: 1px solid {t["border-subtle"]};
         border-radius: 10px;
+    }}
+
+    QFrame[panelRole="overlayCommentCard"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-left: 3px solid {t["cutin-gold"]};
+        border-radius: 10px;
+    }}
+
+    QScrollArea[scrollRole="overlayCommentScroll"],
+    QScrollArea[scrollRole="overlayCommentScroll"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
     }}
 
     QFrame[panelRole="chatPanel"] {{
@@ -457,6 +488,77 @@ def build_app_stylesheet() -> str:
         color: {t["text-secondary"]};
         font-size: 13px;
         background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayPortraitSubtitle"] {{
+        color: {t["cutin-gold-bright"]};
+        font-size: 11px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayPortraitName"] {{
+        color: {t["cutin-text"]};
+        font-size: 16px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayCommentText"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayWaitingText"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayWaitingHint"] {{
+        color: {t["text-muted"]};
+        font-size: 11px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="overlayLoadingDot"] {{
+        color: {t["border-default"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="overlayLoadingDot"][active="true"] {{
+        color: {t["cutin-gold"]};
+    }}
+
+    QPushButton[btnRole="overlayVoice"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 12px;
+        padding: 3px 10px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="overlayVoice"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+    }}
+    QPushButton[btnRole="overlayVoice"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="overlayVoice"][playing="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+    }}
+    QPushButton[btnRole="overlayVoice"][playing="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+    }}
+    QPushButton[btnRole="overlayVoice"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
     }}
 
     /* 3 段階接続ステータスカード・ホームバナー（緑／琥珀／赤） */
