@@ -464,3 +464,77 @@ def test_draw_result_plays_lose_bgm_oneshot(qtbot: Any, tmp_path: Path) -> None:
     )
     window._apply_snapshot(draw_snap)
     assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_LOSE, False)
+
+
+def test_game_over_se_suppressed_on_home_and_played_once_on_game_view(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    window, svc, audio, _store = _make_window(qtbot, tmp_path)
+    assert window.is_home_view_active
+    audio.se_calls.clear()
+    audio.bgm_calls.clear()
+
+    # ホーム画面表示中に終局しても SE_GAME_OVER は鳴らず、フラグも消費されない
+    finished = svc.resign(Participant.AGENT)
+    window._apply_snapshot(finished)
+    window._on_game_finished(finished)
+    assert SE_GAME_OVER not in audio.se_calls
+
+    # 対局画面へ切り替えたタイミングで 1 回だけ SE_GAME_OVER が鳴り、勝利 BGM に切り替わる
+    window.show_game_view()
+    assert audio.se_calls.count(SE_GAME_OVER) == 1
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_WIN, False)
+
+    # _on_game_finished の重複呼び出しや再表示でも二重再生されない
+    window._on_game_finished(finished)
+    window.show_home_view()
+    window.show_game_view()
+    assert audio.se_calls.count(SE_GAME_OVER) == 1
+
+
+def test_chat_receive_se_suppressed_on_home_view(qtbot: Any, tmp_path: Path) -> None:
+    window, svc, audio, _store = _make_window(qtbot, tmp_path)
+    assert window.is_home_view_active
+    audio.se_calls.clear()
+
+    msg = svc.send_chat(Participant.AGENT, "ホーム滞在中のテスト発言")
+    snap = svc.get_snapshot()
+    window._current_snapshot = snap
+    window._on_chat_added(msg)
+    assert SE_CHAT_RECEIVE not in audio.se_calls
+
+
+def test_slider_volume_change_debounces_and_flushes_save(qtbot: Any, tmp_path: Path) -> None:
+    window, _svc, audio, store = _make_window(qtbot, tmp_path)
+    qtbot.mouseClick(window.home_view.audio_settings_button, Qt.MouseButton.LeftButton)
+    dialog = window.active_audio_settings_dialog
+    assert isinstance(dialog, AudioSettingsDialog)
+
+    with patch.object(store, "save", wraps=store.save) as mock_save:
+        # 連続ドラッグを模擬: AudioManager には即時反映され、ファイル保存はデバウンスされる
+        dialog.bgm_slider.setValue(40)
+        dialog.bgm_slider.setValue(45)
+        dialog.bgm_slider.setValue(55)
+        assert audio.settings.bgm_volume == pytest.approx(0.55)
+        assert mock_save.call_count == 0
+
+        # スライダー解放で即座に 1 回だけフラッシュ保存される
+        dialog.bgm_slider.sliderReleased.emit()
+        assert mock_save.call_count == 1
+        assert store.load().bgm_volume == pytest.approx(0.55)
+
+        # さらに変更してダイアログを閉じたときも確実にフラッシュ保存される
+        dialog.se_slider.setValue(25)
+        assert mock_save.call_count == 1
+        dialog.accept()
+        assert mock_save.call_count == 2
+        assert store.load().se_volume == pytest.approx(0.25)
+
+
+def test_theme_checkbox_preserves_native_indicator() -> None:
+    from shogi_mcp.gui import build_app_stylesheet
+
+    qss = build_app_stylesheet()
+    assert "QCheckBox::indicator" not in qss
+    assert "QCheckBox {" in qss
+    assert "QCheckBox:disabled {" in qss
