@@ -189,3 +189,48 @@ def test_persona_selector_custom_voice_controls_and_preview_signal(qtbot: Any) -
 
     qtbot.mouseClick(selector.preview_voice_button, Qt.MouseButton.LeftButton)
     assert previews == [(VOICE_ID_JF_NEZUMI, 1.2)]
+
+
+def test_voice_controller_shutdown_guards_close_on_timeout_and_external_pool(qtbot: Any) -> None:
+    from PySide6.QtCore import QThreadPool
+
+    class _ClosableMockBackend(_MockTtsBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_count = 0
+
+        def close(self) -> None:
+            self.close_count += 1
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+
+        # 1. 所有プールで waitForDone(1500) が False（タイムアウト）の場合は close() しない
+        backend_timeout = _ClosableMockBackend()
+        ctrl_timeout = VoiceController(audio, tts_backend=backend_timeout)
+        with (
+            patch.object(ctrl_timeout._thread_pool, "clear"),
+            patch.object(ctrl_timeout._thread_pool, "waitForDone", return_value=False),
+        ):
+            ctrl_timeout.shutdown()
+        assert backend_timeout.close_count == 0
+
+        # 2. 外部注入プール利用時は clear() / waitForDone() / close() を呼ばない
+        ext_pool = QThreadPool()
+        backend_ext = _ClosableMockBackend()
+        ctrl_ext = VoiceController(audio, tts_backend=backend_ext, thread_pool=ext_pool)
+        with (
+            patch.object(ext_pool, "clear") as mock_clear,
+            patch.object(ext_pool, "waitForDone") as mock_wait,
+        ):
+            ctrl_ext.shutdown()
+        mock_clear.assert_not_called()
+        mock_wait.assert_not_called()
+        assert backend_ext.close_count == 0
+
+        # 3. 所有プールで waitForDone() が True の場合のみ close() が 1 回呼ばれる
+        backend_ok = _ClosableMockBackend()
+        ctrl_ok = VoiceController(audio, tts_backend=backend_ok)
+        ctrl_ok.shutdown()
+        assert backend_ok.close_count == 1
+        audio.shutdown()

@@ -96,6 +96,19 @@ def test_hiragana_to_kokoro_ipa_and_openjtalk_integration() -> None:
     assert "," in phonemes
     assert "!" in phonemes
 
+    # pyopenjtalk が pron="、" に潰す記号類も surface 優先で正しく変換されること
+    assert japanese_to_kokoro_phonemes("あ。い。", pyopenjtalk) == "a. i."
+    assert japanese_to_kokoro_phonemes("「あ」", pyopenjtalk) == "“a”"
+    assert japanese_to_kokoro_phonemes("『あ』", pyopenjtalk) == "“a”"
+    assert japanese_to_kokoro_phonemes("あ…い", pyopenjtalk) == "a … i"
+    assert japanese_to_kokoro_phonemes("あ〜い", pyopenjtalk) == "a — i"
+    assert japanese_to_kokoro_phonemes("あ：い", pyopenjtalk) == "a: i"
+    assert japanese_to_kokoro_phonemes("あ；い", pyopenjtalk) == "a; i"
+    assert japanese_to_kokoro_phonemes("あ（い）", pyopenjtalk) == "a (i)"
+    assert japanese_to_kokoro_phonemes("あ・い", pyopenjtalk) == "a i"
+    assert japanese_to_kokoro_phonemes("あ？い！", pyopenjtalk) == "a? i!"
+    assert japanese_to_kokoro_phonemes("あ、い", pyopenjtalk) == "a, i"
+
 
 class _FakeInputMeta:
     def __init__(self, name: str, type_str: str) -> None:
@@ -135,13 +148,16 @@ class _FakeOrtSession:
 
 
 class _FakeVoices:
-    def __init__(self) -> None:
+    def __init__(self, *, shape: tuple[int, ...] = (128, 1, 4)) -> None:
         self.files = [VOICE_ID_JF_ALPHA, VOICE_ID_JM_KUMO]
         self.closed = False
+        self.access_counts: dict[str, int] = {}
+        self._shape = shape
 
     def __getitem__(self, key: str) -> np.ndarray:
+        self.access_counts[key] = self.access_counts.get(key, 0) + 1
         val = 1.0 if key == VOICE_ID_JF_ALPHA else 2.0
-        return np.full((128, 1, 4), val, dtype=np.float32)
+        return np.full(self._shape, val, dtype=np.float32)
 
     def close(self) -> None:
         self.closed = True
@@ -215,8 +231,51 @@ def test_kokoro_backend_mocked_lazy_load_and_wav_generation(tmp_path: Path) -> N
     assert float(created_sessions[0].calls[-1]["style"].ravel()[0]) == pytest.approx(1.0)
     assert float(created_sessions[0].calls[-1]["speed"][0]) == pytest.approx(1.6)
 
+    # 同一話者への連続推論でも .npz キャッシュにより __getitem__ は 1 回のみ
+    assert backend.synthesize("もう一度", VOICE_ID_JM_KUMO, 1.0)
+    assert fake_voices.access_counts[VOICE_ID_JM_KUMO] == 1
+    assert fake_voices.access_counts[VOICE_ID_JF_ALPHA] == 1
+
     backend.close()
     assert fake_voices.closed is True
+    assert backend._voice_cache == {}
+
+
+def test_kokoro_backend_reshapes_1d_style_vector_to_2d(tmp_path: Path) -> None:
+    model_file = tmp_path / KOKORO_MODEL_FILENAME
+    voices_file = tmp_path / KOKORO_VOICES_FILENAME
+    model_file.write_bytes(b"onnx-stub")
+    voices_file.write_bytes(b"npz-stub")
+    paths = TtsModelPaths(model_file, voices_file, source="test")
+
+    created_sessions: list[_FakeOrtSession] = []
+    fake_voices = _FakeVoices(shape=(128, 4))
+
+    class _FakeOrtModule:
+        @staticmethod
+        def InferenceSession(path: str, providers: list[str]) -> _FakeOrtSession:
+            sess = _FakeOrtSession(path, providers)
+            created_sessions.append(sess)
+            return sess
+
+    def _fake_import(name: str) -> Any:
+        if name == "onnxruntime":
+            return _FakeOrtModule
+        if name == "numpy":
+            return np
+        if name == "pyopenjtalk":
+            return _FakeOpenJTalk
+        raise ImportError(name)
+
+    backend = KokoroOnnxTtsBackend(model_paths=paths)
+    with (
+        patch("shogi_mcp.audio.tts_backend.importlib.import_module", side_effect=_fake_import),
+        patch("numpy.load", return_value=fake_voices),
+    ):
+        assert backend.synthesize("▲７六歩", VOICE_ID_JF_ALPHA, 1.0)
+
+    assert created_sessions[0].calls[0]["style"].shape == (1, 4)
+    backend.close()
 
 
 def test_kokoro_backend_load_failure_disables_gracefully(tmp_path: Path) -> None:
