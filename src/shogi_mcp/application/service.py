@@ -11,11 +11,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from shogi_mcp.application.events import (
+    DEFAULT_RECENT_MOVES_LIMIT,
     GameEvent,
     GameEventKind,
     GameSnapshot,
+    MatchSummary,
     TurnWaitOutcome,
     TurnWaitStatus,
+    build_match_summary,
 )
 from shogi_mcp.application.persona import AgentPersona, get_default_persona
 from shogi_mcp.domain import (
@@ -149,6 +152,15 @@ class GameApplicationService:
         """現在の対局スナップショットをスレッド安全に取得する."""
         with self._lock:
             return self._build_snapshot_locked()
+
+    def get_match_summary(
+        self,
+        *,
+        recent_moves_limit: int = DEFAULT_RECENT_MOVES_LIMIT,
+    ) -> MatchSummary | None:
+        """終局済み対局の軽量サマリーを非破壊・スレッド安全に取得する."""
+        snapshot = self.get_snapshot()
+        return build_match_summary(snapshot, recent_moves_limit=recent_moves_limit)
 
     def get_persona(self) -> AgentPersona:
         """現在設定されている AI エージェントキャラクターをスレッド安全に取得する."""
