@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from mcp.client.session import ClientSession
@@ -33,8 +34,11 @@ from shogi_mcp.application import (
 )
 from shogi_mcp.domain import (
     Game,
+    GameEndReason,
     GameMode,
+    GameResult,
     Move,
+    Participant,
     Position,
     Turn,
     apply_move,
@@ -459,3 +463,419 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
     finally:
         svc_drop.shutdown()
 
+
+async def test_coaching_bot_commentary_proactive_chance_intent_and_chat() -> None:
+    """BOT 解説（手厚い先回り）・チャンス到来・相手の狙い質問・チャット応答フローを検証する."""
+
+    def handler(pos: Position, lvl: StrengthLevel, mpv: int) -> EngineAnalysisResult:
+        del mpv
+        if pos.move_number == 0:
+            return _make_analysis(pos, moves=[("7g7f", 20, None, ("7g7f",))], strength_level=lvl)
+        if pos.move_number == 1:
+            return _make_analysis(
+                pos,
+                moves=[("3c3d", -20, None, ("3c3d", "2g2f"))],
+                strength_level=lvl,
+            )
+        # BOT の 3c3d 後、人間側スコアが +520 cp へ急上昇 -> チャンス到来！
+        if pos.move_number == 2:
+            return _make_analysis(
+                pos,
+                moves=[
+                    ("8h2b+", 520, None, ("8h2b+", "3a2b")),
+                    ("5i6h", 480, None, ("5i6h", "8c8d")),
+                ],
+                strength_level=lvl,
+            )
+        if pos.move_number == 3:
+            # 2g2f 後も人間有利（後手視点 -500 = 人間視点 +500）を維持し大悪手保留を発動させない
+            return _make_analysis(
+                pos,
+                moves=[("8c8d", -500, None, ("8c8d", "2g2f"))],
+                strength_level=lvl,
+            )
+        return _make_analysis(
+            pos,
+            moves=[("2f2e", 510, None, ("2f2e", "8d8e"))],
+            strength_level=lvl,
+        )
+
+    engine = FakeEngineAnalyzer(handler=handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_persona=get_preset_persona(PERSONA_ID_ALICE),
+        engine_analyzer=engine,
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.HIGH,
+    )
+    try:
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+
+                # 1. 人間着手 -> BOT 応手 -> CHANCE_NOTICE（proactive_strategy_hint 付き）受信
+                wait_task = asyncio.create_task(
+                    session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                )
+                await asyncio.sleep(0.05)
+                svc.apply_move(Participant.HUMAN, "7g7f")
+                ev_chance = _extract_payload(await asyncio.wait_for(wait_task, timeout=5.0))
+
+                assert ev_chance["status"] == "coaching_event"
+                assert ev_chance["coaching_event_type"] == "chance_notice"
+                payload_c = ev_chance["coaching_payload"]
+                assert payload_c["bot_move_usi"] == "3c3d"
+                assert payload_c["chance_notice"]["score_gain_cp"] >= 250
+                proactive = payload_c["proactive_strategy_hint"]
+                assert proactive is not None
+                assert proactive["stage"] == "strategy"
+                assert "arrows" not in proactive
+                assert "candidates" not in proactive
+                assert "8h2b+" not in json.dumps(proactive, ensure_ascii=False)
+                assert "ネタバレ" in ev_chance["next_action"]
+                assert "wait_for_turn" in ev_chance["next_action"]
+
+                assert svc.wait_for_coaching_idle(timeout=3.0)
+                st = _extract_payload(await session.call_tool("get_game_state", {}))
+                assert st["coaching_context"]["last_bot_move"]["move_usi"] == "3c3d"
+                assert st["coaching_context"]["proactive_strategy_hint"]["stage"] == "strategy"
+                assert st["coaching_context"]["chance_notice"] is not None
+
+                # 2. 相手の狙い質問 -> INTENT_QUESTION イベント受信
+                svc.ask_opponent_intent("3四歩の狙いは何ですか？")
+                ev_intent = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+                assert ev_intent["status"] == "coaching_event"
+                assert ev_intent["coaching_event_type"] == "intent_question"
+                assert ev_intent["coaching_payload"]["bot_move_usi"] == "3c3d"
+                assert "3四歩の狙い" in ev_intent["coaching_payload"]["question"]
+                assert "analyze_position" in ev_intent["next_action"]
+                assert "wait_for_turn" in ev_intent["next_action"]
+
+                # 3. 通常の人間着手 -> BOT 応手 -> 手厚いモードなので BOT_MOVE_COMMENTARY 受信
+                svc.apply_move(Participant.HUMAN, "2g2f")
+                assert svc.wait_for_coaching_idle(timeout=3.0)
+                ev_commentary = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+                assert ev_commentary["status"] == "coaching_event"
+                assert ev_commentary["coaching_event_type"] == "bot_move_commentary"
+                assert ev_commentary["coaching_payload"]["bot_move_usi"] == "8c8d"
+                assert ev_commentary["coaching_payload"]["proactive_strategy_hint"] is not None
+                assert "arrows" not in ev_commentary["coaching_payload"]["proactive_strategy_hint"]
+                assert "wait_for_turn" in ev_commentary["next_action"]
+
+                # 4. send_chat_message でコーチ返信しても盤面不変＆コーチ向け wait_for_turn 継続
+                before_sfen = svc.get_snapshot().sfen
+                chat_reply = _extract_payload(
+                    await session.call_tool(
+                        "send_chat_message",
+                        {"message": "ふふっ、相手の角道が開きましたわね。落ち着いて参りましょう。"},
+                    )
+                )
+                assert chat_reply["accepted"] is True
+                assert chat_reply["game_mode"] == "coaching"
+                assert chat_reply["agent_persona"]["role"] == "coach"
+                assert "味方のコーチ" in chat_reply["next_action"]
+                assert "wait_for_turn" in chat_reply["next_action"]
+                assert svc.get_snapshot().sfen == before_sfen
+    finally:
+        svc.shutdown()
+
+
+async def test_coaching_blunder_warning_undo_proxy_and_bot_error_events() -> None:
+    """ちょっと待った保留・やり直し・1手おまかせ・BOT エラーフォールバックイベントを検証する."""
+    mode = {"fail_bot": False}
+
+    def handler(pos: Position, lvl: StrengthLevel, mpv: int) -> EngineAnalysisResult:
+        del mpv
+        if mode["fail_bot"] and pos.turn is Turn.GOTE:
+            return _make_analysis(
+                pos,
+                available=False,
+                strength_level=lvl,
+                error_code="engine_timeout",
+                error_message="テスト用タイムアウト",
+            )
+        if pos.move_number == 0:
+            return _make_analysis(pos, moves=[("7g7f", 50, None, ("7g7f",))], strength_level=lvl)
+        if pos.move_number == 1 and pos.turn is Turn.GOTE:
+            # 1手目で評価値が +600（後手有利 = 人間視点 -600）-> 650cp 低下でちょっと待った発動
+            return _make_analysis(
+                pos,
+                moves=[("3c3d", 600, None, ("3c3d", "7f7e"))],
+                strength_level=lvl,
+            )
+        return _make_analysis(pos, strength_level=lvl)
+
+    engine = FakeEngineAnalyzer(handler=handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        engine_analyzer=engine,
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.NORMAL,
+    )
+    try:
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+
+                # 1. 大悪手 -> BLUNDER_WARNING イベント受信（固定原因ラベルなし CN-COACH-INV-005）
+                svc.apply_move(Participant.HUMAN, "9g9f")
+                assert svc.wait_for_coaching_idle(timeout=3.0)
+                ev_blunder = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+                assert ev_blunder["status"] == "coaching_event"
+                assert ev_blunder["coaching_event_type"] == "blunder_warning"
+                blunder = ev_blunder["coaching_payload"]["blunder"]
+                assert blunder["played_move_usi"] == "9g9f"
+                assert blunder["score_drop_cp"] >= 400
+                assert blunder["opp_best_usi"] == "3c3d"
+                assert "cause_label" not in blunder
+                assert "reason_label" not in blunder
+                assert "固定の原因ラベル" in ev_blunder["next_action"]
+                assert "wait_for_turn" in ev_blunder["next_action"]
+
+                state_b = _extract_payload(await session.call_tool("get_game_state", {}))
+                assert state_b["status"] == "pending_blunder"
+                assert state_b["coaching_context"]["pending_blunder"] == blunder
+
+                # 2. やり直す -> MOVE_UNDONE イベント受信
+                svc.undo_pending_blunder()
+                ev_undo = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+                assert ev_undo["status"] == "coaching_event"
+                assert ev_undo["coaching_event_type"] == "move_undone"
+                assert ev_undo["coaching_payload"]["from_blunder_undo"] is True
+                assert "wait_for_turn" in ev_undo["next_action"]
+
+                # 3. 1手おまかせ（+ BOT 解析失敗フォールバック）-> PROXY_MOVE_DONE / BOT_ERROR 受信
+                mode["fail_bot"] = True
+                svc.execute_proxy_move()
+                assert svc.wait_for_coaching_idle(timeout=3.0)
+
+                received_types: list[str] = []
+                for _ in range(3):
+                    ev = _extract_payload(
+                        await session.call_tool("wait_for_turn", {"timeout_sec": 0.2})
+                    )
+                    if ev["status"] != "coaching_event":
+                        break
+                    received_types.append(ev["coaching_event_type"])
+                assert "proxy_move_done" in received_types
+                assert "bot_error" in received_types
+    finally:
+        svc.shutdown()
+
+
+async def test_coaching_analyze_position_readonly_and_chat_received() -> None:
+    """コーチング中に analyze_position 読み取り専用利用と人間チャット受信が機能すること."""
+    engine = FakeEngineAnalyzer(
+        handler=lambda pos, lvl, mpv: _make_analysis(
+            pos,
+            moves=[
+                ("7g7f", 40, None, ("7g7f", "3c3d")),
+                ("2g2f", 30, None, ("2g2f", "8c8d")),
+            ],
+            strength_level=lvl,
+        )
+    )
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_persona=get_preset_persona(PERSONA_ID_SEBASTIAN),
+        engine_analyzer=engine,
+        initial_game_mode=GameMode.COACHING,
+    )
+    try:
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+
+                # 人間が「別の手だとどうなる？」とチャット送信 -> chat_received 受信
+                t_chat = threading.Timer(
+                    0.05, lambda: svc.send_chat(Participant.HUMAN, "2六歩だとどうなりますか？")
+                )
+                t_chat.start()
+                try:
+                    chat_ev = _extract_payload(
+                        await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                    )
+                finally:
+                    t_chat.cancel()
+                assert chat_ev["status"] == "chat_received"
+                assert chat_ev["game_mode"] == "coaching"
+                assert "analyze_position" in chat_ev["next_action"]
+                assert "make_move" in chat_ev["next_action"]
+                assert "wait_for_turn" in chat_ev["next_action"]
+                assert chat_ev["agent_persona"]["role"] == "coach"
+
+                # analyze_position を事実確認用として読み取り専用で利用可能 (CN-MCP-INV-005)
+                before = svc.get_snapshot()
+                analysis = _extract_payload(
+                    await session.call_tool("analyze_position", {"multi_pv": 2})
+                )
+                assert analysis["available"] is True
+                assert analysis["game_mode"] == "coaching"
+                assert analysis["candidates_count"] == 2
+                assert analysis["candidates"][0]["move_usi"] == "7g7f"
+                assert "コーチングモード" in analysis["guidance"]
+                assert "ネタバレ" in analysis["guidance"]
+
+                after = svc.get_snapshot()
+                assert after.sfen == before.sfen
+                assert after.position == before.position
+                assert after.chat_messages == before.chat_messages
+    finally:
+        svc.shutdown()
+
+
+async def test_coaching_game_finished_summary_and_tag_review_flow() -> None:
+    """コーチング終局時の coaching_stats・review_highlights・タッグ総評フローを検証する."""
+    engine = FakeEngineAnalyzer(
+        handler=lambda pos, lvl, mpv: _make_analysis(
+            pos,
+            moves=[("7g7f", 20, None, ("7g7f", "3c3d"))],
+            strength_level=lvl,
+        )
+    )
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_persona=get_preset_persona(PERSONA_ID_ALICE),
+        engine_analyzer=engine,
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.NORMAL,
+    )
+    try:
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+
+                # ヒントを 1 回使用してから人間が投了し終局させる
+                svc.set_hint_stage(HintStage.STRATEGY)
+                _ = await session.call_tool("wait_for_turn", {"timeout_sec": 2.0})
+
+                t_resign = threading.Timer(0.05, lambda: svc.resign(Participant.HUMAN))
+                t_resign.start()
+                try:
+                    end_ev = _extract_payload(
+                        await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                    )
+                finally:
+                    t_resign.cancel()
+
+                assert end_ev["status"] == "game_finished"
+                assert end_ev["game_mode"] == "coaching"
+                assert end_ev["match_summary"] is not None
+                assert end_ev["match_summary"]["game_mode"] == "coaching"
+                assert end_ev["match_summary"]["coaching_stats"]["hint_count"] == 1
+                assert end_ev["coaching_stats"]["hint_count"] == 1
+                assert isinstance(end_ev["review_highlights"], list)
+                assert "coaching_stats" in end_ev["next_action"]
+                assert "review_highlights" in end_ev["next_action"]
+                assert "必ず 1 通送信" in end_ev["next_action"]
+                assert "wait_for_turn" not in end_ev["next_action"]
+                assert "惜敗" in end_ev["next_action"]
+                assert end_ev["agent_persona"]["role"] == "coach"
+
+                # 終局総評を send_chat_message で送信すると終了案内が返り局面不変
+                before_end = svc.get_snapshot()
+                review_chat = _extract_payload(
+                    await session.call_tool(
+                        "send_chat_message",
+                        {"message": "よく頑張りましたわ。次の対局では必ず勝利を掴みますのよ！"},
+                    )
+                )
+                assert review_chat["accepted"] is True
+                assert "コーチ総評" in review_chat["next_action"]
+                assert "終了" in review_chat["next_action"]
+                assert "wait_for_turn" not in review_chat["next_action"]
+                assert svc.get_snapshot().position == before_end.position
+                assert svc.get_snapshot().result == before_end.result
+
+                # タッグ勝利および引き分け時の next_action 文言検証
+                win_snap = replace(
+                    svc.get_snapshot(),
+                    result=GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE),
+                )
+                win_state = serialize_game_state(win_snap)
+                assert "タッグ勝利" in win_state["next_action"]
+                assert "必ず 1 通送信" in win_state["next_action"]
+
+                draw_snap = replace(
+                    svc.get_snapshot(),
+                    result=GameResult(winner=None, reason=GameEndReason.REPETITION),
+                )
+                draw_state = serialize_game_state(draw_snap)
+                assert "引き分け" in draw_state["next_action"]
+                assert "必ず 1 通送信" in draw_state["next_action"]
+
+                # 新規対局切替（コーチングモード）の game_restarted ガイダンス検証
+                svc.start_new_game(
+                    human_turn=Turn.SENTE,
+                    force=True,
+                    game_mode=GameMode.COACHING,
+                )
+                restart_ev = _extract_payload(
+                    await session.call_tool(
+                        "wait_for_turn",
+                        {"timeout_sec": 3.0, "expected_game_id": 1},
+                    )
+                )
+                assert restart_ev["status"] == "game_restarted"
+                assert restart_ev["game_mode"] == "coaching"
+                assert "味方のコーチ" in restart_ev["next_action"]
+                assert "wait_for_turn" in restart_ev["next_action"]
+    finally:
+        svc.shutdown()
+
+
+async def test_normal_mode_regression_keeps_existing_contract() -> None:
+    """通常対局モードで coaching_context 非付与・通常ロールプレイ・make_move 受理を維持する."""
+    svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_persona=get_preset_persona(PERSONA_ID_ALICE),
+        initial_game_mode=GameMode.NORMAL,
+    )
+    try:
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+
+                state = _extract_payload(await session.call_tool("get_game_state", {}))
+                assert state["game_mode"] == "normal"
+                assert "coaching_context" not in state
+                assert state["is_agent_turn"] is True
+                assert state["status"] == "agent_turn"
+                assert "role" not in state["agent_persona"]
+                assert "味方のコーチ" not in state["next_action"]
+
+                move_res = _extract_payload(
+                    await session.call_tool("make_move", {"move_usi": "7g7f"})
+                )
+                assert move_res["accepted"] is True
+                assert move_res["game_state"]["move_number"] == 1
+                assert "coaching_context" not in move_res["game_state"]
+
+                resign_res = _extract_payload(await session.call_tool("resign", {}))
+                assert resign_res["accepted"] is True
+                assert resign_res["game_state"]["status"] == "finished"
+    finally:
+        svc.shutdown()
