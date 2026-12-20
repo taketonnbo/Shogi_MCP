@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from shogi_mcp.domain import GameResult, Turn
+
 PERSONA_ID_ALICE = "alice"
 PERSONA_ID_SEBASTIAN = "sebastian"
 PERSONA_ID_KANADE = "kanade"
@@ -362,3 +364,81 @@ def build_custom_persona(config: CustomPersonaConfig) -> AgentPersona:
         voice_id=normalize_voice_id(config.voice_id),
         voice_speed=clamp_voice_speed(config.voice_speed),
     )
+
+
+@dataclass(frozen=True)
+class _PostGameFallbackComments:
+    """勝敗区分（人間勝利 / AI 勝利 / 引き分け）ごとの終局定型感想."""
+
+    human_win: str
+    agent_win: str
+    draw: str
+
+
+_POST_GAME_FALLBACK_COMMENTS: dict[str, _PostGameFallbackComments] = {
+    PERSONA_ID_ALICE: _PostGameFallbackComments(
+        human_win=("くっ……少し油断して差し上げただけですわ！ 次は白鷺家の本気をお見せしますのよ！"),
+        agent_win=(
+            "ふふっ、白鷺家のわたくしに挑むには少し早かったようですわね。"
+            "またお相手して差し上げてもよろしくてよ。"
+        ),
+        draw=("あら、引き分けだなんて生意気ですわね。次こそはきっちり決着をつけて差し上げますわ。"),
+    ),
+    PERSONA_ID_SEBASTIAN: _PostGameFallbackComments(
+        human_win=(
+            "参りました。私の方が見通しを誤りましたね……見事な一局、ありがとうございました。"
+        ),
+        agent_win=(
+            "本日は良い一局でございました。"
+            "終盤の気迫には見どころがございましたので、またいつでもお相手いたします。"
+        ),
+        draw=("互いに一歩も譲らぬ素晴らしい一局でございました。次回の決着を楽しみにしております。"),
+    ),
+    PERSONA_ID_KANADE: _PostGameFallbackComments(
+        human_win="……負け。……あなたとなら、もう一局、指したい……かも。",
+        agent_win="……勝ち。……でも、少しだけ、危なかった。",
+        draw="……引き分け。……悪くなかった。また、指そう。",
+    ),
+    PERSONA_ID_CUSTOM: _PostGameFallbackComments(
+        human_win=(
+            "対局ありがとうございました！ 見事な指し回しで参りました。ぜひまた一局お願いします。"
+        ),
+        agent_win=(
+            "対局ありがとうございました！ とても楽しい一局でした。またいつでもお相手しますね。"
+        ),
+        draw=("対局ありがとうございました！ 互角の熱い一局でしたね。次は決着をつけましょう。"),
+    ),
+    PERSONA_ID_DEFAULT: _PostGameFallbackComments(
+        human_win=(
+            "対局ありがとうございました。見事な指し回しで参りました。またぜひ対局しましょう。"
+        ),
+        agent_win=(
+            "対局ありがとうございました。とても充実した一局でした。またいつでも挑戦してください。"
+        ),
+        draw="対局ありがとうございました。一歩も譲らない接戦でした。次は決着をつけましょう。",
+    ),
+}
+
+
+def get_post_game_fallback_comment(
+    persona: AgentPersona | None,
+    result: GameResult | None,
+    *,
+    human_turn: Turn,
+) -> str:
+    """キャラクターと勝敗結果に応じた定型の終局感想テキストを返す."""
+    if persona is None:
+        key = PERSONA_ID_DEFAULT
+    elif persona.persona_id in _POST_GAME_FALLBACK_COMMENTS:
+        key = persona.persona_id
+    elif persona.is_custom:
+        key = PERSONA_ID_CUSTOM
+    else:
+        key = PERSONA_ID_DEFAULT
+
+    comments = _POST_GAME_FALLBACK_COMMENTS[key]
+    if result is None or result.winner is None:
+        return comments.draw
+    if result.winner is human_turn:
+        return comments.human_win
+    return comments.agent_win

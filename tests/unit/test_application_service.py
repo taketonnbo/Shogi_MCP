@@ -467,3 +467,100 @@ def test_set_persona_emits_event_without_modifying_game_state() -> None:
     # 初期指定なし時は標準 (default) になる
     default_svc = GameApplicationService()
     assert default_svc.get_persona().persona_id == PERSONA_ID_DEFAULT
+
+
+def test_build_match_summary_for_all_end_states_and_non_destructive() -> None:
+    """match_summary が各終局状態で正確に算出され非破壊であること."""
+    from dataclasses import replace
+
+    from shogi_mcp.application import build_match_summary
+    from shogi_mcp.domain import GameResult
+
+    # 未終局では None
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    assert svc.get_match_summary() is None
+    assert build_match_summary(svc.get_snapshot()) is None
+
+    # 0 手投了（人間投了 -> AI 勝利）
+    snap_0 = svc.resign(Participant.HUMAN)
+    sum_0 = build_match_summary(snap_0)
+    assert sum_0 is not None
+    assert sum_0.winner_participant is Participant.AGENT
+    assert sum_0.winner_turn is Turn.GOTE
+    assert sum_0.end_reason is GameEndReason.RESIGNATION
+    assert sum_0.move_count == 0
+    assert sum_0.recent_moves_usi == ()
+    assert sum_0.recent_moves_ja == ()
+    assert sum_0.check_count == 0
+    assert sum_0.had_check is False
+    assert sum_0.to_dict()["winner_participant"] == "agent"
+
+    # 2 手投了（AI 投了 -> 人間勝利）
+    svc2 = GameApplicationService(initial_human_turn=Turn.SENTE)
+    svc2.apply_move(Participant.HUMAN, "7g7f")
+    svc2.apply_move(Participant.AGENT, "3c3d")
+    before_resign = svc2.get_snapshot()
+    snap_2 = svc2.resign(Participant.AGENT)
+    sum_2 = svc2.get_match_summary(recent_moves_limit=6)
+    assert sum_2 is not None
+    assert sum_2.winner_participant is Participant.HUMAN
+    assert sum_2.winner_turn is Turn.SENTE
+    assert sum_2.move_count == 2
+    assert sum_2.recent_moves_usi == ("7g7f", "3c3d")
+    assert len(sum_2.recent_moves_ja) == 2
+    assert sum_2.recent_moves_ja[0].startswith("▲7六歩")
+    assert sum_2.had_check is False
+    # 非破壊確認
+    after_snap = svc2.get_snapshot()
+    assert after_snap == snap_2
+    assert after_snap.position == before_resign.position
+    assert after_snap.chat_messages == before_resign.chat_messages
+
+    # 王手あり（8h3c+ が後手玉 5a に王手）
+    svc_chk = GameApplicationService(initial_human_turn=Turn.SENTE)
+    svc_chk.apply_move(Participant.HUMAN, "7g7f")
+    svc_chk.apply_move(Participant.AGENT, "8c8d")
+    svc_chk.apply_move(Participant.HUMAN, "8h3c+")
+    snap_chk = svc_chk.resign(Participant.AGENT)
+    sum_chk = build_match_summary(snap_chk, recent_moves_limit=2)
+    assert sum_chk is not None
+    assert sum_chk.move_count == 3
+    assert sum_chk.recent_moves_usi == ("8c8d", "8h3c+")
+    assert sum_chk.check_count == 1
+    assert sum_chk.had_check is True
+
+    # 詰み（CHECKMATE）区分
+    snap_mate = replace(
+        snap_chk,
+        result=GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE),
+    )
+    sum_mate = build_match_summary(snap_mate, recent_moves_limit=0)
+    assert sum_mate is not None
+    assert sum_mate.end_reason is GameEndReason.CHECKMATE
+    assert sum_mate.winner_participant is Participant.HUMAN
+    assert sum_mate.recent_moves_usi == ()
+    assert sum_mate.recent_moves_ja == ()
+
+    # 千日手（同一局面 4 回出現 -> 引き分け）
+    svc_rep = GameApplicationService(initial_human_turn=Turn.SENTE)
+    cycle = [
+        (Participant.HUMAN, "2h3h"),
+        (Participant.AGENT, "8b7b"),
+        (Participant.HUMAN, "3h2h"),
+        (Participant.AGENT, "7b8b"),
+    ]
+    for _ in range(3):
+        for participant, move_usi in cycle:
+            if svc_rep.get_snapshot().is_finished:
+                break
+            svc_rep.apply_move(participant, move_usi)
+    snap_rep = svc_rep.get_snapshot()
+    assert snap_rep.is_finished
+    sum_rep = build_match_summary(snap_rep)
+    assert sum_rep is not None
+    assert sum_rep.end_reason is GameEndReason.REPETITION
+    assert sum_rep.winner_participant is None
+    assert sum_rep.winner_turn is None
+    assert sum_rep.move_count == 12
+    assert len(sum_rep.recent_moves_usi) == 6
+    assert sum_rep.to_dict()["winner_participant"] is None
