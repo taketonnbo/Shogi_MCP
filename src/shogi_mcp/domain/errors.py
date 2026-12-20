@@ -69,3 +69,18 @@ class PieceConservationError(ShogiError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="piece_conservation_violation")
+
+
+class UndoNotAllowedError(ShogiError):
+    """待った（局面巻き戻し）が許可されない状態・条件で要求されたときの例外.
+
+    (CN-COACH-007, CN-COACH-INV-001)
+    """
+
+    def __init__(
+        self,
+        message: str = "現在の状態では待った（巻き戻し）を実行できません。",
+        *,
+        code: str = "undo_not_allowed",
+    ) -> None:
+        super().__init__(message, code=code)

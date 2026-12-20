@@ -57,6 +57,51 @@ class Participant(StrEnum):
         return "人間" if self is Participant.HUMAN else "エージェント"
 
 
+class GameMode(StrEnum):
+    """対局モード（通常対局・コーチングモード） (CN-COACH-001)."""
+
+    NORMAL = "normal"
+    COACHING = "coaching"
+
+    @property
+    def display_ja(self) -> str:
+        """日本語表示名を返す."""
+        return _GAME_MODE_LABELS_JA[self]
+
+    @classmethod
+    def from_raw(cls, raw: object, *, default: GameMode | None = None) -> GameMode:
+        """任意入力から `GameMode` を安全に復元する。不正値時は既定値へフォールバック."""
+        fallback = default if default is not None else DEFAULT_GAME_MODE
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, str):
+            return fallback
+        normalized = raw.strip().lower()
+        return _GAME_MODE_RAW_MAP.get(normalized, fallback)
+
+
+DEFAULT_GAME_MODE: GameMode = GameMode.NORMAL
+ALL_GAME_MODES: tuple[GameMode, ...] = (
+    GameMode.NORMAL,
+    GameMode.COACHING,
+)
+
+_GAME_MODE_LABELS_JA: dict[GameMode, str] = {
+    GameMode.NORMAL: "通常対局",
+    GameMode.COACHING: "コーチングモード",
+}
+
+_GAME_MODE_RAW_MAP: dict[str, GameMode] = {
+    "normal": GameMode.NORMAL,
+    "通常": GameMode.NORMAL,
+    "通常対局": GameMode.NORMAL,
+    "coaching": GameMode.COACHING,
+    "coach": GameMode.COACHING,
+    "コーチング": GameMode.COACHING,
+    "コーチングモード": GameMode.COACHING,
+}
+
+
 class PieceType(StrEnum):
     """駒種（生駒の USI/SFEN 大文字コード）."""
 

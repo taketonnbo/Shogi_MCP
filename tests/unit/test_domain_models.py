@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 
 from shogi_mcp.domain import (
+    ALL_GAME_MODES,
+    DEFAULT_GAME_MODE,
     STARTING_SFEN,
     Board,
     CapturedPieces,
     GameEndReason,
+    GameMode,
     GameResult,
     Move,
     Participant,
@@ -190,3 +193,26 @@ def test_domain_layer_only_imports_stdlib_and_domain() -> None:
                 assert node.module is not None
                 root = node.module.split(".")[0]
                 assert root in allowed_roots or node.module.startswith("shogi_mcp.domain")
+
+
+def test_game_mode_enum_display_and_from_raw_fallback() -> None:
+    """GameMode の値・日本語表示名・安全なパースとフォールバックを検証する (CN-COACH-001)."""
+    assert GameMode.NORMAL.value == "normal"
+    assert GameMode.COACHING.value == "coaching"
+    assert GameMode.NORMAL.display_ja == "通常対局"
+    assert GameMode.COACHING.display_ja == "コーチングモード"
+    assert DEFAULT_GAME_MODE is GameMode.NORMAL
+    assert ALL_GAME_MODES == (GameMode.NORMAL, GameMode.COACHING)
+
+    # 正常パース（列挙値・英語・大小文字・空白・日本語別名）
+    assert GameMode.from_raw(GameMode.COACHING) is GameMode.COACHING
+    assert GameMode.from_raw(GameMode.NORMAL) is GameMode.NORMAL
+    for raw_normal in ("normal", "NORMAL", "  Normal  ", "通常", "通常対局"):
+        assert GameMode.from_raw(raw_normal) is GameMode.NORMAL
+    for raw_coaching in ("coaching", "COACHING", "  coach ", "コーチング", "コーチングモード"):
+        assert GameMode.from_raw(raw_coaching) is GameMode.COACHING
+
+    # 不正値・非文字列時は安全な既定値（または指定 default）へフォールバック
+    for invalid in ("", "unknown", "vs_bot", None, 123, ["coaching"]):
+        assert GameMode.from_raw(invalid) is GameMode.NORMAL
+        assert GameMode.from_raw(invalid, default=GameMode.COACHING) is GameMode.COACHING

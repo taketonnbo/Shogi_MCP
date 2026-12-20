@@ -10,8 +10,9 @@ from shogi_mcp.domain.errors import (
     NotYourTurnError,
     PieceConservationError,
     ShogiError,
+    UndoNotAllowedError,
 )
-from shogi_mcp.domain.game import Game
+from shogi_mcp.domain.game import Game, reconstruct_position_at
 from shogi_mcp.domain.move import Move, format_move_ja
 from shogi_mcp.domain.rules import (
     apply_move,
@@ -19,6 +20,8 @@ from shogi_mcp.domain.rules import (
     is_checkmate,
     is_in_check,
     is_square_attacked,
+    list_attackers,
+    list_piece_attack_squares,
     validate_move,
 )
 from shogi_mcp.domain.sfen import (
@@ -30,10 +33,13 @@ from shogi_mcp.domain.sfen import (
     sfen_to_position,
 )
 from shogi_mcp.domain.types import (
+    ALL_GAME_MODES,
+    DEFAULT_GAME_MODE,
     HAND_PIECE_ORDER,
     STANDARD_PIECE_COUNTS,
     ChatMessage,
     GameEndReason,
+    GameMode,
     GameResult,
     Participant,
     Piece,
@@ -43,13 +49,16 @@ from shogi_mcp.domain.types import (
 )
 
 __all__ = [
+    "ALL_GAME_MODES",
     "Board",
     "CapturedPieces",
     "ChatMessage",
+    "DEFAULT_GAME_MODE",
     "Game",
     "GameAlreadyFinishedError",
     "GameEndReason",
     "GameInProgressError",
+    "GameMode",
     "GameResult",
     "HAND_PIECE_ORDER",
     "IllegalMoveError",
@@ -68,6 +77,7 @@ __all__ = [
     "ShogiError",
     "Square",
     "Turn",
+    "UndoNotAllowedError",
     "apply_move",
     "create_initial_position",
     "format_board_human",
@@ -77,7 +87,10 @@ __all__ = [
     "is_checkmate",
     "is_in_check",
     "is_square_attacked",
+    "list_attackers",
+    "list_piece_attack_squares",
     "position_to_sfen",
+    "reconstruct_position_at",
     "sfen_to_position",
     "validate_move",
 ]
