@@ -127,7 +127,57 @@ THEME_TOKENS: dict[str, str] = {
     "cutin-ink-splash": "#14110F",
     "cutin-vermilion": "#B83227",
     "cutin-vermilion-light": "#E05A47",
+    # コーチングモード：盤面オーバーレイ（攻め＝青 / 守り＝緑 / 危険＝赤 / チャンス＝琥珀）
+    "overlay-offense": "#2563EB",
+    "overlay-offense-soft": "#DBEAFE",
+    "overlay-offense-stroke": "#1D4ED8",
+    "overlay-defense": "#16A34A",
+    "overlay-defense-soft": "#DCFCE7",
+    "overlay-defense-stroke": "#15803D",
+    "overlay-danger": "#DC2626",
+    "overlay-danger-soft": "#FEE2E2",
+    "overlay-danger-stroke": "#991B1B",
+    "overlay-chance": "#D97706",
+    "overlay-chance-soft": "#FEF3C7",
+    "overlay-chance-stroke": "#B45309",
+    "overlay-outline": "#FFFFFF",
+    "overlay-preview-border": "#2E7D5B",
+    # コーチングモード：バナー・アクションバー・ヒント要約・クイック質問チップ
+    "banner-blunder-bg": "#FDECEC",
+    "banner-blunder-border": "#E08A8A",
+    "banner-blunder-text": "#8B1E1E",
+    "banner-chance-bg": "#FEF3C7",
+    "banner-chance-border": "#E6B85C",
+    "banner-chance-text": "#854D0E",
+    "coaching-bar-bg": "#FBF9F5",
+    "coaching-bar-border": "#DDD5C7",
+    "coaching-hint-bg": "#EBF3FF",
+    "coaching-hint-border": "#B6D0FA",
+    "coaching-hint-text": "#1E40AF",
+    "coaching-chip-bg": "#F2EDE3",
+    "coaching-chip-hover": "#E6DEC9",
+    "coaching-chip-pressed": "#D6CBB3",
+    "coaching-chip-border": "#CFC5B4",
+    "coaching-freq-chip-bg": "#E6F2EC",
+    "coaching-freq-chip-border": "#A5D6BD",
+    "coaching-freq-chip-text": "#1F6346",
+    "status-blunder-hold": "#B91C1C",
 }
+
+_OVERLAY_ROLE_TOKEN_MAP: dict[str, tuple[str, str, str]] = {
+    "offense": ("overlay-offense", "overlay-offense-soft", "overlay-offense-stroke"),
+    "defense": ("overlay-defense", "overlay-defense-soft", "overlay-defense-stroke"),
+    "danger": ("overlay-danger", "overlay-danger-soft", "overlay-danger-stroke"),
+    "chance": ("overlay-chance", "overlay-chance-soft", "overlay-chance-stroke"),
+}
+
+
+def overlay_role_tokens(role: str) -> tuple[str, str, str]:
+    """盤面オーバーレイの意味ロールに対応する `(main, soft, stroke)` トークン名を返す."""
+    return _OVERLAY_ROLE_TOKEN_MAP.get(
+        role.strip().lower(),
+        _OVERLAY_ROLE_TOKEN_MAP["offense"],
+    )
 
 
 def token_color(token_name: str, alpha: int | None = None) -> QColor:
@@ -643,6 +693,14 @@ def build_app_stylesheet() -> str:
 
     QLabel[statusRole="finished"] {{
         background-color: {t["status-finished"]};
+        color: {t["text-on-accent"]};
+        font-weight: bold;
+        padding: 4px 12px;
+        border-radius: 12px;
+    }}
+
+    QLabel[statusRole="blunder_hold"] {{
+        background-color: {t["status-blunder-hold"]};
         color: {t["text-on-accent"]};
         font-weight: bold;
         padding: 4px 12px;
@@ -1256,5 +1314,278 @@ def build_app_stylesheet() -> str:
     }}
     QPlainTextEdit[inputRole="chatInput"]:focus {{
         border: none;
+    }}
+
+    /* コーチングモード：HOME 対等2択モード選択カード（5状態分離＋選択中ホバー分離） */
+    QPushButton[btnRole="modeCard"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-weight: bold;
+        font-size: 13px;
+    }}
+    QPushButton[btnRole="modeCard"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="modeCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="modeCard"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+        padding: 11px 15px;
+    }}
+    QPushButton[btnRole="modeCard"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="modeCard"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="modeCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    /* コーチングモード：サポート頻度カード＆コンパクトセグメント（5状態＋選択中ホバー分離） */
+    QPushButton[btnRole="freqCard"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 9px 10px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[btnRole="freqCard"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="freqCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="freqCard"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+        padding: 8px 9px;
+    }}
+    QPushButton[btnRole="freqCard"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="freqCard"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="freqCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QFrame[panelRole="freqSegment"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+    }}
+
+    QPushButton[btnRole="freqSeg"] {{
+        background-color: transparent;
+        color: {t["text-secondary"]};
+        border: none;
+        border-radius: 5px;
+        padding: 3px 7px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="freqSeg"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="freqSeg"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="freqSeg"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="freqSeg"][selected="true"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="freqSeg"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="freqSeg"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+    }}
+
+    /* コーチングモード：相手 BOT 情報バー・ちょっと待った／チャンスバナー */
+    QFrame[panelRole="botStatusBar"] {{
+        background-color: {t["coaching-bar-bg"]};
+        border: 1px solid {t["coaching-bar-border"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="botStatusTitle"] {{
+        color: {t["text-primary"]};
+        font-weight: bold;
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="botThinkingBadge"] {{
+        background-color: {t["status-waiting-bg"]};
+        color: {t["status-waiting-text"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    QFrame[panelRole="blunderBanner"] {{
+        background-color: {t["banner-blunder-bg"]};
+        border: 1px solid {t["banner-blunder-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="blunderTitle"] {{
+        color: {t["banner-blunder-text"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="blunderDetail"] {{
+        color: {t["banner-blunder-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="chanceBanner"] {{
+        background-color: {t["banner-chance-bg"]};
+        border: 1px solid {t["banner-chance-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="chanceTitle"] {{
+        color: {t["banner-chance-text"]};
+        font-weight: bold;
+        font-size: 13px;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="chanceDetail"] {{
+        color: {t["banner-chance-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    /* コーチングモード：盤面下アクションバー・ヒント要約・クイック質問チップ */
+    QFrame[panelRole="coachingActionBar"] {{
+        background-color: {t["coaching-bar-bg"]};
+        border: 1px solid {t["coaching-bar-border"]};
+        border-radius: 10px;
+    }}
+
+    QPushButton[btnRole="coachingAction"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="coachingAction"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="coachingAction"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="coachingAction"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="coachingAction"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="coachingAction"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="coachingAction"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QFrame[panelRole="coachingHintSummary"] {{
+        background-color: {t["coaching-hint-bg"]};
+        border: 1px solid {t["coaching-hint-border"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="coachingHintText"] {{
+        color: {t["coaching-hint-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QPushButton[btnRole="quickChip"] {{
+        background-color: {t["coaching-chip-bg"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["coaching-chip-border"]};
+        border-radius: 13px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="quickChip"]:hover {{
+        background-color: {t["coaching-chip-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="quickChip"]:pressed {{
+        background-color: {t["coaching-chip-pressed"]};
+    }}
+    QPushButton[btnRole="quickChip"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="coachRoleCaption"] {{
+        color: {t["coaching-freq-chip-text"]};
+        font-size: 11px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[badgeRole="coachFreqChip"] {{
+        background-color: {t["coaching-freq-chip-bg"]};
+        color: {t["coaching-freq-chip-text"]};
+        border: 1px solid {t["coaching-freq-chip-border"]};
+        border-radius: 10px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
     }}
     """
