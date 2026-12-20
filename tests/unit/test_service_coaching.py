@@ -36,11 +36,16 @@ from shogi_mcp.application import (
     SupportFrequency,
     TurnWaitStatus,
 )
+from shogi_mcp.application.coaching_runtime import (
+    MAX_PENDING_COACHING_EVENTS,
+    CoachingRuntimeState,
+)
 from shogi_mcp.domain import (
     Game,
     GameAlreadyFinishedError,
     GameEndReason,
     GameMode,
+    NotYourTurnError,
     Participant,
     Position,
     Turn,
@@ -1040,3 +1045,184 @@ def test_proxy_move_fallback_and_offline_standalone_session() -> None:
         assert svc_offline.get_match_summary() is not None
     finally:
         svc_offline.shutdown()
+
+
+def test_pending_events_discarded_on_blunder_resolution_undo_and_hint_cycling() -> None:
+    """保留解決・局面進行・待った・連続ヒント切替/OFF 時に陳腐化イベントが破棄されること."""
+
+    def blunder_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        if position.move_number == 0:
+            return _make_result(
+                position,
+                moves=[("7g7f", 100, None, ("7g7f", "3c3d"))],
+                strength_level=strength_level,
+            )
+        if position.move_number == 1 and position.turn is Turn.GOTE:
+            sfen = position_to_sfen(position)
+            if "8P/" in sfen:
+                return _make_result(
+                    position,
+                    moves=[("3c3d", 650, None, ("3c3d", "7g7f"))],
+                    strength_level=strength_level,
+                )
+        return _default_handler(position, strength_level, 1)
+
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.HIGH,
+        engine_analyzer=FakeEngineAnalyzer(handler=blunder_handler),
+    )
+    try:
+        # 1. 大悪手保留の未配信 BLUNDER_WARNING が undo_pending_blunder() で破棄される
+        svc.apply_move(Participant.HUMAN, "1g1f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        svc.undo_pending_blunder()
+
+        out_undo = svc.wait_for_agent_turn(timeout=1.0)
+        assert out_undo.status is TurnWaitStatus.COACHING_EVENT
+        assert out_undo.coaching_event_type is CoachingEventType.MOVE_UNDONE
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 2. 大悪手保留の未配信 BLUNDER_WARNING が confirm_pending_blunder() で破棄される
+        svc.apply_move(Participant.HUMAN, "1g1f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        svc.confirm_pending_blunder()
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+
+        out_confirm = svc.wait_for_agent_turn(timeout=1.0)
+        assert out_confirm.status is TurnWaitStatus.COACHING_EVENT
+        assert out_confirm.coaching_event_type is not CoachingEventType.BLUNDER_WARNING
+        assert out_confirm.coaching_event_type in (
+            CoachingEventType.BOT_MOVE_COMMENTARY,
+            CoachingEventType.CHANCE_NOTICE,
+        )
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 3. 段階ヒントを STRATEGY -> PIECE -> ARROW 連続切替すると最新段階 1 件のみ配信される
+        svc.cycle_hint()  # STRATEGY
+        svc.cycle_hint()  # PIECE
+        svc.cycle_hint()  # ARROW
+        out_hint = svc.wait_for_agent_turn(timeout=1.0)
+        assert out_hint.status is TurnWaitStatus.COACHING_EVENT
+        assert out_hint.coaching_event_type is CoachingEventType.HINT_REQUESTED
+        assert out_hint.coaching_payload is not None
+        hint_dict = out_hint.coaching_payload["hint"]
+        assert isinstance(hint_dict, dict)
+        assert hint_dict["stage"] == "arrow"
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 4. ヒント開示後に即 OFF へ戻すと未配信 HINT_REQUESTED も破棄される
+        svc.set_hint_stage(HintStage.OFF)
+        svc.set_hint_stage(HintStage.STRATEGY)
+        svc.set_hint_stage(HintStage.OFF)
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 5. 待った時は過去局面の HINT_REQUESTED / INTENT_QUESTION を破棄し MOVE_UNDONE のみ届く
+        svc.set_hint_stage(HintStage.STRATEGY)
+        svc.ask_opponent_intent("直前手の狙いは？")
+        svc.undo_last_human_turn()
+
+        out_after_undo = svc.wait_for_agent_turn(timeout=1.0)
+        assert out_after_undo.status is TurnWaitStatus.COACHING_EVENT
+        assert out_after_undo.coaching_event_type is CoachingEventType.MOVE_UNDONE
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 6. 人間着手時に前局面の未配信 HINT_REQUESTED が破棄され、最新 BOT 解説のみ届く
+        svc.set_hint_stage(HintStage.STRATEGY)
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        out_next = svc.wait_for_agent_turn(timeout=1.0)
+        assert out_next.status is TurnWaitStatus.COACHING_EVENT
+        assert out_next.coaching_event_type is CoachingEventType.BOT_MOVE_COMMENTARY
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+    finally:
+        svc.shutdown()
+
+
+def test_pending_events_bounded_during_offline_play() -> None:
+    """オフライン単体運用でイベントが多数発生しても pending_events が有界上限を超えないこと."""
+    runtime = CoachingRuntimeState()
+    total = MAX_PENDING_COACHING_EVENTS + 20
+    for idx in range(total):
+        runtime.enqueue_event(CoachingEventType.INTENT_QUESTION, {"seq": idx})
+    assert len(runtime.pending_events) == MAX_PENDING_COACHING_EVENTS
+    seqs = [payload["seq"] for _, payload in runtime.pending_events]
+    assert seqs == list(range(total - MAX_PENDING_COACHING_EVENTS, total))
+
+    # オフライン対局で大量の質問イベントを積んでも上限内に収まること
+    svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+    )
+    try:
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        for i in range(MAX_PENDING_COACHING_EVENTS + 15):
+            svc.ask_opponent_intent(f"質問 {i}")
+        assert len(svc._coaching.pending_events) <= MAX_PENDING_COACHING_EVENTS
+    finally:
+        svc.shutdown()
+
+
+def test_hint_rejected_while_proxy_move_is_analyzing() -> None:
+    """1手おまかせの解析中 (analyzing_move=True) は cycle_hint / set_hint_stage を拒否すること."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_proxy_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        if position.move_number == 0 and multi_pv == 1:
+            entered.set()
+            release.wait(timeout=3.0)
+        return _default_handler(position, strength_level, multi_pv)
+
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=blocking_proxy_handler),
+    )
+    errors: list[BaseException] = []
+
+    def run_proxy() -> None:
+        try:
+            svc.execute_proxy_move()
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    proxy_thread = threading.Thread(target=run_proxy, daemon=True)
+    try:
+        proxy_thread.start()
+        assert entered.wait(timeout=2.0)
+
+        with pytest.raises(NotYourTurnError):
+            svc.cycle_hint()
+        with pytest.raises(NotYourTurnError):
+            svc.set_hint_stage(HintStage.STRATEGY)
+
+        snap_mid = svc.get_snapshot()
+        assert snap_mid.coaching_state is not None
+        assert snap_mid.coaching_state.coaching_stats.hint_count == 0
+
+        release.set()
+        proxy_thread.join(timeout=3.0)
+        assert not errors
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+
+        snap_done = svc.get_snapshot()
+        assert snap_done.position.move_number == 2
+        assert snap_done.coaching_state is not None
+        assert snap_done.coaching_state.coaching_stats.proxy_move_count == 1
+        assert snap_done.coaching_state.coaching_stats.hint_count == 0
+    finally:
+        release.set()
+        proxy_thread.join(timeout=2.0)
+        svc.shutdown()
