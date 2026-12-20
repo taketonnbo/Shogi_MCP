@@ -185,6 +185,11 @@ class VoiceController(QObject):
         with self._lock:
             return self._warmup_done
 
+    @property
+    def has_pending_chunks(self) -> bool:
+        """再生待ちの先行合成済みチャンクがキューに残っていれば True を返す."""
+        return bool(self._pending_chunks)
+
     def is_available(self) -> bool:
         """TTS バックエンドが利用可能であれば True を返す."""
         try:

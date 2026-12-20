@@ -34,6 +34,7 @@ from shogi_mcp.application import (
     PersonaSettings,
     PersonaSettingsStore,
     StrengthLevel,
+    get_post_game_fallback_comment,
 )
 from shogi_mcp.domain import (
     ChatMessage,
@@ -88,6 +89,8 @@ logger = logging.getLogger(__name__)
 ConfirmCallback = Callable[[QWidget, str, str], bool]
 NewGameChooser = Callable[[QWidget | None, Turn], Turn | None]
 CLIMAX_MOVE_THRESHOLD = 60
+POST_GAME_COMMENT_TIMEOUT_MS = 20_000
+POST_GAME_VOICE_DELAY_MS = 700
 _BGM_FADE_MS = 450
 _AUDIO_SAVE_DEBOUNCE_MS = 150
 _VOICE_PREVIEW_TEXT = "対局よろしくお願いします。"
@@ -168,6 +171,23 @@ class ShogiMainWindow(QMainWindow):
         self._last_finished_game_id: int | None = None
         self._game_over_se_played_game_id: int | None = None
         self._overlay_shown_game_id: int | None = None
+        self._review_wait_game_id: int | None = None
+        self._review_timed_out_game_id: int | None = None
+        self._review_resolved_game_id: int | None = None
+        self._handled_post_game_chat_message: ChatMessage | None = None
+        self._pending_review_voice_text = ""
+        self._pending_review_voice_persona: AgentPersona | None = None
+        self._pending_review_voice_game_id: int | None = None
+        self._active_review_voice_gen = 0
+        self._review_voice_synthesizing = False
+        self._review_fallback_timer = QTimer(self)
+        self._review_fallback_timer.setSingleShot(True)
+        self._review_fallback_timer.setInterval(POST_GAME_COMMENT_TIMEOUT_MS)
+        self._review_fallback_timer.timeout.connect(self._on_review_fallback_timeout)
+        self._review_voice_delay_timer = QTimer(self)
+        self._review_voice_delay_timer.setSingleShot(True)
+        self._review_voice_delay_timer.setInterval(POST_GAME_VOICE_DELAY_MS)
+        self._review_voice_delay_timer.timeout.connect(self._on_review_voice_delay_timeout)
         self._current_snapshot: GameSnapshot | None = None
         self._mcp_info: McpConnectionInfo | None = mcp_info
         self._mcp_dialog: McpConnectionDialog | None = None
@@ -373,9 +393,22 @@ class ShogiMainWindow(QMainWindow):
         )
 
         # 終局リザルトオーバーレイ（game_view の子ウィジェットとして全面追従管理）
-        self.game_over_overlay = GameOverOverlay(self.game_view)
+        self.game_over_overlay = GameOverOverlay(
+            self.game_view,
+            asset_loader=self._persona_asset_loader,
+        )
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
         self.game_over_overlay.home_requested.connect(self.show_home_view)
+        self.game_over_overlay.replay_voice_requested.connect(
+            self._on_review_voice_replay_requested
+        )
+
+        # 感想ボイス再生状態同期（文分割先行合成のチャンク間ギャップによるチラつき防止）
+        self._voice_controller.synthesis_started.connect(self._on_voice_synthesis_started)
+        self._voice_controller.synthesis_finished.connect(self._on_voice_synthesis_finished)
+        self._voice_controller.synthesis_failed.connect(self._on_voice_synthesis_failed)
+        self._audio_manager.voice_started.connect(self._on_voice_playback_started)
+        self._audio_manager.voice_finished.connect(self._on_voice_playback_finished)
 
         self.view_stack.addWidget(self.game_view)
         self.view_stack.setCurrentWidget(self.home_view)
@@ -619,9 +652,267 @@ class ShogiMainWindow(QMainWindow):
         if not self._audio_manager.is_voice_playing:
             self._audio_manager.play_se(SE_CHAT_RECEIVE)
 
+    def _is_ai_connected(self) -> bool:
+        """内蔵 MCP サーバが稼働中かつ AI エージェントが接続済みであれば True を返す."""
+        return (
+            self._mcp_info is not None and self._mcp_info.running and self._mcp_info.agent_connected
+        )
+
+    def _stop_review_timers(self) -> None:
+        if self._review_fallback_timer.isActive():
+            self._review_fallback_timer.stop()
+        if self._review_voice_delay_timer.isActive():
+            self._review_voice_delay_timer.stop()
+        self._pending_review_voice_text = ""
+        self._pending_review_voice_persona = None
+        self._pending_review_voice_game_id = None
+
+    def _reset_post_game_review_state(self) -> None:
+        self._stop_review_timers()
+        self._review_wait_game_id = None
+        self._review_timed_out_game_id = None
+        self._review_resolved_game_id = None
+        self._handled_post_game_chat_message = None
+        self._active_review_voice_gen = 0
+        self._review_voice_synthesizing = False
+        self.game_over_overlay.set_voice_playing(False)
+
+    def _cancel_review_voice(self) -> None:
+        if self._review_voice_delay_timer.isActive():
+            self._review_voice_delay_timer.stop()
+        self._pending_review_voice_text = ""
+        self._pending_review_voice_persona = None
+        self._pending_review_voice_game_id = None
+        self._active_review_voice_gen = 0
+        self._review_voice_synthesizing = False
+        self._voice_controller.cancel()
+        self.game_over_overlay.set_voice_playing(False)
+
+    def _speak_review_voice(self, text: str, persona: AgentPersona) -> int:
+        cleaned = text.strip()
+        if not cleaned or self._closed_once:
+            return 0
+        gen = self._voice_controller.speak(
+            cleaned,
+            voice_id=persona.voice_id,
+            speed=persona.voice_speed,
+        )
+        resolved_gen = gen if isinstance(gen, int) and not isinstance(gen, bool) else 0
+        if resolved_gen > 0:
+            self._active_review_voice_gen = resolved_gen
+            self._review_voice_synthesizing = True
+            self.game_over_overlay.set_voice_playing(True)
+        else:
+            self._active_review_voice_gen = 0
+            self._review_voice_synthesizing = False
+            self.game_over_overlay.set_voice_playing(False)
+        return resolved_gen
+
+    def _schedule_review_voice(
+        self,
+        game_id: int,
+        text: str,
+        persona: AgentPersona,
+    ) -> None:
+        cleaned = text.strip()
+        if not cleaned or self._closed_once or not self.is_game_view_active:
+            return
+        self._pending_review_voice_game_id = game_id
+        self._pending_review_voice_text = cleaned
+        self._pending_review_voice_persona = persona
+        self._review_voice_delay_timer.start()
+
+    def _on_review_voice_delay_timeout(self) -> None:
+        text = self._pending_review_voice_text
+        persona = self._pending_review_voice_persona
+        game_id = self._pending_review_voice_game_id
+        self._pending_review_voice_text = ""
+        self._pending_review_voice_persona = None
+        self._pending_review_voice_game_id = None
+        if (
+            self._closed_once
+            or not self.is_game_view_active
+            or game_id is None
+            or self._current_game_id != game_id
+            or not text
+            or persona is None
+        ):
+            return
+        self._speak_review_voice(text, persona)
+
+    def _is_review_voice_active(self) -> bool:
+        return (
+            self._review_voice_synthesizing
+            or self._audio_manager.is_voice_playing
+            or self._voice_controller.has_pending_chunks
+        )
+
+    def _present_game_over_overlay(self, snapshot: GameSnapshot) -> None:
+        """終局時に MCP 接続状態に応じたハイブリッド感想オーバーレイを表示する."""
+        if snapshot.result is None or self._overlay_shown_game_id == snapshot.game_id:
+            return
+        self._overlay_shown_game_id = snapshot.game_id
+        self._reset_post_game_review_state()
+        self._voice_controller.cancel()
+
+        persona = snapshot.agent_persona
+        move_count = len(snapshot.move_history)
+        if self._is_ai_connected():
+            self._review_wait_game_id = snapshot.game_id
+            self.game_over_overlay.set_review_waiting()
+            self.game_over_overlay.show_result(
+                snapshot.result,
+                human_turn=snapshot.human_turn,
+                move_count=move_count,
+                persona=persona,
+            )
+            self._review_fallback_timer.start()
+        else:
+            fallback_text = get_post_game_fallback_comment(
+                persona,
+                snapshot.result,
+                human_turn=snapshot.human_turn,
+            )
+            self._review_resolved_game_id = snapshot.game_id
+            self.game_over_overlay.set_review_text(fallback_text)
+            self.game_over_overlay.show_result(
+                snapshot.result,
+                human_turn=snapshot.human_turn,
+                move_count=move_count,
+                persona=persona,
+            )
+            if self.is_game_view_active:
+                self._schedule_review_voice(snapshot.game_id, fallback_text, persona)
+
+    def _on_review_fallback_timeout(self) -> None:
+        """AI 感想の待機タイムアウト時に定型感想へフォールバックする."""
+        wait_game_id = self._review_wait_game_id
+        self._review_wait_game_id = None
+        snap = self._current_snapshot
+        if (
+            self._closed_once
+            or wait_game_id is None
+            or snap is None
+            or snap.game_id != wait_game_id
+            or not snap.is_finished
+            or snap.result is None
+        ):
+            return
+        self._review_timed_out_game_id = wait_game_id
+        fallback_text = get_post_game_fallback_comment(
+            snap.agent_persona,
+            snap.result,
+            human_turn=snap.human_turn,
+        )
+        self.game_over_overlay.set_review_text(fallback_text)
+        if self.is_game_view_active:
+            self._schedule_review_voice(wait_game_id, fallback_text, snap.agent_persona)
+
+    def _handle_post_game_agent_message(self, message: ChatMessage) -> None:
+        """終局後の AI メッセージ到着時のオーバーレイ差し替え・二重再生防止を行う.
+
+        遅延感想ポリシー:
+        - 待機中に到着した場合: タイマーを停止し本文を差し替え、1 回だけ読み上げる。
+        - タイムアウト後に遅れて到着した場合: チャット履歴には通常どおり記録しつつ、
+          定型感想の読み上げ・遅延タイマーが進行中でなければオーバーレイ本文のみ差し替える
+          （定型感想の音声を割り込み停止しない）。
+        - 「閉じる」済み（オーバーレイ非表示）の場合: 勝手に再表示しない。
+        """
+        snap = self._current_snapshot
+        if snap is None or not snap.is_finished:
+            return
+        if self._handled_post_game_chat_message == message:
+            return
+        self._handled_post_game_chat_message = message
+
+        game_id = snap.game_id
+        if self._review_wait_game_id == game_id:
+            if self._review_fallback_timer.isActive():
+                self._review_fallback_timer.stop()
+            self._review_wait_game_id = None
+            self._review_resolved_game_id = game_id
+            self.game_over_overlay.set_review_text(message.text)
+            if self.is_game_view_active:
+                self._play_chat_receive_se()
+                self._speak_review_voice(message.text, snap.agent_persona)
+            return
+
+        if self._review_timed_out_game_id == game_id:
+            if not self._is_review_voice_active() and not self._review_voice_delay_timer.isActive():
+                self.game_over_overlay.set_review_text(message.text)
+            return
+
+        # 既に定型感想または別 AI 感想で確定済みの場合は通常チャットとして読み上げのみ1回行う
+        if self.is_game_view_active:
+            self._play_chat_receive_se()
+            self._speak_review_voice(message.text, snap.agent_persona)
+
+    def _on_review_voice_replay_requested(self) -> None:
+        """オーバーレイ「読み上げ」ボタン押下で現在感想を再生／停止する."""
+        text = self.game_over_overlay.current_review_text
+        if not text:
+            return
+        if self.game_over_overlay.is_voice_playing:
+            self._cancel_review_voice()
+            return
+        if self._review_voice_delay_timer.isActive():
+            self._review_voice_delay_timer.stop()
+            self._pending_review_voice_text = ""
+            self._pending_review_voice_persona = None
+            self._pending_review_voice_game_id = None
+        persona = (
+            self._current_snapshot.agent_persona
+            if self._current_snapshot is not None
+            else self._service.get_persona()
+        )
+        self._speak_review_voice(text, persona)
+
+    def _on_voice_synthesis_started(self, generation: int) -> None:
+        if generation > 0 and generation == self._active_review_voice_gen:
+            self._review_voice_synthesizing = True
+            self.game_over_overlay.set_voice_playing(True)
+
+    def _on_voice_synthesis_finished(self, generation: int) -> None:
+        if generation != self._active_review_voice_gen:
+            return
+        self._review_voice_synthesizing = False
+        if (
+            not self._audio_manager.is_voice_playing
+            and not self._voice_controller.has_pending_chunks
+        ):
+            self._active_review_voice_gen = 0
+            self.game_over_overlay.set_voice_playing(False)
+
+    def _on_voice_synthesis_failed(self, generation: int, _error: str) -> None:
+        if generation != self._active_review_voice_gen:
+            return
+        self._review_voice_synthesizing = False
+        if (
+            not self._audio_manager.is_voice_playing
+            and not self._voice_controller.has_pending_chunks
+        ):
+            self._active_review_voice_gen = 0
+            self.game_over_overlay.set_voice_playing(False)
+
+    def _on_voice_playback_started(self) -> None:
+        if self._active_review_voice_gen > 0:
+            self.game_over_overlay.set_voice_playing(True)
+
+    def _on_voice_playback_finished(self) -> None:
+        if self._active_review_voice_gen <= 0:
+            return
+        if not self._review_voice_synthesizing and not self._voice_controller.has_pending_chunks:
+            self._active_review_voice_gen = 0
+            self.game_over_overlay.set_voice_playing(False)
+
     def _on_agent_chat_received(self, message: ChatMessage) -> None:
         """AI チャット受信時に着信効果音とキャラボイス合成をトリガーする."""
-        if not self.is_game_view_active or message.sender is not Participant.AGENT:
+        if message.sender is not Participant.AGENT:
+            return
+        if self._current_snapshot is not None and self._current_snapshot.is_finished:
+            self._handle_post_game_agent_message(message)
+            return
+        if not self.is_game_view_active:
             return
         self._play_chat_receive_se()
         persona = self._service.get_persona()
@@ -906,7 +1197,8 @@ class ShogiMainWindow(QMainWindow):
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
         self.check_cutin_overlay.dismiss()
-        self._voice_controller.cancel()
+        self._cancel_review_voice()
+        self._stop_review_timers()
         self._sync_home_resume_state()
         self.view_stack.setCurrentWidget(self.home_view)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
@@ -1043,6 +1335,7 @@ class ShogiMainWindow(QMainWindow):
         game_changed = self._current_game_id != snapshot.game_id
         if game_changed:
             self.check_cutin_overlay.dismiss()
+            self._reset_post_game_review_state()
             self._voice_controller.cancel()
         self._current_game_id = snapshot.game_id
         self._current_snapshot = snapshot
@@ -1076,13 +1369,7 @@ class ShogiMainWindow(QMainWindow):
             self.result_banner_label.setText(result_text)
             self.result_banner.setVisible(True)
             if self._overlay_shown_game_id != snapshot.game_id:
-                self._overlay_shown_game_id = snapshot.game_id
-                self._voice_controller.cancel()
-                self.game_over_overlay.show_result(
-                    snapshot.result,
-                    human_turn=snapshot.human_turn,
-                    move_count=move_count,
-                )
+                self._present_game_over_overlay(snapshot)
                 if self.is_game_view_active:
                     self._play_game_over_audio_once(snapshot)
         elif snapshot.current_participant is Participant.HUMAN:
@@ -1118,14 +1405,10 @@ class ShogiMainWindow(QMainWindow):
         prev_messages = self.chat_panel.messages
         if game_changed or len(prev_messages) != len(snapshot.chat_messages):
             self.chat_panel.set_messages(snapshot.chat_messages)
-            if (
-                not game_changed
-                and self.is_game_view_active
-                and len(snapshot.chat_messages) > len(prev_messages)
-            ):
+            if not game_changed and len(snapshot.chat_messages) > len(prev_messages):
                 new_messages = snapshot.chat_messages[len(prev_messages) :]
                 agent_messages = [msg for msg in new_messages if msg.sender is Participant.AGENT]
-                if agent_messages:
+                if agent_messages and (self.is_game_view_active or snapshot.is_finished):
                     self._on_agent_chat_received(agent_messages[-1])
 
         # 対局画面表示中は着手・王手・終局の音声を同期再生する
@@ -1146,7 +1429,9 @@ class ShogiMainWindow(QMainWindow):
             return
         if message not in self.chat_panel.messages:
             self.chat_panel.append_message(message)
-            if self.is_game_view_active and message.sender is Participant.AGENT:
+            if message.sender is Participant.AGENT and (
+                self.is_game_view_active or self._current_snapshot.is_finished
+            ):
                 self._on_agent_chat_received(message)
 
     def _on_game_finished(self, snapshot: GameSnapshot) -> None:
@@ -1166,13 +1451,7 @@ class ShogiMainWindow(QMainWindow):
         self.result_banner_label.setText(summary)
         self.result_banner.setVisible(True)
         if self._overlay_shown_game_id != snapshot.game_id:
-            self._overlay_shown_game_id = snapshot.game_id
-            self._voice_controller.cancel()
-            self.game_over_overlay.show_result(
-                snapshot.result,
-                human_turn=snapshot.human_turn,
-                move_count=len(snapshot.move_history),
-            )
+            self._present_game_over_overlay(snapshot)
         if self.is_game_view_active:
             self._play_game_over_audio_once(snapshot)
             self._update_bgm_for_current_state(snapshot=snapshot, fade_ms=_BGM_FADE_MS)
@@ -1364,6 +1643,8 @@ class ShogiMainWindow(QMainWindow):
             self._audio_settings_dialog.reject()
         self.flush_pending_audio_save()
         self._bridge.dispose()
+        self._reset_post_game_review_state()
+        self.game_over_overlay.shutdown()
         self.check_cutin_overlay.shutdown()
         try:
             self._voice_controller.shutdown()
