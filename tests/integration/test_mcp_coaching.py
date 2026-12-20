@@ -333,7 +333,7 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
             ):
                 await session.initialize()
 
-                # STRATEGY 段階（方針 ●○○）: 自動発話イベントを発火せず、get_game_state のみ厳密マスク提供
+                # STRATEGY 段階（方針 ●○○）: 自動発話せず get_game_state のみ厳密マスク提供
                 svc.set_hint_stage(HintStage.STRATEGY)
                 ev_strategy = _extract_payload(
                     await session.call_tool("wait_for_turn", {"timeout_sec": 0.05})
@@ -351,7 +351,7 @@ async def test_coaching_staged_hint_mask_on_board_move_and_drop_move() -> None:
                 for secret in ("7g7f", "7f", "5i6h", "6h", "3c3d", "8h2b+"):
                     assert secret not in hint_s_json
 
-                # PIECE 段階（駒 ●●○）: 自動発話なし・移動元マスのみ、移動先・具体手・PV は一切含まない
+                # PIECE 段階（駒 ●●○）: 自動発話なし・移動元のみ、移動先・具体手・PV は含まない
                 svc.set_hint_stage(HintStage.PIECE)
                 ev_piece = _extract_payload(
                     await session.call_tool("wait_for_turn", {"timeout_sec": 0.05})

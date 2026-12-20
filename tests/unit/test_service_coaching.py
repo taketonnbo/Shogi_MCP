@@ -301,7 +301,7 @@ def test_hint_cycle_caching_and_anti_spoiler_mask() -> None:
         assert "arrows" not in hint_dict2
         assert "candidates" not in hint_dict2
 
-        # PIECE -> ARROW (キャッシュ再利用でエンジン追加呼び出し 0、矢印と候補手を開示・自動発話なし)
+        # PIECE -> ARROW (キャッシュ再利用で追加解析 0、矢印と候補手を開示・自動発話なし)
         s3 = svc.cycle_hint()
         assert len(engine.calls) == calls_after_first
         assert s3.coaching_state is not None
