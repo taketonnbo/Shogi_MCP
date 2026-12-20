@@ -690,24 +690,26 @@ def _effective_score_cp(
     return None
 
 
-def _format_pv_ja(
+def _sanitize_pv_and_format_ja(
     position: Position,
     pv_usi: Sequence[str],
     *,
     max_plies: int = DEFAULT_SHORT_PV_LENGTH,
-) -> tuple[str, ...]:
-    """USI 読み筋列を現在局面から順に適用して日本語棋譜表記タプルへ変換する."""
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """USI 読み筋列を現在局面から順に合法検証し、有効な先頭部分のみの USI/日本語タプルを返す."""
     cur = position
-    result: list[str] = []
+    valid_usi: list[str] = []
+    valid_ja: list[str] = []
     for token in pv_usi[: max(0, max_plies)]:
         try:
             move = Move.from_usi(token)
             nxt = apply_move(cur, move)
         except (InvalidUsiError, ShogiError, ValueError):
             break
-        result.append(format_move_ja(move, nxt))
+        valid_usi.append(move.to_usi())
+        valid_ja.append(format_move_ja(move, nxt))
         cur = nxt
-    return tuple(result)
+    return tuple(valid_usi), tuple(valid_ja)
 
 
 def _count_zone_attacks(position: Position, zone: Sequence[Square], by_turn: Turn) -> int:
@@ -883,8 +885,14 @@ class CoachingAnalyzer:
             offense_score, defense_score, category = self._score_move_category(position, move)
             next_pos = apply_move(position, move)
             move_ja = cand.move_ja or format_move_ja(move, next_pos)
-            pv_tokens = cand.pv[:DEFAULT_SHORT_PV_LENGTH] if cand.pv else (move.to_usi(),)
-            pv_ja = _format_pv_ja(position, pv_tokens, max_plies=DEFAULT_SHORT_PV_LENGTH)
+            raw_pv = cand.pv[:DEFAULT_SHORT_PV_LENGTH] if cand.pv else (move.to_usi(),)
+            pv_tokens, pv_ja = _sanitize_pv_and_format_ja(
+                position, raw_pv, max_plies=DEFAULT_SHORT_PV_LENGTH
+            )
+            if not pv_tokens:
+                pv_tokens, pv_ja = _sanitize_pv_and_format_ja(
+                    position, (move.to_usi(),), max_plies=1
+                )
             area_hint_ja, strategy_summary_ja = _build_abstract_area_hint(position, move, category)
             classified.append(
                 HintCandidate(
@@ -1145,16 +1153,19 @@ class CoachingAnalyzer:
                     if hint_text not in piece_hints:
                         piece_hints.append(hint_text)
                 elif cand.drop_piece is not None and cand.to_square is not None:
-                    # 打ち駒: 打つ先マスのみ強調し、具体指し手・PV は伏せる
+                    # 打ち駒: 打ち先マスのみ強調し、駒種・具体指し手・PV は伏せる (CN-COACH-INV-004)
                     if cand.to_square not in seen_squares:
                         seen_squares.add(cand.to_square)
                         highlights.append(BoardHighlight(square=cand.to_square, role=role))
-                    piece_name = cand.drop_piece.kanji(promoted=False, owner=position.turn)
-                    hint_text = f"持ち駒の{piece_name}を打つ手（{cand.category.display_ja}）"
+                    hint_text = f"持ち駒を打つ手（{cand.category.display_ja}）"
                     if hint_text not in piece_hints:
                         piece_hints.append(hint_text)
 
-            summary = " / ".join(piece_hints) + "が有力です。"
+            summary = (
+                " / ".join(piece_hints) + "が有力です。"
+                if piece_hints
+                else "強調されたマスに注目してみてください。"
+            )
             return StagedHint(
                 stage=HintStage.PIECE,
                 available=True,
@@ -1274,15 +1285,19 @@ class CoachingAnalyzer:
 
         played_move_ja = format_move_ja(move, position_after)
         opp_move: Move | None = None
-        opp_best_ja: str | None = opp_best.move_ja or None
+        opp_best_usi: str | None = None
+        opp_best_ja: str | None = None
         opp_to_square: Square | None = None
         arrow: BoardArrow | None = None
         highlight: BoardHighlight | None = None
+        pv_tokens: tuple[str, ...] = ()
+        pv_ja: tuple[str, ...] = ()
 
         try:
             parsed_opp = Move.from_usi(opp_best.move_usi)
             after_opp = apply_move(position_after, parsed_opp)
             opp_move = parsed_opp
+            opp_best_usi = parsed_opp.to_usi()
             opp_best_ja = opp_best.move_ja or format_move_ja(parsed_opp, after_opp)
             opp_to_square = parsed_opp.to_square
             arrow = BoardArrow(
@@ -1296,19 +1311,28 @@ class CoachingAnalyzer:
         except (InvalidUsiError, ShogiError, ValueError):
             opp_move = None
 
-        pv_tokens = (
-            opp_best.pv[:DEFAULT_SHORT_PV_LENGTH]
-            if opp_best.pv
-            else ((opp_move.to_usi(),) if opp_move is not None else ())
-        )
-        pv_ja = _format_pv_ja(position_after, pv_tokens, max_plies=DEFAULT_SHORT_PV_LENGTH)
+        if opp_move is not None:
+            raw_pv = opp_best.pv[:DEFAULT_SHORT_PV_LENGTH] if opp_best.pv else (opp_move.to_usi(),)
+            pv_tokens, pv_ja = _sanitize_pv_and_format_ja(
+                position_after, raw_pv, max_plies=DEFAULT_SHORT_PV_LENGTH
+            )
+            if not pv_tokens:
+                pv_tokens, pv_ja = _sanitize_pv_and_format_ja(
+                    position_after, (opp_move.to_usi(),), max_plies=1
+                )
 
         score_after_human = -opp_best.score_cp if opp_best.score_cp is not None else None
         mate_in_plies = opp_best.mate_plies if newly_mated else None
 
+        had_winning_mate = before_best.mate_plies is not None and before_best.mate_plies > 0
+        still_has_winning_mate = opp_best.mate_plies is not None and opp_best.mate_plies < 0
+        missed_winning_mate = had_winning_mate and not still_has_winning_mate
+
         # CN-COACH-INV-005: 固定の原因ラベルは付けず検証済みの事実のみを表す
         if newly_mated:
             summary_ja = "詰みが生じる危険な手です。"
+        elif missed_winning_mate:
+            summary_ja = "詰みを逃すなど、評価が大きく下がる手です。"
         else:
             summary_ja = f"評価が大きく下がる手です（-{score_drop_cp}点相当）。"
 
@@ -1320,7 +1344,7 @@ class CoachingAnalyzer:
             score_drop_cp=score_drop_cp,
             is_mated=newly_mated,
             mate_in_plies=mate_in_plies,
-            opp_best_usi=opp_move.to_usi() if opp_move is not None else opp_best.move_usi,
+            opp_best_usi=opp_best_usi,
             opp_best_ja=opp_best_ja,
             opp_to_square=opp_to_square,
             pv=pv_tokens,
@@ -1437,14 +1461,21 @@ class CoachingAnalyzer:
         if not events or max_items <= 0:
             return ()
 
-        def _priority(point: CoachingHighlightPoint) -> tuple[int, int, int, str]:
+        def _priority(point: CoachingHighlightPoint) -> tuple[int, int, int, str, str, str]:
             score = (
                 point.importance
                 if point.importance > 0
                 else _HIGHLIGHT_KIND_BASE_PRIORITY[point.kind] + abs(point.score_swing_cp)
             )
-            # 降順ソートのため重要度系は符号反転、同点時は手数昇順・種別コード昇順で決定論的一意化
-            return (-score, -abs(point.score_swing_cp), point.move_index, point.kind.value)
+            # 降順ソートのため重要度系は符号反転、完全同点時も入力順非依存で決定論的一意化
+            return (
+                -score,
+                -abs(point.score_swing_cp),
+                point.move_index,
+                point.kind.value,
+                point.move_usi or "",
+                point.summary_ja,
+            )
 
         # 同一手数の重複は最も優先度が高い 1 件へ統合
         best_by_move: dict[int, CoachingHighlightPoint] = {}
