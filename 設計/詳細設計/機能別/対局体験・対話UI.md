@@ -1,6 +1,6 @@
 # 対局体験・対話 UI 詳細設計書
 
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md)
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md) / [音声・演出 原典](../../原典/機能要件/05_音声・演出.md)
 
 ## 1. 概要
 
@@ -28,6 +28,8 @@ flowchart TD
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
     MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
+    MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
+    AudioMgr --> AudioAssets["assets/audio<br/>(BGM 5曲 .ogg / SE 9音 .wav)"]
     MainWin --> NewGameDlg["NewGameDialog"]
     MainWin --> ProfileDlg["PersonaProfileDialog<br/>(閲覧専用プロフィールモーダル)"]
     HomeView --> McpBadge
@@ -160,3 +162,13 @@ sequenceDiagram
 | 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベルを読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
 | GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
 | 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`） |
+
+---
+
+## 6. 音声再生基盤（`src/shogi_mcp/gui/audio_manager.py`）
+
+- `AudioManager(QObject)` は `PySide6.QtMultimedia`（`QMediaPlayer` + `QAudioOutput` + `QSoundEffect`）を用いて BGM・効果音（SE）・キャラボイス（Voice）の 3 チャンネルを統合管理する（`CN-AUD-001`〜`006`）。
+- **BGM チャンネル**: 同梱 5 曲（`bgm_home.ogg` / `bgm_match_normal.ogg` / `bgm_match_climax.ogg` / `bgm_result_win.ogg` / `bgm_result_lose.ogg`、-16 LUFS 正規化済み）のループ／ワンショット再生・`QTimer` フェード遷移・Voice 再生中のダッキング（既定 `duck_ratio=0.30`）を提供する。
+- **SE チャンネル**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。
+- **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
+- **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
