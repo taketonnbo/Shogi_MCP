@@ -183,7 +183,7 @@ sequenceDiagram
 - **SE チャンネル・イベント連動**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。`ShogiBoardWidget` は `piece_selected` / `invalid_action` シグナルを発火し、`ShogiMainWindow` が選択（`select`）・不正操作（`invalid`）・通常手（`move_normal`）・駒取り／持ち駒打ち（`move_capture`）・成り確定（`promote`）・王手（`check`）・対局開始（`game_start`）・終局（`game_over`、対局画面表示中のみ 1 対局 1 回のみ再生し、ホーム滞在中の終局は `show_game_view()` 復帰時に再生）・AI チャット受信（`chat_receive`、対局画面表示中のみかつ Voice 再生中はスキップ）へ連動させる。王手検出時は `SE_CHECK` 再生と 0ms 同期して `_on_check_detected(snapshot)` が `CheckCutInOverlay.show_check(...)` を呼び出し、`check_detected` シグナルを発行する。
 - **王手カットインオーバーレイ（`CheckCutInOverlay`）**: `game_view` の子ウィジェット（`GameOverOverlay` より背面）として配置し、`WA_TransparentForMouseEvents=True` / `WA_NoSystemBackground=True` / `NoFocus` を設定して操作を一切遮断しない（`CN-APP-003` / `CN-AUD-INV-001`）。`QVariantAnimation`（既定 1150ms）で登場（0.00〜0.18 秒: 帯縦展開・立ち絵スライドイン・文字ズームイン、`OutCubic`）→ タメ（0.18〜0.85 秒: 立ち絵・文字の逆方向微動ドリフト＋金箔シマー）→ 退場（0.85〜1.15 秒: フェードアウト後 `hide()`・`finished` シグナル発行）を描画する。連続王手時は `_stop_animation_silent()` で `finished` を誤発行せず即座にリスタートする。`PersonaAssetLoader.load_standing_pixmap()` を再利用（事前可読性判定は `QImageReader.canRead()` でフルデコード重複を回避）し、立ち絵未設定・破損ファイル時は和風円形枠＋駒モチーフ（`☗`/`☖`）へ安全にフォールバックする。終局時・ホーム復帰時・対局切替時・`cutin_enabled=False` 変更時は `dismiss()`、ウィンドウ終了時は `shutdown()`（イベントフィルタ解除・以降の `show_check()` 無視）を呼び出して安全に停止する（`CN-AUD-INV-004`）。
 - **音声・演出設定ダイアログ & DI**: `AudioSettingsDialog` は親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()`）で表示し、変更を `settings_changed` シグナル経由で `AudioManager.apply_settings()` および両画面のクイックミュートボタン（`_pre_mute_flags` による個別ミュート状態復元対応）へ即時反映する。ファイル永続化（`AudioSettingsStore.save()`）は音量スライダー操作中のみ 150ms デバウンスし、スライダー解放・既定値リセット・ダイアログ終了・チェックボックス／クイックミュート変更・ウィンドウ終了時に `flush_pending_audio_save()` で確実に即時保存する。`ShogiMainWindow` の `audio_manager` / `audio_settings_store` 引数は省略可能 DI として提供し、既存テスト互換性を維持する。
-- **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
+- **Voice チャンネル**: WAV バイト列を `QByteArray` + `QBuffer` メモリバッファへ格納し、`QMediaPlayer.setSourceDevice(buf, QUrl("voice.wav"))` で一時ファイル I/O なしに低遅延再生・割り込み停止する。リソース解放時は Windows Qt 6 FFmpeg バックエンドでの `setSourceDevice(None)` ハングを回避するため `setSource(QUrl())` でソースをデタッチしたうえで `QBuffer.close()`・`deleteLater()` を行い、ダッキングを解除する。
 - **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
 
 ---
@@ -193,14 +193,21 @@ sequenceDiagram
 - **依存関係とライセンス（`CN-APP-004`, `CN-AUD-INV-003`）**:
   - `kokoro-onnx` は GPL-3.0-or-later の `phonemizer` および GPL-3.0 の `espeakng-loader` に依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存の `onnxruntime` + `numpy` + `pyopenjtalk-plus` で `kokoro-v1.0.int8.onnx` + `voices-v1.0.bin` を CPU 直接推論する。
   - 大容量モデルファイルは Git 追跡外とし、`resolve_tts_model_paths()` により `sys._MEIPASS/shogi_mcp/assets/audio/tts/` → `src/shogi_mcp/assets/audio/tts/` → `%APPDATA%/Shogi_MCP/tts/` の順で解決する。`packaging/shogi_mcp.spec` はローカル配置時のみ安全に同梱し、未配置時は警告出力のうえスキップする。
+- **ONNX セッション最適化・ウォームアップ（`tts_backend.py`）**:
+  - `_build_session_options()` により `ORT_ENABLE_ALL`・`ORT_SEQUENTIAL`・`inter_op_num_threads=1`・`intra_op_num_threads=0`（ORT 自動最適化）・`session.intra_op.allow_spinning="0"` を適用し、推論レイテンシ改善と他スレッド（GUI / MCP / 将棋エンジン）との CPU 共存を両立する。
+  - `KokoroOnnxTtsBackend.warmup()` はモデル・ボイス・OpenJTalk の事前ロードと極短ダミー推論（`"あ。"`）をロック保護下で 1 回のみ実行し（二重実行抑止・欠損時安全スキップ、`close()` で `_warmed_up` リセット）、初回発話時の初期化ラグを解消する。
+- **文境界分割（`tts_backend.py`）**:
+  - `split_tts_sentences()` は `。` / `！` / `？` / `!` / `?`（連続終止符・閉じ括弧保持）および改行でテキストを分割し、空白・記号のみの断片を除外して元の順序で返却する。
 - **出力ラウドネス正規化・ソフトリミッティング（`tts_backend.py`）**:
-  - Kokoro 実モデル全 5 日本語ボイスの生出力は全体 RMS 約 `-20.6〜-21.6 dBFS`（`jm_kumo` は生最大ピーク `+0.85 dBFS` でクリップ）と BGM（`-16.00 LUFS`）・SE（アクティブ RMS 約 `-14.8〜-19.9 dBFS`）より約 5〜6 dB 小さいため、`_normalize_and_limit_pcm()` により全体 RMS 目標 `VOICE_TARGET_RMS=0.1778`（`-15.0 dBFS`）へ正規化したうえで、`VOICE_SOFT_LIMITER_KNEE=0.65`（`-3.7 dBFS`）超を C1 連続 `tanh` ソフトリミッタで `VOICE_PEAK_CEILING=0.89125`（`-1.0 dBFS`）上限へ滑らかに圧縮する。
+  - Kokoro 実モデル全 5 日本語ボイスの生出力は全体 RMS 約 `-20.6〜-21.6 dBFS`（`jm_kumo` は生最大ピーク `+0.85 dBFS` でクリップ）と BGM（`-16.00 LUFS`）・SE（アクティブ RMS 約 `-14.8〜-19.9 dBFS`）より約 5〜6 dB 小さいため、`_normalize_and_limit_pcm()` により各チャンクの全体 RMS 目標 `VOICE_TARGET_RMS=0.1778`（`-15.0 dBFS`）へ正規化したうえで、`VOICE_SOFT_LIMITER_KNEE=0.65`（`-3.7 dBFS`）超を C1 連続 `tanh` ソフトリミッタで `VOICE_PEAK_CEILING=0.89125`（`-1.0 dBFS`）上限へ滑らかに圧縮する（分割文間でも均一な音量バランスを維持）。
   - 無音・極小ノイズの過剰増幅防止として `VOICE_SILENCE_RMS_FLOOR=1e-4`（`-80.0 dBFS`）未満は増幅せず、最大ゲインを `VOICE_MAX_GAIN=4.0`（`+12.0 dB`）に制限する。
 - **将棋読み前処理（`shogi_reading.py`）**:
   - 標準ライブラリのみで URL・Markdown 装飾・コードブロック・絵文字を除去し、指し手表記（`▲７六歩` → `ななろくふ`、`△２二角成` → `にーにーかくなり`、`７六歩打` → `ななろくふうち` 等）および将棋用語（`香車`・`桂馬`・`銀`・`王手`・`詰み`・`投了`・`千日手` 等）を正規化する。
-- **非ブロッキング合成ワーカー（`VoiceController`）**:
-  - `QThreadPool`（最大スレッド数 1 の直列ワーカ）で `TtsBackend.synthesize()` を実行し、完了結果を `QueuedConnection` シグナルでメインスレッドへ返却する（GUI 非ブロッキング、`CN-APP-003` / `CN-AUD-INV-001`）。
-  - 連続発話時は世代番号（`generation`）を更新して古い未再生リクエストを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座に進行中結果を無効化して `AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする。
+- **非ブロッキング合成ワーカー・先行合成キュー（`VoiceController`）**:
+  - `QThreadPool`（最大スレッド数 1 の直列ワーカ）で `_WarmupRunnable` および `_SynthesisBatchRunnable` を実行し、完了結果を `QueuedConnection` シグナル（`_warmup_completed` / `_chunk_completed`）でメインスレッドへ返却する（GUI 非ブロッキング、`CN-APP-003` / `CN-AUD-INV-001`）。
+  - `ShogiMainWindow.__init__()` 末尾の `QTimer.singleShot(150, self, self._trigger_tts_warmup)` から `VoiceController.warmup()` を非ブロッキング起動し（TTS OFF・モデル欠損・終了後・二重実行時は安全にスキップ）、`warmup_finished` シグナルで完了通知する。
+  - `_SynthesisBatchRunnable` は文分割されたチャンクを先頭から順次合成し、各チャンク前後で世代番号（`generation`）を検証する。第 1 文は完了直後に即座に再生開始し、第 2 文以降はメインスレッド専有の `_pending_chunks` キューへ先行蓄積して `AudioManager.voice_finished` シグナル（再入ガード `_advancing_chunk` 付き）で途切れなく順次再生する。
+  - 連続発話時は世代番号を更新して古い未再生チャンクを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座にキュー破棄・進行中結果無効化・`AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする（音声デバイス不在で `play_voice_bytes()` が `False` でも合成成功時は `synthesis_finished` を発火）。
 - **ペルソナ声色連携**:
   - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_tebukuro`/`1.1`、セバスチャン=`jm_kumo`/`1.05`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
   - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
