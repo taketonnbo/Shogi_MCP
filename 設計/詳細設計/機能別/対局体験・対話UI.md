@@ -1,6 +1,6 @@
 # 対局体験・対話 UI 詳細設計書
 
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md)
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../原典/機能要件/03_対局体験・対話UI.md) / [プロジェクト憲法](../../原典/共通/00_プロジェクト憲法.md) / [音声・演出 原典](../../原典/機能要件/05_音声・演出.md)
 
 ## 1. 概要
 
@@ -27,7 +27,17 @@ flowchart TD
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
     MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
+    MainWin --> CutIn["CheckCutInOverlay<br/>(王手カットイン・和紙巻物型)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
+    MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
+    MainWin --> VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"]
+    MainWin --> AudioDlg["AudioSettingsDialog<br/>(音声・演出設定モーダル)"]
+    AudioDlg --> Theme
+    AudioMgr --> AudioAssets["assets/audio<br/>(BGM 5曲 .ogg / SE 9音 .wav)"]
+    VoiceCtrl --> AudioMgr
+    VoiceCtrl --> TtsBackend["audio/tts_backend.py<br/>(KokoroOnnxTtsBackend / TtsBackend)"]
+    TtsBackend --> ShogiReading["audio/shogi_reading.py<br/>(将棋用語読み補正)"]
+    PersonaSel --> TtsBackend
     MainWin --> NewGameDlg["NewGameDialog"]
     MainWin --> ProfileDlg["PersonaProfileDialog<br/>(閲覧専用プロフィールモーダル)"]
     HomeView --> McpBadge
@@ -39,6 +49,8 @@ flowchart TD
     PersonaSel --> PersonaAssets["PersonaAssetLoader<br/>(立ち絵・丸形アイコンキャッシュ)"]
     ProfileDlg --> PersonaAssets
     Chat --> PersonaAssets
+    CutIn --> PersonaAssets
+    CutIn --> Theme
     CropDlg --> PersonaAssets
     PersonaAssets --> Theme
     CropDlg --> Theme
@@ -62,7 +74,7 @@ flowchart TD
 ```
 
 - **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`ChatPanel` の未接続案内バー・`McpConnectionDialog` を一括同期更新する。
-- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`game_over_overlay.py`・`persona_assets.py`・`avatar_crop_dialog.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
+- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`check_cutin_overlay.py`・`game_over_overlay.py`・`persona_assets.py`・`avatar_crop_dialog.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
 
@@ -157,6 +169,36 @@ sequenceDiagram
 | フェーズ | 処理内容 | 異常時・保護動作 |
 | :--- | :--- | :--- |
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
-| 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベルを読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
-| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
-| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`） |
+| 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベル、`AudioSettingsStore` から保存済み音声・演出設定を読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示。音声設定の破損・欠落時は既定値へ復帰 |
+| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `AudioManager` を生成のうえ `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` / `audio_manager` / `audio_settings_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
+| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `check_cutin_overlay.shutdown()` → `voice_controller.shutdown()` → `audio_manager.shutdown()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・TTS 合成停止・音声再生停止および一時ファイル削除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`, `CN-AUD-INV-004`） |
+
+---
+
+## 6. 音声再生基盤・シーン連動・王手カットイン演出・音声設定 UI（`audio_manager.py` / `audio_settings_dialog.py` / `check_cutin_overlay.py` / `main_window.py`）
+
+- `AudioManager(QObject)` は `PySide6.QtMultimedia`（`QMediaPlayer` + `QAudioOutput` + `QSoundEffect`）を用いて BGM・効果音（SE）・キャラボイス（Voice）の 3 チャンネルを統合管理する（`CN-AUD-001`〜`006`）。
+- **BGM チャンネル**: 同梱 5 曲（`bgm_home.ogg` / `bgm_match_normal.ogg` / `bgm_match_climax.ogg` / `bgm_result_win.ogg` / `bgm_result_lose.ogg`、-16 LUFS 正規化済み）のループ／ワンショット再生・`QTimer` フェード遷移・Voice 再生中のダッキング（既定 `duck_ratio=0.30`）を提供する。
+- **BGM シーン連動（`ShogiMainWindow._resolve_scene_bgm()`）**: ホーム画面は `home`（ループ）、対局画面は通常時 `match_normal`（ループ）、60 手以上（`CLIMAX_MOVE_THRESHOLD`）または王手中は `match_climax`（ループ）、終局時は人間勝利なら `result_win`・敗北／引き分けなら `result_lose`（ワンショット）へフェード切替する。
+- **SE チャンネル・イベント連動**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。`ShogiBoardWidget` は `piece_selected` / `invalid_action` シグナルを発火し、`ShogiMainWindow` が選択（`select`）・不正操作（`invalid`）・通常手（`move_normal`）・駒取り／持ち駒打ち（`move_capture`）・成り確定（`promote`）・王手（`check`）・対局開始（`game_start`）・終局（`game_over`、対局画面表示中のみ 1 対局 1 回のみ再生し、ホーム滞在中の終局は `show_game_view()` 復帰時に再生）・AI チャット受信（`chat_receive`、対局画面表示中のみかつ Voice 再生中はスキップ）へ連動させる。王手検出時は `SE_CHECK` 再生と 0ms 同期して `_on_check_detected(snapshot)` が `CheckCutInOverlay.show_check(...)` を呼び出し、`check_detected` シグナルを発行する。
+- **王手カットインオーバーレイ（`CheckCutInOverlay`）**: `game_view` の子ウィジェット（`GameOverOverlay` より背面）として配置し、`WA_TransparentForMouseEvents=True` / `WA_NoSystemBackground=True` / `NoFocus` を設定して操作を一切遮断しない（`CN-APP-003` / `CN-AUD-INV-001`）。`QVariantAnimation`（既定 1150ms）で登場（0.00〜0.18 秒: 帯縦展開・立ち絵スライドイン・文字ズームイン、`OutCubic`）→ タメ（0.18〜0.85 秒: 立ち絵・文字の逆方向微動ドリフト＋金箔シマー）→ 退場（0.85〜1.15 秒: フェードアウト後 `hide()`・`finished` シグナル発行）を描画する。連続王手時は `_stop_animation_silent()` で `finished` を誤発行せず即座にリスタートする。`PersonaAssetLoader.load_standing_pixmap()` を再利用（事前可読性判定は `QImageReader.canRead()` でフルデコード重複を回避）し、立ち絵未設定・破損ファイル時は和風円形枠＋駒モチーフ（`☗`/`☖`）へ安全にフォールバックする。終局時・ホーム復帰時・対局切替時・`cutin_enabled=False` 変更時は `dismiss()`、ウィンドウ終了時は `shutdown()`（イベントフィルタ解除・以降の `show_check()` 無視）を呼び出して安全に停止する（`CN-AUD-INV-004`）。
+- **音声・演出設定ダイアログ & DI**: `AudioSettingsDialog` は親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()`）で表示し、変更を `settings_changed` シグナル経由で `AudioManager.apply_settings()` および両画面のクイックミュートボタン（`_pre_mute_flags` による個別ミュート状態復元対応）へ即時反映する。ファイル永続化（`AudioSettingsStore.save()`）は音量スライダー操作中のみ 150ms デバウンスし、スライダー解放・既定値リセット・ダイアログ終了・チェックボックス／クイックミュート変更・ウィンドウ終了時に `flush_pending_audio_save()` で確実に即時保存する。`ShogiMainWindow` の `audio_manager` / `audio_settings_store` 引数は省略可能 DI として提供し、既存テスト互換性を維持する。
+- **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
+- **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
+
+---
+
+## 7. 内蔵 TTS バックエンドおよび非同期ボイス再生（`src/shogi_mcp/audio/`・`src/shogi_mcp/gui/voice_controller.py`）
+
+- **依存関係とライセンス（`CN-APP-004`, `CN-AUD-INV-003`）**:
+  - `kokoro-onnx` は GPL-3.0-or-later の `phonemizer` および GPL-3.0 の `espeakng-loader` に依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存の `onnxruntime` + `numpy` + `pyopenjtalk-plus` で `kokoro-v1.0.int8.onnx` + `voices-v1.0.bin` を CPU 直接推論する。
+  - 大容量モデルファイルは Git 追跡外とし、`resolve_tts_model_paths()` により `sys._MEIPASS/shogi_mcp/assets/audio/tts/` → `src/shogi_mcp/assets/audio/tts/` → `%APPDATA%/Shogi_MCP/tts/` の順で解決する。`packaging/shogi_mcp.spec` はローカル配置時のみ安全に同梱し、未配置時は警告出力のうえスキップする。
+- **将棋読み前処理（`shogi_reading.py`）**:
+  - 標準ライブラリのみで URL・Markdown 装飾・コードブロック・絵文字を除去し、指し手表記（`▲７六歩` → `ななろくふ`、`△２二角成` → `にーにーかくなり`、`７六歩打` → `ななろくふうち` 等）および将棋用語（`香車`・`桂馬`・`銀`・`王手`・`詰み`・`投了`・`千日手` 等）を正規化する。
+- **非ブロッキング合成ワーカー（`VoiceController`）**:
+  - `QThreadPool`（最大スレッド数 1 の直列ワーカ）で `TtsBackend.synthesize()` を実行し、完了結果を `QueuedConnection` シグナルでメインスレッドへ返却する（GUI 非ブロッキング、`CN-APP-003` / `CN-AUD-INV-001`）。
+  - 連続発話時は世代番号（`generation`）を更新して古い未再生リクエストを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座に進行中結果を無効化して `AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする。
+- **ペルソナ声色連携**:
+  - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_gongitsune`/`1.0`、セバスチャン=`jm_kumo`/`0.95`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
+  - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
+  - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時・対局再開時・`NewGameDialog` クローズ時は `VoiceController.cancel()`、`closeEvent()` 時は例外保護付きで `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。

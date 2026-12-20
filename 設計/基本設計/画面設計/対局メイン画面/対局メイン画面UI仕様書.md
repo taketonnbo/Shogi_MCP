@@ -1,7 +1,7 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`）
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`）
 
 ## 1. 画面概要・画面遷移
 
@@ -18,9 +18,13 @@ flowchart LR
     NewGame -->|"確定"| Game
     Overlay -->|"「ホームへ戻る」"| Home
     Home -->|"右上ステータスバッジ / バナーボタン"| McpModal["MCP 接続・エージェント状態モーダル<br/>(McpConnectionDialog)"]
+    Home -->|"ヘッダー「音声設定」"| AudioModal["音声・演出設定モーダル<br/>(AudioSettingsDialog)"]
     Game -->|"右上ステータスバッジ / チャット未接続案内バー"| McpModal
+    Game -->|"ヘッダー「音声設定」"| AudioModal
     Game -->|"チャット／駒台の丸形アイコン"| ProfileModal["閲覧専用プロフィールモーダル<br/>(PersonaProfileDialog)"]
     ProfileModal -->|"「閉じる」"| Game
+    AudioModal -->|"「閉じる」"| Home
+    AudioModal -->|"「閉じる」"| Game
     McpModal -->|"「閉じる」"| Home
     McpModal -->|"「閉じる」"| Game
 ```
@@ -33,7 +37,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [☗] Shogi_MCP — AI 対話将棋                              [● AI 接続待ち / 接続済み] |
+| [☗] Shogi_MCP — AI 対話将棋              [🔊] [音声設定] [● AI 接続待ち / 接続済み] |
 +---------------------------------------------------------------------------------+
 |                                                                                 |
 |                 +---------------------------------------------+                 |
@@ -73,7 +77,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [← ホーム] [☗] Shogi_MCP                        [●AI 接続済み] [新規対局] [投了] |
+| [← ホーム] [☗] Shogi_MCP        [🔊] [音声設定] [●AI 接続済み] [新規対局] [投了] |
 | [あなたの手番(先手)] 2手目 · あなた=先手 · 直前手 △3四歩(3三)    [強さ 梅|竹|松]  |
 +---------------------------------------------+-----------------------------------+
 |  [終局バナー: 終局時のみ上部表示]            | [●] キャラクター名  [小|中|大|特大] |
@@ -109,16 +113,17 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger"`（`header-bg`, `header-border`） | ホーム画面はアイコン＋タイトル＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 `McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`） | ホーム画面はアイコン＋タイトル＋クイックミュート＋「音声設定」＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
 | AI 強さレベル選択（ホーム＆対局ヘッダー） | `StrengthSelectorWidget` (`QFrame` + `QPushButton` + `QLabel`) | `panelRole="strengthSegment"`, `labelRole="strengthPrefix"`, `btnRole="strengthCard" / "strengthSeg"`（`selected="true" / "false"`、`accent-primary*`, `surface-elevated`, `surface-subtle`） | ホーム画面は特徴説明付き 3 枚カード（梅・竹・松）、対局ヘッダーは `強さ: [ 梅 | 竹 | 松 ]` の常時視認コンパクトセグメント。対局中でも 1 クリック非破壊切替・双方向同期・永続化 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
 | 手番選択カード・開始／復帰ボタン | `HomeView` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="turnCard"`（`selected="true" / "false"`）, `btnRole="primary"`（「対局を開始する」）, `btnRole="secondary"`（「進行中の対局に戻る」） | 選択中 × ホバー分離。縦スクロール対応。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
-| キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`) | `btnRole="personaCard"`（`selected="true" / "false"`）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（アリス／セバスチャン／かなで／カスタム／標準）＋詳細パネル。内部プロンプトや「プリセット」文言は非表示。カスタム時は立ち絵選択→自動トリミング起動＋名前／紹介文入力 |
+| キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`, `QComboBox`, `QSlider`) | `btnRole="personaCard"`（`selected="true" / "false"`）, `btnRole="ghost"`（「試し聴き」）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile" / "cardCaption"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（アリス／セバスチャン／かなで／カスタム／標準）＋詳細パネル。内部プロンプトや「プリセット」文言は非表示。カスタム時は立ち絵選択→自動トリミング起動＋名前／紹介文入力に加え、日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested` シグナル）を提供 |
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒 | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `piece-*`, `accent-warning` | `QPainter` によるアスペクト比維持・中央拡大描画（stretch=1）、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、直前手ハイライト・合法手ドット／捕獲リング |
 | 木目調駒台・持ち駒 | `CapturedPiecesWidget` (`HandPieceButton`) | `panelRole="komadai"`, `labelRole="komadaiTitle" / "komadaiMuted"`, `btnRole="handPiece" / "komadaiAvatar"`, `selected="true" / "false"`, `komadai-*`, `hand-btn-*`, `hand-badge-*`, `piece-*`, `persona-avatar-ring-hover` | 盤面幅に合わせて左右マージンで中央整列。ミニ五角形駒アイコン＋2 枚以上の枚数バッジ（`×2` 等）。相手側には選択中キャラクター名とクリック可能なミニ丸形アイコンを表示し、自分側は自手番のみ操作有効 |
 | 吹き出し対話チャットパネル・丸形アイコン・文字サイズ切替・一体型コンポーザー・未接続案内バー | `ChatPanel` (`ChatBubbleCard`, `ChatFontSize`, `ChatInputEdit`) | `panelRole="chatPanel" / "chatGuideBar" / "fontSizeSegment" / "chatComposer" / "chatComposerDivider"`, `focused="true" / "false"`, `scrollRole="chatList"`, `bubbleRole="human" / "agent"`（`chat-human-*`, `chat-agent-*`）, `labelRole="bubbleSenderHuman" / "bubbleSenderAgent" / "bubbleTime" / "bubbleBody" / "composerHint"`, `badgeRole="moveTag"`, `btnRole="personaHeaderChip" / "personaAvatar" / "fontSizeOption" / "guideAction" / "chatSend"`, `selected="true" / "false"`, `QPlainTextEdit[inputRole="chatInput"]` | 右カラム全体へ配置（棋譜タブなし）。ヘッダー左上に現在キャラのクリック可能丸形アイコン＋キャラ名チップ（長名時は省略表示）、右上に `[小|中|大|特大]` 文字サイズ切替（既定: 中 15px、選択値永続化）。AI 発言吹き出しの左横に直径 36px のクリック可能丸形アイコンを上揃え配置し送信者名へキャラ名を反映、コメント付き着手時は日本語将棋表記の指し手タグを表示。下部に 3 行相当の複数行一体型コンポーザー（プレースホルダー連動）。AI 未接続時（`running=True, agent_connected=False`）のみ上部案内バーを表示 |
+| 王手カットインオーバーレイ | `CheckCutInOverlay` (`QWidget` / `QPainter`) | `cutin-band-bg`, `cutin-band-washi`, `cutin-band-edge`, `cutin-gold`, `cutin-gold-bright`, `cutin-text`, `cutin-text-sub`, `cutin-text-shadow`, `cutin-ink-splash`, `cutin-vermilion`, `cutin-vermilion-light` | `game_view` の子ウィジェット（`WA_TransparentForMouseEvents=True`・`NoFocus`）として全面リサイズ追従。案 B「和紙巻物・墨筆一閃型」で墨色和紙水平帯＋上下金箔細枠＋立ち絵上半身〜目元トリミング（欠損時は和風円形枠＋駒モチーフ）＋毛筆風「王手」＋墨飛沫＋朱印落款（AI「将」／人間「王」）を約 1.15 秒アニメーション表示 |
 | 終局リザルトオーバーレイ | `GameOverOverlay` (`QWidget` + `QFrame`) | `surface-overlay`（`QPainter` 半透明暗幕）, `panelRole="overlayCard" / "overlayMeta"`, `badgeRole="gameOver"`, `labelRole="overlayTitle" / "overlaySubtitle"`, `btnRole="primary" / "secondary"` | `game_view` の子ウィジェットとして全面リサイズ追従。終局バッジ・勝敗見出し・終局理由・総手数・3 ボタン（「もう一度対局する」「閉じる」「ホームへ戻る」） |
 
 ---
@@ -141,6 +146,10 @@ flowchart LR
   - チャット上部ヘッダーのキャラチップ・AI 吹き出し左横の丸形アイコン・相手駒台のミニ丸形アイコンをクリックした際に非ブロッキング（ウィンドウモーダル）で表示。
   - 和モダン 2 カラム構成：左カラムに `panelRole="personaProfileStanding"`（220×294 の立ち絵表示）、右カラムに `labelRole="personaProfileTitle"`（キャラクター名）・`labelRole="personaSubtitle"`（一言肩書き、空時は非表示）・`scrollRole="personaProfileScroll"`（スクロール対応のキャラクター紹介文）、フッターに `btnRole="primary"`「閉じる」ボタンのみを配置。
   - 「プリセット」文言・LLM 向け内部プロンプト・キャラクター切替や編集コントロールは一切配置しない。
+- **音声・演出設定モーダル（`AudioSettingsDialog`, `dialogRole="modal"`）**:
+  - ホーム画面・対局画面ヘッダーの「音声設定」ボタンから非ブロッキング（ウィンドウモーダル）で表示。
+  - 上段カード（`panelRole="audioSection"`）に BGM・効果音 (SE)・キャラボイスの 3 チャンネル個別音量スライダー（0〜100%）・現在値ラベル（`labelRole="volumeValue"`）・ミュート `QCheckBox` を配置。下段カードに「キャラボイス読み上げを有効にする」「王手カットイン演出を有効にする」`QCheckBox` を配置（読み上げ OFF 時はボイス用スライダー・ミュートを無効化）。
+  - フッターに `btnRole="secondary"`「既定値に戻す」および `btnRole="primary"`「閉じる」を配置し、全操作を即時反映＋ローカル永続化（`audio_settings.json`）する。
 - **確認ダイアログ（`QMessageBox.question`）**:
   - 対局途中での新規対局破棄確認（ホーム画面・対局画面共通）および投了確認に使用（既定フォーカスは `No`）。
 
@@ -175,3 +184,4 @@ flowchart LR
 - **盤面マウス操作（`mousePressEvent` / `mouseMoveEvent`）**: クリック座標を `square_at()` で将棋座標へ変換する。自駒クリックで選択強調および合法移動先ドット／捕獲リングを表示、再クリックまたは盤外クリックで解除、合法手マスクリックで着手確定（必要時 `PromotionDialog`）。ホバー中は操作可能マス上でポインタカーソルへ変化し、選択中マス上でも専用ホバートークンで視認性を維持する。
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。
 - **チャット送信・文字サイズ切替・プロフィール閲覧**: 複数行一体型コンポーザー上で `Enter`（修飾キーなし・IME 変換確定時を除く）または紙飛行機アイコン付き「送信」ピルボタン押下で送信し、`Shift+Enter` で改行を挿入する。空文字・空白・改行のみの入力は送信抑止。入力欄フォーカス中はコンポーザーカードの枠線を強調する。送信成功時に入力欄をクリアし、吹き出しカード追記後に最下部へ自動スクロールする。ヘッダー右上の `[小|中|大|特大]` セグメントボタン押下で既存・新規の吹き出しおよび入力欄の文字サイズ・高さを即時更新し、選択値を永続化する。チャットヘッダー・AI 吹き出し左横・相手駒台の丸形アイコン押下で閲覧専用 `PersonaProfileDialog` を開き、対局中いつでも盤面・手番・自動応答を妨害せずに立ち絵と紹介文を確認できる。
+- **音声設定・クイックミュート・BGM/SE・ボイス読み上げ・王手カットイン連動**: ホーム／対局ヘッダーのクイックミュートボタン（`btnRole="audioMute"`）押下で BGM・SE・ボイスを一括消音／個別ミュート状態を保持した解除に切り替え、「音声設定」ボタンから `AudioSettingsDialog` を開いて各チャンネル音量・ミュート・読み上げ／カットイン ON/OFF を即時反映・永続化する。画面遷移・着手・駒取り・打ち・成り・王手・対局開始・終局・AI チャット受信に合わせて `AudioManager` の BGM/SE を自動再生し、対局画面表示中の AI 発言受信時は `VoiceController` で非ブロッキング読み上げ（重複抑止・試し聴き連動・終局／新規対局／ホーム復帰時キャンセル・終了時停止）を行う。未終局かつ対局画面表示中の王手発生時（`cutin_enabled=True`）は `se_check.wav` と同期して `CheckCutInOverlay`（クリック透過・連続王手割り込みリスタート・終局時抑止）を約 1.15 秒間表示する。

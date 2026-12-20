@@ -304,3 +304,59 @@ def test_import_custom_standing_image_atomic_replace_and_validation(
     assert second_dest.name == "custom_standing.png"
     assert second_dest.read_bytes() == b"second-png"
     assert not first_dest.exists()
+
+
+def test_persona_voice_defaults_and_store_roundtrip(tmp_path: Path) -> None:
+    """既定 3 ペルソナの声色・話速割当とカスタム声色設定の保存・復元・不正値復帰を検証する."""
+    from shogi_mcp.application import (
+        DEFAULT_VOICE_ID,
+        DEFAULT_VOICE_SPEED,
+        VOICE_ID_JF_ALPHA,
+        VOICE_ID_JF_GONGITSUNE,
+        VOICE_ID_JF_TEBUKURO,
+        VOICE_ID_JM_KUMO,
+    )
+
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    assert (kanade.voice_id, kanade.voice_speed) == (VOICE_ID_JF_ALPHA, 1.05)
+    assert (alice.voice_id, alice.voice_speed) == (VOICE_ID_JF_GONGITSUNE, 1.0)
+    assert (sebastian.voice_id, sebastian.voice_speed) == (VOICE_ID_JM_KUMO, 0.95)
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "voice_store")
+    settings = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="ボイスカスタム",
+            voice_id=VOICE_ID_JF_TEBUKURO,
+            voice_speed=1.25,
+        ),
+    )
+    store.save(settings)
+    reloaded = store.load()
+    assert reloaded.custom.voice_id == VOICE_ID_JF_TEBUKURO
+    assert reloaded.custom.voice_speed == pytest.approx(1.25)
+    active = store.resolve_active_persona()
+    assert active.voice_id == VOICE_ID_JF_TEBUKURO
+    assert active.voice_speed == pytest.approx(1.25)
+
+    # 未知 voice_id・bool・非有限/範囲外 voice_speed の安全フォールバック
+    store.settings_path.write_text(
+        (
+            '{"selected_persona_id": "custom", '
+            '"custom": {"voice_id": "nonexistent", "voice_speed": 9.9}}'
+        ),
+        encoding="utf-8",
+    )
+    clamped = store.load()
+    assert clamped.custom.voice_id == DEFAULT_VOICE_ID
+    assert clamped.custom.voice_speed == pytest.approx(1.6)
+
+    store.settings_path.write_text(
+        ('{"selected_persona_id": "custom", "custom": {"voice_id": 123, "voice_speed": true}}'),
+        encoding="utf-8",
+    )
+    bool_fallback = store.load()
+    assert bool_fallback.custom.voice_id == DEFAULT_VOICE_ID
+    assert bool_fallback.custom.voice_speed == pytest.approx(DEFAULT_VOICE_SPEED)

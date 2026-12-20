@@ -329,7 +329,11 @@ def build_distribution(
 
     # 3. ライセンス同梱・検証
     generate_license_bundle(dist_dir, project_root=project_root)
-    errors = verify_distribution_dir(dist_dir, require_executables=not skip_pyinstaller)
+    errors = verify_distribution_dir(
+        dist_dir,
+        require_executables=not skip_pyinstaller,
+        require_audio_assets=not skip_pyinstaller,
+    )
     if errors:
         raise RuntimeError("配布検証失敗:\n" + "\n".join(f"- {e}" for e in errors))
 

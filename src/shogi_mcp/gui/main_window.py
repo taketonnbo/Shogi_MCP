@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QCursor, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -24,6 +24,8 @@ from shogi_mcp.application import (
     ALL_PERSONA_IDS,
     PERSONA_ID_CUSTOM,
     AgentPersona,
+    AudioSettings,
+    AudioSettingsStore,
     CustomPersonaConfig,
     EngineSettings,
     EngineSettingsStore,
@@ -38,14 +40,35 @@ from shogi_mcp.domain import (
     GameResult,
     Move,
     Participant,
+    PieceType,
     ShogiError,
     Turn,
     format_move_ja,
+    is_in_check,
 )
+from shogi_mcp.gui.audio_manager import (
+    BGM_TRACK_HOME,
+    BGM_TRACK_MATCH_CLIMAX,
+    BGM_TRACK_MATCH_NORMAL,
+    BGM_TRACK_RESULT_LOSE,
+    BGM_TRACK_RESULT_WIN,
+    SE_CHAT_RECEIVE,
+    SE_CHECK,
+    SE_GAME_OVER,
+    SE_GAME_START,
+    SE_INVALID,
+    SE_MOVE_CAPTURE,
+    SE_MOVE_NORMAL,
+    SE_PROMOTE,
+    SE_SELECT,
+    AudioManager,
+)
+from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatPanel
+from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
 from shogi_mcp.gui.game_over_overlay import GameOverOverlay
 from shogi_mcp.gui.home_view import HomeView
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
@@ -58,11 +81,16 @@ from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
+from shogi_mcp.gui.voice_controller import VoiceController
 
 logger = logging.getLogger(__name__)
 
 ConfirmCallback = Callable[[QWidget, str, str], bool]
 NewGameChooser = Callable[[QWidget | None, Turn], Turn | None]
+CLIMAX_MOVE_THRESHOLD = 60
+_BGM_FADE_MS = 450
+_AUDIO_SAVE_DEBOUNCE_MS = 150
+_VOICE_PREVIEW_TEXT = "対局よろしくお願いします。"
 
 
 def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
@@ -89,6 +117,8 @@ def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
 class ShogiMainWindow(QMainWindow):
     """ホーム画面 ⇄ 対局画面の遷移・将棋盤・吹き出し対話・終局オーバーレイを統合する窓口."""
 
+    check_detected = Signal(object)
+
     def __init__(
         self,
         service: GameApplicationService,
@@ -96,6 +126,9 @@ class ShogiMainWindow(QMainWindow):
         mcp_info: McpConnectionInfo | None = None,
         persona_store: PersonaSettingsStore | None = None,
         engine_store: EngineSettingsStore | None = None,
+        audio_manager: AudioManager | None = None,
+        audio_settings_store: AudioSettingsStore | None = None,
+        voice_controller: VoiceController | None = None,
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
@@ -109,6 +142,21 @@ class ShogiMainWindow(QMainWindow):
         self._service = service
         self._persona_store = persona_store
         self._engine_store = engine_store
+        self._audio_settings_store = audio_settings_store
+        self._audio_manager = self._init_audio_manager(audio_manager, audio_settings_store)
+        self._audio_settings: AudioSettings = self._audio_manager.settings
+        self._voice_controller: VoiceController = (
+            voice_controller
+            if voice_controller is not None
+            else VoiceController(self._audio_manager, parent=self)
+        )
+        self._audio_settings_dialog: AudioSettingsDialog | None = None
+        self._audio_save_pending = False
+        self._audio_save_timer = QTimer(self)
+        self._audio_save_timer.setSingleShot(True)
+        self._audio_save_timer.setInterval(_AUDIO_SAVE_DEBOUNCE_MS)
+        self._audio_save_timer.timeout.connect(self.flush_pending_audio_save)
+        self._pre_mute_flags: tuple[bool, bool, bool] | None = None
         self._persona_asset_loader = PersonaAssetLoader()
         self._persona_settings = self._build_initial_persona_settings(service, persona_store)
         self._strength_level: StrengthLevel = service.get_strength_level()
@@ -118,6 +166,7 @@ class ShogiMainWindow(QMainWindow):
         self._closed_once = False
         self._current_game_id: int | None = None
         self._last_finished_game_id: int | None = None
+        self._game_over_se_played_game_id: int | None = None
         self._overlay_shown_game_id: int | None = None
         self._current_snapshot: GameSnapshot | None = None
         self._mcp_info: McpConnectionInfo | None = mcp_info
@@ -142,9 +191,14 @@ class ShogiMainWindow(QMainWindow):
             parent=self.view_stack,
         )
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
+        self.home_view.open_audio_settings_requested.connect(self.open_audio_settings_dialog)
+        self.home_view.toggle_mute_requested.connect(self.toggle_quick_mute)
         self.home_view.start_game_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
+        self.home_view.persona_selector.voice_preview_requested.connect(
+            self._on_voice_preview_requested
+        )
         self.home_view.strength_level_changed.connect(self._on_strength_level_selected)
         self.view_stack.addWidget(self.home_view)
 
@@ -182,6 +236,21 @@ class ShogiMainWindow(QMainWindow):
         game_header_top.addWidget(self.game_app_title_label)
 
         game_header_top.addStretch(1)
+
+        self.game_audio_mute_button = QPushButton("🔊", self.game_header)
+        self.game_audio_mute_button.setProperty("btnRole", "audioMute")
+        self.game_audio_mute_button.setProperty("muted", "false")
+        self.game_audio_mute_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.game_audio_mute_button.setToolTip("音声をミュート")
+        self.game_audio_mute_button.setAccessibleName("音声をミュート")
+        self.game_audio_mute_button.clicked.connect(self.toggle_quick_mute)
+        game_header_top.addWidget(self.game_audio_mute_button)
+
+        self.game_audio_settings_button = QPushButton("音声設定", self.game_header)
+        self.game_audio_settings_button.setProperty("btnRole", "ghost")
+        self.game_audio_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.game_audio_settings_button.clicked.connect(self.open_audio_settings_dialog)
+        game_header_top.addWidget(self.game_audio_settings_button)
 
         self.game_mcp_badge = McpStatusBadge(mcp_info, self.game_header)
         self.game_mcp_badge.clicked.connect(self.open_mcp_connection_dialog)
@@ -297,6 +366,12 @@ class ShogiMainWindow(QMainWindow):
 
         game_root.addWidget(self.game_body, 1)
 
+        # 王手カットイン演出オーバーレイ（案 B: 和紙巻物・墨筆一閃型 / クリック完全透過）
+        self.check_cutin_overlay = CheckCutInOverlay(
+            self.game_view,
+            asset_loader=self._persona_asset_loader,
+        )
+
         # 終局リザルトオーバーレイ（game_view の子ウィジェットとして全面追従管理）
         self.game_over_overlay = GameOverOverlay(self.game_view)
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
@@ -306,8 +381,10 @@ class ShogiMainWindow(QMainWindow):
         self.view_stack.setCurrentWidget(self.home_view)
 
         # ウィジェット間シグナル配線
-        self.human_captured_widget.piece_selected.connect(self.board_widget.select_drop_piece)
+        self.human_captured_widget.piece_selected.connect(self._on_hand_piece_selected)
         self.board_widget.selection_cleared.connect(self.human_captured_widget.clear_selection)
+        self.board_widget.piece_selected.connect(self._on_board_piece_selected)
+        self.board_widget.invalid_action.connect(self._on_invalid_action)
         self.board_widget.move_requested.connect(self._on_human_move)
         self.chat_panel.message_submitted.connect(self._on_human_chat)
         self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
@@ -322,8 +399,289 @@ class ShogiMainWindow(QMainWindow):
         self._bridge.persona_changed.connect(self._on_persona_changed)
         self._bridge.strength_level_changed.connect(self._on_strength_level_changed)
 
-        # 初期状態を描画
+        # 初期状態を描画し、ホーム画面 BGM とミュート表示を同期
+        self._sync_audio_mute_buttons()
         self._apply_snapshot(service.get_snapshot())
+        self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=0)
+
+    def _init_audio_manager(
+        self,
+        audio_manager: AudioManager | None,
+        audio_settings_store: AudioSettingsStore | None,
+    ) -> AudioManager:
+        """DI 注入または既定設定ストアから `AudioManager` を初期化する."""
+        if audio_manager is not None:
+            if audio_settings_store is not None:
+                audio_manager.apply_settings(audio_settings_store.load())
+            return audio_manager
+        initial = (
+            audio_settings_store.load() if audio_settings_store is not None else AudioSettings()
+        )
+        return AudioManager(settings=initial, parent=self)
+
+    @property
+    def audio_manager(self) -> AudioManager:
+        """利用中の `AudioManager` インスタンスを返す."""
+        return self._audio_manager
+
+    @property
+    def voice_controller(self) -> VoiceController:
+        """利用中の `VoiceController` インスタンスを返す."""
+        return self._voice_controller
+
+    @property
+    def audio_settings(self) -> AudioSettings:
+        """現在適用中の音声・演出設定を返す."""
+        return self._audio_settings
+
+    @property
+    def active_audio_settings_dialog(self) -> AudioSettingsDialog | None:
+        """現在表示中の音声・演出設定ダイアログを返す（未表示時は None）."""
+        if self._audio_settings_dialog is not None and self._audio_settings_dialog.isVisible():
+            return self._audio_settings_dialog
+        return None
+
+    def _is_all_audio_muted(self) -> bool:
+        s = self._audio_settings
+        return s.bgm_muted and s.se_muted and s.voice_muted
+
+    def _sync_audio_mute_buttons(self) -> None:
+        muted = self._is_all_audio_muted()
+        self.home_view.set_audio_muted(muted)
+        self.game_audio_mute_button.setText("🔇" if muted else "🔊")
+        self.game_audio_mute_button.setProperty("muted", "true" if muted else "false")
+        tooltip = "音声ミュートを解除" if muted else "音声をミュート"
+        self.game_audio_mute_button.setToolTip(tooltip)
+        self.game_audio_mute_button.setAccessibleName(tooltip)
+        refresh_widget_style(self.game_audio_mute_button)
+
+    def _persist_audio_settings_now(self, settings: AudioSettings) -> None:
+        if self._audio_settings_store is None:
+            return
+        try:
+            self._audio_settings_store.save(settings)
+        except OSError:
+            logger.exception("音声・演出設定の保存に失敗しました。")
+
+    def flush_pending_audio_save(self) -> None:
+        """保留中の音声・演出設定保存を即時実行する."""
+        self._audio_save_timer.stop()
+        if not self._audio_save_pending:
+            return
+        self._audio_save_pending = False
+        self._persist_audio_settings_now(self._audio_settings)
+
+    def _apply_audio_settings(
+        self,
+        settings: AudioSettings,
+        *,
+        persist: bool = True,
+        debounce_save: bool = False,
+    ) -> None:
+        """音声・演出設定を即時反映し、必要に応じてストアへ永続化する."""
+        normalized = settings.normalized()
+        self._audio_settings = normalized
+        self._audio_manager.apply_settings(normalized)
+        if not normalized.cutin_enabled:
+            self.check_cutin_overlay.dismiss()
+        self._sync_audio_mute_buttons()
+        if self._audio_settings_dialog is not None:
+            self._audio_settings_dialog.update_settings(normalized)
+        if not persist or self._audio_settings_store is None:
+            return
+        if debounce_save:
+            self._audio_save_pending = True
+            self._audio_save_timer.start()
+        else:
+            self._audio_save_timer.stop()
+            self._audio_save_pending = False
+            self._persist_audio_settings_now(normalized)
+
+    def _on_audio_settings_changed(self, settings: object) -> None:
+        if not isinstance(settings, AudioSettings):
+            return
+        prev = self._audio_settings
+        self._pre_mute_flags = None
+        # スライダードラッグ中は連続的なディスク書き込みを抑えるため保存のみデバウンスする
+        volume_only_change = (
+            settings.bgm_muted == prev.bgm_muted
+            and settings.se_muted == prev.se_muted
+            and settings.voice_muted == prev.voice_muted
+            and settings.tts_enabled == prev.tts_enabled
+            and settings.cutin_enabled == prev.cutin_enabled
+        )
+        self._apply_audio_settings(settings, persist=True, debounce_save=volume_only_change)
+
+    def toggle_quick_mute(self) -> None:
+        """全チャンネル（BGM / SE / ボイス）のミュートを一括トグルし永続化する."""
+        s = self._audio_settings
+        if self._is_all_audio_muted():
+            bgm_m, se_m, voice_m = self._pre_mute_flags or (False, False, False)
+            self._pre_mute_flags = None
+            updated = AudioSettings(
+                bgm_volume=s.bgm_volume,
+                se_volume=s.se_volume,
+                voice_volume=s.voice_volume,
+                bgm_muted=bgm_m,
+                se_muted=se_m,
+                voice_muted=voice_m,
+                tts_enabled=s.tts_enabled,
+                cutin_enabled=s.cutin_enabled,
+            )
+        else:
+            self._pre_mute_flags = (s.bgm_muted, s.se_muted, s.voice_muted)
+            updated = AudioSettings(
+                bgm_volume=s.bgm_volume,
+                se_volume=s.se_volume,
+                voice_volume=s.voice_volume,
+                bgm_muted=True,
+                se_muted=True,
+                voice_muted=True,
+                tts_enabled=s.tts_enabled,
+                cutin_enabled=s.cutin_enabled,
+            )
+        self._apply_audio_settings(updated, persist=True)
+
+    def open_audio_settings_dialog(self) -> AudioSettingsDialog:
+        """音声・演出設定モーダルを開く（既に表示中なら前面化・再同期）."""
+        if self._audio_settings_dialog is None:
+            self._audio_settings_dialog = AudioSettingsDialog(
+                self._audio_settings,
+                parent=self,
+            )
+            self._audio_settings_dialog.settings_changed.connect(self._on_audio_settings_changed)
+            self._audio_settings_dialog.save_flush_requested.connect(self.flush_pending_audio_save)
+            self._audio_settings_dialog.finished.connect(
+                lambda _result: self.flush_pending_audio_save()
+            )
+        dialog = self._audio_settings_dialog
+        dialog.update_settings(self._audio_settings)
+        if not dialog.isVisible():
+            dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _resolve_scene_bgm(self, snapshot: GameSnapshot | None = None) -> tuple[str, bool]:
+        """現在の画面・対局状態から再生すべき `(track_id, loop)` を決定する (CN-AUD-001)."""
+        if self.is_home_view_active:
+            return (BGM_TRACK_HOME, True)
+        snap = snapshot if snapshot is not None else self._current_snapshot
+        if snap is None:
+            return (BGM_TRACK_MATCH_NORMAL, True)
+        if snap.is_finished and snap.result is not None:
+            if snap.result.winner is snap.human_turn:
+                return (BGM_TRACK_RESULT_WIN, False)
+            return (BGM_TRACK_RESULT_LOSE, False)
+        if len(snap.move_history) >= CLIMAX_MOVE_THRESHOLD or is_in_check(
+            snap.position.board, snap.position.turn
+        ):
+            return (BGM_TRACK_MATCH_CLIMAX, True)
+        return (BGM_TRACK_MATCH_NORMAL, True)
+
+    def _update_bgm_for_current_state(
+        self,
+        *,
+        snapshot: GameSnapshot | None = None,
+        fade_ms: int = _BGM_FADE_MS,
+    ) -> None:
+        track_id, loop = self._resolve_scene_bgm(snapshot)
+        self._audio_manager.play_bgm(track_id, loop=loop, fade_ms=fade_ms)
+
+    def _play_game_over_audio_once(self, snapshot: GameSnapshot) -> None:
+        if self._game_over_se_played_game_id == snapshot.game_id:
+            return
+        self._game_over_se_played_game_id = snapshot.game_id
+        self._audio_manager.play_se(SE_GAME_OVER)
+
+    def _on_board_piece_selected(self) -> None:
+        self._audio_manager.play_se(SE_SELECT)
+
+    def _on_hand_piece_selected(self, piece_type: object) -> None:
+        if piece_type is not None and not isinstance(piece_type, PieceType):
+            return
+        self.board_widget.select_drop_piece(piece_type)
+        if piece_type is not None:
+            self._audio_manager.play_se(SE_SELECT)
+
+    def _on_invalid_action(self) -> None:
+        self._audio_manager.play_se(SE_INVALID)
+
+    def _play_chat_receive_se(self) -> None:
+        if not self._audio_manager.is_voice_playing:
+            self._audio_manager.play_se(SE_CHAT_RECEIVE)
+
+    def _on_agent_chat_received(self, message: ChatMessage) -> None:
+        """AI チャット受信時に着信効果音とキャラボイス合成をトリガーする."""
+        if not self.is_game_view_active or message.sender is not Participant.AGENT:
+            return
+        self._play_chat_receive_se()
+        persona = self._service.get_persona()
+        self._voice_controller.speak(
+            message.text,
+            voice_id=persona.voice_id,
+            speed=persona.voice_speed,
+        )
+
+    def _on_voice_preview_requested(self, voice_id: str, speed: float) -> None:
+        """声色・話速の試し聴き要求を `VoiceController` へ転送する."""
+        self._voice_controller.preview(
+            _VOICE_PREVIEW_TEXT,
+            voice_id=voice_id,
+            speed=speed,
+        )
+
+    def _on_check_detected(self, snapshot: GameSnapshot) -> None:
+        """王手発生時に効果音再生と 0ms 同期して王手カットイン演出を表示する.
+
+        終局（詰み等）時・ホーム画面滞在時・`cutin_enabled=False` 時は演出を抑止し、
+        外部リスナー向けには `self.check_detected` シグナルを発行する。
+        """
+        if (
+            self._audio_settings.cutin_enabled
+            and not snapshot.is_finished
+            and self.is_game_view_active
+        ):
+            attacker_is_human = snapshot.position.turn.opponent is snapshot.human_turn
+            self.check_cutin_overlay.show_check(
+                snapshot.agent_persona,
+                attacker_is_human=attacker_is_human,
+            )
+        self.check_detected.emit(snapshot)
+
+    def _play_move_sound_for_transition(
+        self,
+        prev: GameSnapshot | None,
+        current: GameSnapshot,
+        *,
+        game_changed: bool,
+    ) -> None:
+        """スナップショット遷移から着手系・王手効果音を決定して再生する (CN-AUD-002)."""
+        if game_changed or prev is None or current.last_move is None:
+            return
+        if len(current.move_history) <= len(prev.move_history):
+            return
+        if current.is_finished:
+            # 終局手（詰み等）は終局 SE を優先し音の重複を防ぐ
+            return
+
+        last_move = current.last_move
+        if is_in_check(current.position.board, current.position.turn):
+            self._audio_manager.play_se(SE_CHECK)
+            self._on_check_detected(current)
+            return
+        if last_move.promote:
+            self._audio_manager.play_se(SE_PROMOTE)
+            return
+        is_capture = (
+            len(current.move_history) == len(prev.move_history) + 1
+            and last_move.from_square is not None
+            and prev.position.board.get(last_move.to_square) is not None
+        )
+        if last_move.drop_piece is not None or is_capture:
+            self._audio_manager.play_se(SE_MOVE_CAPTURE)
+            return
+        self._audio_manager.play_se(SE_MOVE_NORMAL)
 
     @staticmethod
     def _build_initial_persona_settings(
@@ -539,13 +897,23 @@ class ShogiMainWindow(QMainWindow):
 
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
+        self.check_cutin_overlay.dismiss()
+        self._voice_controller.cancel()
         self._sync_home_resume_state()
         self.view_stack.setCurrentWidget(self.home_view)
+        self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
 
     def show_game_view(self) -> None:
         """対局画面へ切り替える."""
         self.view_stack.setCurrentWidget(self.game_view)
         self._sync_komadai_alignment()
+        if (
+            self._current_snapshot is not None
+            and self._current_snapshot.is_finished
+            and self._current_snapshot.result is not None
+        ):
+            self._play_game_over_audio_once(self._current_snapshot)
+        self._update_bgm_for_current_state(fade_ms=_BGM_FADE_MS)
         if self.game_over_overlay.isVisible():
             self.game_over_overlay.sync_to_parent()
             self.game_over_overlay.raise_()
@@ -640,6 +1008,7 @@ class ShogiMainWindow(QMainWindow):
             self._game_session_started = True
             self._apply_snapshot(snapshot)
             self.show_game_view()
+            self._audio_manager.play_se(SE_GAME_START)
             self.statusBar().showMessage(
                 f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
                 5000,
@@ -651,6 +1020,7 @@ class ShogiMainWindow(QMainWindow):
         """進行中の対局を破棄せず対局画面へ復帰する."""
         if not self._has_resumable_game():
             return
+        self._voice_controller.cancel()
         self._game_session_started = True
         self.show_game_view()
 
@@ -661,7 +1031,11 @@ class ShogiMainWindow(QMainWindow):
             and snapshot.revision <= self._current_snapshot.revision
         ):
             return
+        prev_snapshot = self._current_snapshot
         game_changed = self._current_game_id != snapshot.game_id
+        if game_changed:
+            self.check_cutin_overlay.dismiss()
+            self._voice_controller.cancel()
         self._current_game_id = snapshot.game_id
         self._current_snapshot = snapshot
 
@@ -687,6 +1061,7 @@ class ShogiMainWindow(QMainWindow):
         # スリムヘッダーの手番ピル・終局バナー・終局オーバーレイの更新
         move_count = len(snapshot.move_history)
         if snapshot.is_finished and snapshot.result is not None:
+            self.check_cutin_overlay.dismiss()
             self.turn_status_label.setText("終局")
             self.turn_status_label.setProperty("statusRole", "finished")
             result_text = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
@@ -694,11 +1069,14 @@ class ShogiMainWindow(QMainWindow):
             self.result_banner.setVisible(True)
             if self._overlay_shown_game_id != snapshot.game_id:
                 self._overlay_shown_game_id = snapshot.game_id
+                self._voice_controller.cancel()
                 self.game_over_overlay.show_result(
                     snapshot.result,
                     human_turn=snapshot.human_turn,
                     move_count=move_count,
                 )
+                if self.is_game_view_active:
+                    self._play_game_over_audio_once(snapshot)
         elif snapshot.current_participant is Participant.HUMAN:
             self.turn_status_label.setText(f"あなたの手番（{snapshot.position.turn.display_ja}）")
             self.turn_status_label.setProperty("statusRole", "human_turn")
@@ -729,8 +1107,27 @@ class ShogiMainWindow(QMainWindow):
         self.resign_button.setEnabled(not snapshot.is_finished)
 
         # 対局切替時・初回または未同期分がある場合はチャット一覧を同期
-        if game_changed or len(self.chat_panel.messages) != len(snapshot.chat_messages):
+        prev_messages = self.chat_panel.messages
+        if game_changed or len(prev_messages) != len(snapshot.chat_messages):
             self.chat_panel.set_messages(snapshot.chat_messages)
+            if (
+                not game_changed
+                and self.is_game_view_active
+                and len(snapshot.chat_messages) > len(prev_messages)
+            ):
+                new_messages = snapshot.chat_messages[len(prev_messages) :]
+                agent_messages = [msg for msg in new_messages if msg.sender is Participant.AGENT]
+                if agent_messages:
+                    self._on_agent_chat_received(agent_messages[-1])
+
+        # 対局画面表示中は着手・王手・終局の音声を同期再生する
+        if self.is_game_view_active:
+            self._play_move_sound_for_transition(
+                prev_snapshot,
+                snapshot,
+                game_changed=game_changed,
+            )
+            self._update_bgm_for_current_state(snapshot=snapshot, fade_ms=_BGM_FADE_MS)
 
         # ホーム画面の「進行中の対局に戻る」ボタン表示状態を同期
         self._sync_home_resume_state()
@@ -741,6 +1138,8 @@ class ShogiMainWindow(QMainWindow):
             return
         if message not in self.chat_panel.messages:
             self.chat_panel.append_message(message)
+            if self.is_game_view_active and message.sender is Participant.AGENT:
+                self._on_agent_chat_received(message)
 
     def _on_game_finished(self, snapshot: GameSnapshot) -> None:
         """現在表示中の対局の最新終局イベントのみを通知する (CN-PLAY-INV-002)."""
@@ -754,16 +1153,21 @@ class ShogiMainWindow(QMainWindow):
         ):
             return
         self._last_finished_game_id = snapshot.game_id
+        self.check_cutin_overlay.dismiss()
         summary = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
         self.result_banner_label.setText(summary)
         self.result_banner.setVisible(True)
         if self._overlay_shown_game_id != snapshot.game_id:
             self._overlay_shown_game_id = snapshot.game_id
+            self._voice_controller.cancel()
             self.game_over_overlay.show_result(
                 snapshot.result,
                 human_turn=snapshot.human_turn,
                 move_count=len(snapshot.move_history),
             )
+        if self.is_game_view_active:
+            self._play_game_over_audio_once(snapshot)
+            self._update_bgm_for_current_state(snapshot=snapshot, fade_ms=_BGM_FADE_MS)
         self.statusBar().showMessage(summary, 10000)
 
     def _on_human_move(self, move: object) -> None:
@@ -774,6 +1178,7 @@ class ShogiMainWindow(QMainWindow):
             self._apply_snapshot(snapshot)
             self.statusBar().clearMessage()
         except ShogiError as exc:
+            self._audio_manager.play_se(SE_INVALID)
             self.statusBar().showMessage(str(exc), 5000)
 
     def _on_human_chat(self, text: str) -> None:
@@ -809,7 +1214,12 @@ class ShogiMainWindow(QMainWindow):
                 initial_strength_level=self._strength_level,
                 parent=self,
             )
-            if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
+            pending_dialog.persona_selector.voice_preview_requested.connect(
+                self._on_voice_preview_requested
+            )
+            dialog_result = pending_dialog.exec()
+            self._voice_controller.cancel()
+            if dialog_result != NewGameDialog.DialogCode.Accepted:
                 return
             chosen_turn = pending_dialog.selected_human_turn
         if chosen_turn is None:
@@ -843,6 +1253,7 @@ class ShogiMainWindow(QMainWindow):
             )
             self._game_session_started = True
             self._apply_snapshot(snapshot)
+            self._audio_manager.play_se(SE_GAME_START)
             self.statusBar().showMessage(
                 f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
                 5000,
@@ -941,7 +1352,16 @@ class ShogiMainWindow(QMainWindow):
             self._mcp_dialog.reject()
         if self._persona_profile_dialog is not None and self._persona_profile_dialog.isVisible():
             self._persona_profile_dialog.reject()
+        if self._audio_settings_dialog is not None and self._audio_settings_dialog.isVisible():
+            self._audio_settings_dialog.reject()
+        self.flush_pending_audio_save()
         self._bridge.dispose()
+        self.check_cutin_overlay.shutdown()
+        try:
+            self._voice_controller.shutdown()
+        except Exception:
+            logger.exception("VoiceController 終了処理でエラーが発生しました。")
+        self._audio_manager.shutdown()
         if not self._closed_once:
             self._closed_once = True
             if self._on_close is not None:
