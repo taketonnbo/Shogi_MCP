@@ -84,6 +84,7 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     assert "procedurally synthesized" in notice_text
     assert "Kokoro-82M" in notice_text
     assert "Apache-2.0" in notice_text
+    assert "GPL-3.0 transitive dependencies" in notice_text
 
     # LGPL-3.0 Section 4(b) 必須の原文ファイルが同梱されていること
     for fname, title, version in REQUIRED_QT_LGPL_FILES:
@@ -101,6 +102,7 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     assert "MIT License" in audio_notice_text
     assert "Kokoro-82M" in audio_notice_text
     assert "Apache License, Version 2.0" in audio_notice_text
+    assert "GPL-3.0 transitive" in audio_notice_text
 
     assert verify_distribution_dir(dist_dir, require_executables=False) == []
 

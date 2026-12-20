@@ -320,7 +320,66 @@ def test_main_window_voice_controller_wiring(qtbot: Any) -> None:
         assert mock_vc.cancel.call_count == 1
         mock_vc.reset_mock()
 
-        # 8. closeEvent() で shutdown() が呼ばれる
-        window.close()
-        assert mock_vc.shutdown.call_count == 1
+        # 8. closeEvent() で VoiceController.shutdown() → AudioManager.shutdown() の順に呼ばれる
+        shutdown_order: list[str] = []
+        mock_vc.shutdown.side_effect = lambda: shutdown_order.append("voice")
+        with patch.object(
+            audio,
+            "shutdown",
+            side_effect=lambda: shutdown_order.append("audio"),
+        ):
+            window.close()
+        assert shutdown_order == ["voice", "audio"]
+        audio.shutdown()
+
+
+def test_main_window_new_game_dialog_preview_cancel_resume_and_shutdown_guard(qtbot: Any) -> None:
+    """NewGameDialog 試し聴き配線・キャンセル/復帰 cancel・shutdown 例外保護を検証する."""
+    from unittest.mock import MagicMock
+
+    from shogi_mcp.application import GameApplicationService
+    from shogi_mcp.gui import NewGameDialog, ShogiMainWindow
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        mock_vc = MagicMock(spec=VoiceController)
+        svc = GameApplicationService()
+        window = ShogiMainWindow(
+            svc,
+            audio_manager=audio,
+            voice_controller=mock_vc,
+            confirm_callback=lambda _p, _t, _m: True,
+        )
+        qtbot.addWidget(window)
+        mock_vc.reset_mock()
+
+        # 対局開始 → ホーム復帰 → 再開で試し聴きをキャンセル
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        window.show_home_view()
+        mock_vc.reset_mock()
+        window._on_home_resume_game()
+        assert window.is_game_view_active
+        assert mock_vc.cancel.call_count == 1
+        mock_vc.reset_mock()
+
+        # NewGameDialog 内の試し聴きシグナル配線とキャンセル時の cancel() を確認
+        def _fake_exec(dlg: NewGameDialog) -> int:
+            dlg.persona_selector.voice_preview_requested.emit(VOICE_ID_JM_KUMO, 0.9)
+            return int(NewGameDialog.DialogCode.Rejected)
+
+        with patch.object(NewGameDialog, "exec", _fake_exec):
+            window._on_new_game_clicked()
+
+        mock_vc.preview.assert_called_once_with(
+            "対局よろしくお願いします。",
+            voice_id=VOICE_ID_JM_KUMO,
+            speed=0.9,
+        )
+        assert mock_vc.cancel.call_count == 1
+
+        # VoiceController.shutdown() が例外を送出しても AudioManager.shutdown() は実行される
+        mock_vc.shutdown.side_effect = RuntimeError("mock shutdown error")
+        with patch.object(audio, "shutdown") as mock_audio_shutdown:
+            window.close()
+        mock_audio_shutdown.assert_called_once()
         audio.shutdown()
