@@ -48,9 +48,17 @@ def test_preset_personas_match_confirmed_profiles_and_separate_instructions() ->
     assert alice.has_roleplay_instruction
     assert alice.instruction_prompt != alice.profile_text
     assert "わたくし" in alice.instruction_prompt
-    assert "素直な賞賛" in alice.instruction_prompt
-    assert "【対局開始】" in alice.instruction_prompt
-    assert "【劣勢・敗北】" in alice.instruction_prompt
+    for token in (
+        "素直な賞賛",
+        "へりくだった態度",
+        "1〜2 文",
+        "【対局開始】",
+        "【悪手】",
+        "【好手】",
+        "【優勢・王手】",
+        "【劣勢・敗北】",
+    ):
+        assert token in alice.instruction_prompt
     assert not alice.is_custom
 
     sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
@@ -63,10 +71,19 @@ def test_preset_personas_match_confirmed_profiles_and_separate_instructions() ->
     )
     assert sebastian.has_roleplay_instruction
     assert sebastian.instruction_prompt != sebastian.profile_text
-    assert "お世辞" in sebastian.instruction_prompt
-    assert "慇懃無礼" in sebastian.instruction_prompt
-    assert "【対局開始】" in sebastian.instruction_prompt
-    assert "【劣勢・敗北】" in sebastian.instruction_prompt
+    for token in (
+        "お世辞",
+        "慇懃無礼",
+        "7 割",
+        "2〜3 割",
+        "1〜2 文",
+        "【対局開始】",
+        "【悪手・緩手】",
+        "【好手】",
+        "【優勢・王手】",
+        "【劣勢・敗北】",
+    ):
+        assert token in sebastian.instruction_prompt
 
     kanade = get_preset_persona(PERSONA_ID_KANADE)
     assert kanade.display_name == "如月 かなで"
@@ -79,9 +96,22 @@ def test_preset_personas_match_confirmed_profiles_and_separate_instructions() ->
     )
     assert kanade.has_roleplay_instruction
     assert kanade.instruction_prompt != kanade.profile_text
-    assert "クーデレ" in kanade.instruction_prompt
-    assert "【対局開始】" in kanade.instruction_prompt
-    assert "【劣勢・敗北】" in kanade.instruction_prompt
+    for token in (
+        "長い説明",
+        "敬語",
+        "感嘆符の多用",
+        "毎ターン甘える",
+        "7〜8 割",
+        "2〜3 割",
+        "クーデレ",
+        "1〜2 文",
+        "【対局開始】",
+        "【悪手】",
+        "【好手】",
+        "【優勢・王手】",
+        "【劣勢・敗北】",
+    ):
+        assert token in kanade.instruction_prompt
 
     default_p = get_default_persona()
     assert default_p.persona_id == PERSONA_ID_DEFAULT
