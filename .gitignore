@@ -29,3 +29,6 @@ Thumbs.db
 .vscode/*
 !.vscode/launch.json
 .idea/
+
+# Bundled TTS models (fetched & SHA-256 verified in release CI; never committed)
+src/shogi_mcp/assets/audio/tts/
