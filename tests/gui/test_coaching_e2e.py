@@ -9,13 +9,17 @@ HOME 2 択選択 → コーチング開局 → BOT 自動着手 → 段階ヒン
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from shogi_mcp.application import (
     PERSONA_ID_ALICE,
@@ -41,9 +45,11 @@ from shogi_mcp.domain import (
     reconstruct_position_at,
 )
 from shogi_mcp.gui import (
+    McpConnectionInfo,
     ShogiMainWindow,
     build_app_stylesheet,
 )
+from shogi_mcp.mcp_server import EmbeddedMcpServer
 
 _AnalysisHandler = Callable[[Position, StrengthLevel, int], EngineAnalysisResult]
 
@@ -466,6 +472,197 @@ def test_coaching_e2e_full_gameplay_review_preview_and_rematch_flows(
         assert not window._review_fallback_timer.isActive()
         assert not window._review_voice_delay_timer.isActive()
         assert mock_voice.cancel.called
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_coaching_e2e_mcp_connected_hybrid_review_and_voice_playback(qtbot: Any) -> None:
+    """MCP 接続時のコーチ専任ハイブリッド総評到着＋読み上げ＆タイムアウトフォールバックを検証."""
+    analyzer = _ScriptedAnalyzer(
+        lambda pos, lv, mpv: _pick_legal_fallback(
+            pos, lv, mpv, ("7g7f",) if pos.turn is Turn.SENTE else ("3c3d",)
+        )
+    )
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        initial_persona=alice,
+        engine_analyzer=analyzer,
+    )
+    mcp_server = EmbeddedMcpServer(service, host="127.0.0.1", port=0)
+    mcp_server.start()
+
+    connected_info = McpConnectionInfo(
+        running=True,
+        host=mcp_server.host,
+        port=mcp_server.port,
+        endpoint_url=mcp_server.endpoint_url,
+        agent_connected=True,
+    )
+    window = ShogiMainWindow(
+        service,
+        mcp_info=connected_info,
+        confirm_callback=lambda _p, _t, _m: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    coach_ready = threading.Event()
+    allow_review_send = threading.Event()
+    coach_done = threading.Event()
+    coach_errors: list[BaseException] = []
+    coach_review_text = "ふふっ、要所の歩突きがとても良かったわ！ 次は竹 BOT にも勝てますわよ！"
+
+    def run_coach_agent() -> None:
+        async def _coro() -> None:
+            async with (
+                streamable_http_client(mcp_server.endpoint_url) as (read_s, write_s),
+                ClientSession(read_s, write_s) as session,
+            ):
+                await session.initialize()
+                coach_ready.set()
+                while True:
+                    res = await session.call_tool("wait_for_turn", {"timeout_sec": 8.0})
+                    sc = res.structured_content
+                    assert sc is not None
+                    if sc["status"] == "game_finished":
+                        assert sc["match_summary"]["game_mode"] == "coaching"
+                        await asyncio.to_thread(allow_review_send.wait, 8.0)
+                        send_res = await session.call_tool(
+                            "send_chat_message",
+                            {"message": coach_review_text},
+                        )
+                        assert not send_res.is_error
+                        assert send_res.structured_content is not None
+                        assert send_res.structured_content["accepted"] is True
+                        assert send_res.structured_content["game_mode"] == "coaching"
+                        break
+
+        try:
+            asyncio.run(_coro())
+        except BaseException as exc:  # pragma: no cover - 障害時調査用
+            coach_errors.append(exc)
+        finally:
+            coach_done.set()
+
+    try:
+        t = threading.Thread(target=run_coach_agent, daemon=True)
+        t.start()
+        assert coach_ready.wait(timeout=5.0)
+
+        speak_calls: list[str] = []
+
+        def _fake_speak(text: str, *, voice_id: str, speed: float) -> int:
+            del voice_id, speed
+            speak_calls.append(text)
+            return len(speak_calls)
+
+        with patch.object(window._voice_controller, "speak", side_effect=_fake_speak):
+            # 1 手進めて BOT 応手後に投了
+            service.apply_move(Participant.HUMAN, "7g7f")
+            qtbot.waitUntil(
+                lambda: (
+                    len(service.get_snapshot().move_history) == 2
+                    and service.get_snapshot().current_participant is Participant.HUMAN
+                ),
+                timeout=3000,
+            )
+            service.resign(Participant.HUMAN)
+            qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+
+            overlay = window.game_over_overlay
+            # 待機ローディング中も「MCP 感想」バッジ不在＆4 操作ボタン有効
+            assert overlay.is_coaching_mode is True
+            assert overlay.is_review_waiting is True
+            assert window._review_fallback_timer.isActive()
+            assert all("MCP 感想" not in lbl.text() for lbl in overlay.findChildren(QLabel))
+            assert overlay.rematch_low_support_button.isEnabled()
+            assert overlay.rematch_next_level_button.isEnabled()
+            assert overlay.coaching_dismiss_button.isEnabled()
+            assert overlay.coaching_home_button.isEnabled()
+
+            # コーチエージェントから MCP 経由で総評を送信 → ローディング停止・総評反映・1 回読み上げ
+            allow_review_send.set()
+            assert coach_done.wait(timeout=10.0)
+            assert coach_errors == []
+
+            qtbot.waitUntil(
+                lambda: overlay.current_review_text == coach_review_text,
+                timeout=3000,
+            )
+            assert overlay.is_review_waiting is False
+            assert not window._review_fallback_timer.isActive()
+            assert overlay.voice_button.isEnabled()
+            assert speak_calls == [coach_review_text]
+
+            # タイムアウト発生時はタッグ向けキャラ別定型総評へフォールバックすること
+            window.start_coaching_rematch(
+                support_frequency=SupportFrequency.NORMAL,
+                strength_level=StrengthLevel.TAKE,
+                human_turn=Turn.SENTE,
+            )
+            finished2 = service.resign(Participant.HUMAN)
+            qtbot.waitUntil(lambda: overlay.isVisible(), timeout=3000)
+            assert overlay.is_review_waiting is True
+            window._review_fallback_timer.stop()
+            window._on_review_fallback_timeout()
+            expected_timeout_text = get_coaching_post_game_fallback_comment(
+                alice,
+                finished2.result,
+                human_turn=Turn.SENTE,
+            )
+            assert overlay.is_review_waiting is False
+            assert overlay.current_review_text == expected_timeout_text
+    finally:
+        allow_review_send.set()
+        window.close()
+        service.shutdown()
+        mcp_server.stop()
+
+
+def test_normal_mode_game_over_overlay_non_regression_e2e(qtbot: Any) -> None:
+    """通常対局モードの既存終局オーバーレイ挙動がコーチング導入後も退行していないことを検証."""
+    service = GameApplicationService(initial_persona=get_preset_persona(PERSONA_ID_ALICE))
+    mock_audio, mock_voice = _build_mock_audio_and_voice()
+    window = ShogiMainWindow(
+        service,
+        audio_manager=mock_audio,
+        voice_controller=mock_voice,
+        confirm_callback=lambda _p, _t, _m: True,
+        new_game_chooser=lambda _p, _d: Turn.SENTE,
+    )
+    qtbot.addWidget(window)
+    window.show()
+
+    try:
+        # HOME で通常対局を開始
+        assert window.home_view.selected_game_mode is GameMode.NORMAL
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+
+        # 終局
+        service.resign(Participant.AGENT)
+        qtbot.waitUntil(lambda: window.game_over_overlay.isVisible(), timeout=3000)
+
+        overlay = window.game_over_overlay
+        assert overlay.is_coaching_mode is False
+        assert overlay.badge_label.text() == "終局"
+        assert "あなたの勝ち！" in overlay.headline_label.text()
+        assert overlay.meta_card.isVisible()
+        assert overlay.normal_actions_container.isVisible()
+        assert not overlay.coaching_tag_subtitle_label.isVisible()
+        assert not overlay.coaching_summary_section.isVisible()
+        assert not overlay.coaching_highlights_section.isVisible()
+        assert not overlay.coaching_actions_container.isVisible()
+        assert not window.preview_return_bar.isVisible()
+
+        # 既存の「もう一度対局する」ボタンで通常対局が再開すること
+        qtbot.mouseClick(overlay.rematch_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: not service.get_snapshot().is_finished, timeout=3000)
+        assert service.get_snapshot().game_mode is GameMode.NORMAL
+        assert not overlay.isVisible()
     finally:
         window.close()
         service.shutdown()
