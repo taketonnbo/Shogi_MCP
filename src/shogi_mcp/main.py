@@ -9,11 +9,13 @@ from collections.abc import Callable, Sequence
 
 from shogi_mcp import __version__
 from shogi_mcp.application import (
+    AudioSettingsStore,
     EngineSettingsStore,
     GameApplicationService,
     PersonaSettingsStore,
 )
 from shogi_mcp.gui import (
+    AudioManager,
     McpConnectionInfo,
     McpConnectionSignalBridge,
     ShogiMainWindow,
@@ -154,6 +156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     stopped = False
     mcp_bridge: McpConnectionSignalBridge | None = None
+    audio_settings_store = AudioSettingsStore()
+    audio_manager: AudioManager | None = None
 
     def shutdown_once() -> None:
         nonlocal stopped
@@ -162,6 +166,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         stopped = True
         if mcp_bridge is not None:
             mcp_bridge.dispose()
+        if audio_manager is not None:
+            audio_manager.shutdown()
         service.shutdown()
         mcp_server.stop()
 
@@ -175,11 +181,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         app.setApplicationVersion(__version__)
         app.setStyleSheet(build_app_stylesheet())
 
+        audio_manager = AudioManager(settings=audio_settings_store.load(), parent=app)
         window = ShogiMainWindow(
             service,
             mcp_info=mcp_info,
             persona_store=persona_store,
             engine_store=engine_store,
+            audio_manager=audio_manager,
+            audio_settings_store=audio_settings_store,
             on_close=shutdown_once,
         )
         if mcp_info.running:
