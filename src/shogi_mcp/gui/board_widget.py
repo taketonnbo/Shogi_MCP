@@ -36,6 +36,33 @@ PromotionChooser = Callable[[QWidget | None, str, str], bool | None]
 
 _RANK_KANJI: tuple[str, ...] = ("一", "二", "三", "四", "五", "六", "七", "八", "九")
 
+
+def compute_move_trail_squares(move: Move) -> tuple[Square, ...]:
+    """指定指し手の移動軌跡マス列（移動元 → 通過マス → 移動先）を返す（案1: 全経路薄赤）.
+
+    - 盤上の直線（縦・横）または斜めの 2 マス以上移動では通過する中間マスも含める。
+    - 桂馬の跳躍など非直線移動は `(from_square, to_square)` の 2 マスを返す。
+    - 打ち駒（`from_square is None`）は `(to_square,)` の 1 マスを返す。
+    """
+    if move.from_square is None:
+        return (move.to_square,)
+    src = move.from_square
+    dst = move.to_square
+    df = dst.file - src.file
+    dr = dst.rank - src.rank
+    steps = max(abs(df), abs(dr))
+    if steps <= 1:
+        return (src, dst)
+    is_straight_or_diag = (df == 0) or (dr == 0) or (abs(df) == abs(dr))
+    if not is_straight_or_diag:
+        return (src, dst)
+    step_f = 0 if df == 0 else (1 if df > 0 else -1)
+    step_r = 0 if dr == 0 else (1 if dr > 0 else -1)
+    return tuple(
+        Square(file=src.file + step_f * i, rank=src.rank + step_r * i) for i in range(steps + 1)
+    )
+
+
 # 本将棋盤の標準マス縦横比（やや縦長）および座標・木枠比率
 _CELL_HEIGHT_RATIO = 1.09
 _LEFT_MARGIN_UNITS = 0.30
@@ -669,11 +696,26 @@ class ShogiBoardWidget(QFrame):
             )
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
+    def opponent_trail_squares(self) -> tuple[Square, ...]:
+        """直前手が相手側（BOT または通常対局 AI 相手）の着手のとき全経路軌跡マス列を返す."""
+        if (
+            self._snapshot is None
+            or self._preview_position is not None
+            or self._snapshot.last_move is None
+        ):
+            return ()
+        last_mover_turn = self._snapshot.position.turn.opponent
+        if last_mover_turn is not self._snapshot.agent_turn:
+            return ()
+        return compute_move_trail_squares(self._snapshot.last_move)
+
     def _draw_cell_highlights(self, painter: QPainter, layout: _BoardLayout) -> None:
         if self._snapshot is None or self._preview_position is not None:
             return
         last_move = self._snapshot.last_move
         can_act = self._can_human_act()
+        opponent_trail = self.opponent_trail_squares()
+        opponent_trail_set = set(opponent_trail)
 
         for row in range(9):
             for col in range(9):
@@ -686,8 +728,42 @@ class ShogiBoardWidget(QFrame):
                 )
                 is_hovered = can_act and (sq == self._hover_square)
 
-                # 直前手ハイライト（温かみのあるアンバー系）
-                if last_move is not None:
+                # 直前手ハイライト: 相手手（BOT／通常対局 AI）は案1の全経路薄赤、人間手はアンバー系
+                if last_move is not None and opponent_trail_set:
+                    if sq == last_move.to_square:
+                        painter.fillRect(
+                            rect,
+                            token_color("board-cell-opponent-trail", alpha=76),
+                        )
+                        inner_to = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        painter.setPen(
+                            QPen(
+                                token_color("board-cell-opponent-trail-border", alpha=215),
+                                max(1.8, layout.cell_w * 0.042),
+                            )
+                        )
+                        painter.drawRect(inner_to)
+                    elif sq == last_move.from_square:
+                        painter.fillRect(
+                            rect,
+                            token_color("board-cell-opponent-trail", alpha=42),
+                        )
+                        inner_from = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        painter.setPen(
+                            QPen(
+                                token_color("board-cell-opponent-trail-border", alpha=115),
+                                max(1.2, layout.cell_w * 0.028),
+                            )
+                        )
+                        painter.drawRect(inner_from)
+                    elif sq in opponent_trail_set:
+                        painter.fillRect(
+                            rect,
+                            token_color("board-cell-opponent-trail", alpha=26),
+                        )
+                elif last_move is not None:
                     if sq == last_move.to_square:
                         painter.fillRect(
                             rect,

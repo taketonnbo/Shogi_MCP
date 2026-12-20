@@ -328,6 +328,57 @@ class ChatBubbleCard(QFrame):
         return self._role
 
 
+class ChatSystemLogRow(QFrame):
+    """案C: 背景なしのミニマル 1 行システムログ（待った・ちょっと待ったやり直し記録）."""
+
+    def __init__(
+        self,
+        message: ChatMessage,
+        parent: QWidget | None = None,
+        *,
+        meta_px: int = ChatFontSize.MEDIUM.meta_px,
+    ) -> None:
+        super().__init__(parent)
+        self._message = message
+        self._system_kind = message.system_kind or "undo"
+        self.setProperty("panelRole", "chatSystemLog")
+        self.setProperty("chatRole", "system")
+        self.setProperty("systemKind", self._system_kind)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 2, 6, 2)
+        layout.setSpacing(0)
+
+        local_ts = message.timestamp.astimezone().strftime("%H:%M")
+        self.log_label = QLabel(f"─── ↩ {local_ts} {message.text} ───", self)
+        self.log_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.log_label.setWordWrap(True)
+        self.log_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.log_label.setProperty(
+            "labelRole",
+            "chatSystemBlunder" if self._system_kind == "blunder_undo" else "chatSystemUndo",
+        )
+        layout.addWidget(self.log_label, 1)
+
+        self.apply_font_size(meta_px)
+
+    def apply_font_size(self, meta_px: int) -> None:
+        """システムログの文字サイズを更新する."""
+        _apply_pixel_font(self.log_label, meta_px)
+        self.updateGeometry()
+
+    @property
+    def message(self) -> ChatMessage:
+        """この行が表すシステム記録メッセージを返す."""
+        return self._message
+
+    @property
+    def system_kind(self) -> str:
+        """システム記録種別（'undo' / 'blunder_undo' 等）を返す."""
+        return self._system_kind
+
+
 class ChatPanel(QFrame):
     """人間と AI エージェントの対話履歴を吹き出し形式で表示し、送信を受け付けるパネル.
 
@@ -358,6 +409,7 @@ class ChatPanel(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._messages: list[ChatMessage] = []
         self._bubbles: list[ChatBubbleCard] = []
+        self._system_logs: list[ChatSystemLogRow] = []
         self._bubble_rows: list[QWidget] = []
         self._agent_avatar_buttons: list[QPushButton] = []
         self._mcp_info: McpConnectionInfo | None = None
@@ -659,6 +711,8 @@ class ChatPanel(QFrame):
         meta_px = self._font_size.meta_px
         for bubble in self._bubbles:
             bubble.apply_font_size(body_px, meta_px)
+        for sys_log in self._system_logs:
+            sys_log.apply_font_size(meta_px)
         _apply_pixel_font(self.input_edit, body_px)
         self.input_edit.update_height_for_font(body_px)
         self.input_edit.updateGeometry()
@@ -680,6 +734,11 @@ class ChatPanel(QFrame):
     def bubbles(self) -> tuple[ChatBubbleCard, ...]:
         """現在表示中の吹き出しカードウィジェット一覧を返す."""
         return tuple(self._bubbles)
+
+    @property
+    def system_logs(self) -> tuple[ChatSystemLogRow, ...]:
+        """現在表示中の 1 行システムログウィジェット一覧を返す."""
+        return tuple(self._system_logs)
 
     @property
     def bubble_rows(self) -> tuple[QWidget, ...]:
@@ -708,13 +767,31 @@ class ChatPanel(QFrame):
         self._empty_label.setVisible(len(self._messages) == 0)
 
     def append_message(self, message: ChatMessage) -> None:
-        """1 件の対話メッセージを左右吹き出しとして追記し最下部へスクロールする."""
+        """1 件の対話メッセージまたはシステム操作記録を追記し最下部へスクロールする."""
         self._messages.append(message)
         self._empty_label.setVisible(False)
 
         row_widget = QWidget(self._list_container)
         row_layout = QHBoxLayout(row_widget)
         row_layout.setSpacing(0)
+
+        if message.is_system:
+            row_widget.setProperty("bubbleAlign", "center")
+            row_widget.setProperty("chatRole", "system")
+            row_layout.setContentsMargins(0, 2, 0, 2)
+            sys_row = ChatSystemLogRow(
+                message,
+                row_widget,
+                meta_px=self._font_size.meta_px,
+            )
+            row_layout.addWidget(sys_row, 1)
+            self._system_logs.append(sys_row)
+            self._bubble_rows.append(row_widget)
+            insert_idx = max(0, self._list_layout.count() - 1)
+            self._list_layout.insertWidget(insert_idx, row_widget)
+            self._pending_scroll_to_bottom = True
+            QTimer.singleShot(0, self, self._scroll_to_bottom)
+            return
 
         bubble = ChatBubbleCard(
             message,
@@ -815,6 +892,7 @@ class ChatPanel(QFrame):
 
     def _clear_cards(self) -> None:
         self._bubbles.clear()
+        self._system_logs.clear()
         self._bubble_rows.clear()
         self._agent_avatar_buttons.clear()
         # _empty_label と末尾 stretch 以外の行ウィジェットを破棄

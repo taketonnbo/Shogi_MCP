@@ -54,6 +54,8 @@ THEME_TOKENS: dict[str, str] = {
     "board-cell-legal-hover": "#24664A",
     "board-cell-last-move": "#F5C96B",
     "board-cell-last-move-hover": "#EDB94E",
+    "board-cell-opponent-trail": "#DC2626",
+    "board-cell-opponent-trail-border": "#B91C1C",
     # 五角形黄楊風駒トークン
     "piece-body-light": "#FDF3D4",
     "piece-body-dark": "#DFBE78",
@@ -102,6 +104,8 @@ THEME_TOKENS: dict[str, str] = {
     "chat-human-border": "#B7DEC9",
     "chat-agent-bg": "#FFFFFF",
     "chat-agent-border": "#DDD5C7",
+    "chat-system-undo-text": "#7D8087",
+    "chat-system-blunder-text": "#9E2A2B",
     "modal-bg": "#FBF9F5",
     "modal-border": "#CFC5B4",
     # キャラクター選択・丸形アバター・トリミング UI
@@ -414,6 +418,21 @@ def build_app_stylesheet() -> str:
 
     QLabel[labelRole="bubbleBody"] {{
         color: {t["text-primary"]};
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="chatSystemLog"] {{
+        background-color: transparent;
+        border: none;
+    }}
+
+    QLabel[labelRole="chatSystemUndo"] {{
+        color: {t["chat-system-undo-text"]};
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="chatSystemBlunder"] {{
+        color: {t["chat-system-blunder-text"]};
         background-color: transparent;
     }}
 

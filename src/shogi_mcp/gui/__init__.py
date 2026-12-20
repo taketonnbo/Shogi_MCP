@@ -24,7 +24,11 @@ from shogi_mcp.gui.audio_manager import (
 )
 from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.avatar_crop_dialog import AvatarCropCanvas, AvatarCropDialog
-from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
+from shogi_mcp.gui.board_widget import (
+    PromotionChooser,
+    ShogiBoardWidget,
+    compute_move_trail_squares,
+)
 from shogi_mcp.gui.bridge import (
     ConnectionInfoListener,
     ConnectionInfoSubscriber,
@@ -38,6 +42,7 @@ from shogi_mcp.gui.chat_panel import (
     ChatFontSize,
     ChatInputEdit,
     ChatPanel,
+    ChatSystemLogRow,
 )
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
 from shogi_mcp.gui.coaching_controller import CoachingUiController, resolve_coaching_turn_status
@@ -128,6 +133,7 @@ __all__ = [
     "ChatFontSize",
     "ChatInputEdit",
     "ChatPanel",
+    "ChatSystemLogRow",
     "CheckCutInOverlay",
     "ConfirmCallback",
     "ConnectionBadgeState",
@@ -162,6 +168,7 @@ __all__ = [
     "build_app_stylesheet",
     "build_piece_polygon",
     "compute_crop_source_rect",
+    "compute_move_trail_squares",
     "draw_shogi_piece",
     "format_coaching_overlay_headlines_ja",
     "format_game_result_ja",
