@@ -81,6 +81,7 @@ from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
+from shogi_mcp.gui.voice_controller import VoiceController
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ NewGameChooser = Callable[[QWidget | None, Turn], Turn | None]
 CLIMAX_MOVE_THRESHOLD = 60
 _BGM_FADE_MS = 450
 _AUDIO_SAVE_DEBOUNCE_MS = 150
+_VOICE_PREVIEW_TEXT = "対局よろしくお願いします。"
 
 
 def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
@@ -126,6 +128,7 @@ class ShogiMainWindow(QMainWindow):
         engine_store: EngineSettingsStore | None = None,
         audio_manager: AudioManager | None = None,
         audio_settings_store: AudioSettingsStore | None = None,
+        voice_controller: VoiceController | None = None,
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
@@ -142,6 +145,11 @@ class ShogiMainWindow(QMainWindow):
         self._audio_settings_store = audio_settings_store
         self._audio_manager = self._init_audio_manager(audio_manager, audio_settings_store)
         self._audio_settings: AudioSettings = self._audio_manager.settings
+        self._voice_controller: VoiceController = (
+            voice_controller
+            if voice_controller is not None
+            else VoiceController(self._audio_manager, parent=self)
+        )
         self._audio_settings_dialog: AudioSettingsDialog | None = None
         self._audio_save_pending = False
         self._audio_save_timer = QTimer(self)
@@ -188,6 +196,9 @@ class ShogiMainWindow(QMainWindow):
         self.home_view.start_game_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
+        self.home_view.persona_selector.voice_preview_requested.connect(
+            self._on_voice_preview_requested
+        )
         self.home_view.strength_level_changed.connect(self._on_strength_level_selected)
         self.view_stack.addWidget(self.home_view)
 
@@ -414,6 +425,11 @@ class ShogiMainWindow(QMainWindow):
         return self._audio_manager
 
     @property
+    def voice_controller(self) -> VoiceController:
+        """利用中の `VoiceController` インスタンスを返す."""
+        return self._voice_controller
+
+    @property
     def audio_settings(self) -> AudioSettings:
         """現在適用中の音声・演出設定を返す."""
         return self._audio_settings
@@ -594,6 +610,26 @@ class ShogiMainWindow(QMainWindow):
     def _play_chat_receive_se(self) -> None:
         if not self._audio_manager.is_voice_playing:
             self._audio_manager.play_se(SE_CHAT_RECEIVE)
+
+    def _on_agent_chat_received(self, message: ChatMessage) -> None:
+        """AI チャット受信時に着信効果音とキャラボイス合成をトリガーする."""
+        if not self.is_game_view_active or message.sender is not Participant.AGENT:
+            return
+        self._play_chat_receive_se()
+        persona = self._service.get_persona()
+        self._voice_controller.speak(
+            message.text,
+            voice_id=persona.voice_id,
+            speed=persona.voice_speed,
+        )
+
+    def _on_voice_preview_requested(self, voice_id: str, speed: float) -> None:
+        """声色・話速の試し聴き要求を `VoiceController` へ転送する."""
+        self._voice_controller.preview(
+            _VOICE_PREVIEW_TEXT,
+            voice_id=voice_id,
+            speed=speed,
+        )
 
     def _on_check_detected(self, snapshot: GameSnapshot) -> None:
         """王手発生時に効果音再生と 0ms 同期して王手カットイン演出を表示する.
@@ -862,6 +898,7 @@ class ShogiMainWindow(QMainWindow):
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
         self.check_cutin_overlay.dismiss()
+        self._voice_controller.cancel()
         self._sync_home_resume_state()
         self.view_stack.setCurrentWidget(self.home_view)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
@@ -997,6 +1034,7 @@ class ShogiMainWindow(QMainWindow):
         game_changed = self._current_game_id != snapshot.game_id
         if game_changed:
             self.check_cutin_overlay.dismiss()
+            self._voice_controller.cancel()
         self._current_game_id = snapshot.game_id
         self._current_snapshot = snapshot
 
@@ -1030,6 +1068,7 @@ class ShogiMainWindow(QMainWindow):
             self.result_banner.setVisible(True)
             if self._overlay_shown_game_id != snapshot.game_id:
                 self._overlay_shown_game_id = snapshot.game_id
+                self._voice_controller.cancel()
                 self.game_over_overlay.show_result(
                     snapshot.result,
                     human_turn=snapshot.human_turn,
@@ -1076,8 +1115,9 @@ class ShogiMainWindow(QMainWindow):
                 and len(snapshot.chat_messages) > len(prev_messages)
             ):
                 new_messages = snapshot.chat_messages[len(prev_messages) :]
-                if any(msg.sender is Participant.AGENT for msg in new_messages):
-                    self._play_chat_receive_se()
+                agent_messages = [msg for msg in new_messages if msg.sender is Participant.AGENT]
+                if agent_messages:
+                    self._on_agent_chat_received(agent_messages[-1])
 
         # 対局画面表示中は着手・王手・終局の音声を同期再生する
         if self.is_game_view_active:
@@ -1098,7 +1138,7 @@ class ShogiMainWindow(QMainWindow):
         if message not in self.chat_panel.messages:
             self.chat_panel.append_message(message)
             if self.is_game_view_active and message.sender is Participant.AGENT:
-                self._play_chat_receive_se()
+                self._on_agent_chat_received(message)
 
     def _on_game_finished(self, snapshot: GameSnapshot) -> None:
         """現在表示中の対局の最新終局イベントのみを通知する (CN-PLAY-INV-002)."""
@@ -1118,6 +1158,7 @@ class ShogiMainWindow(QMainWindow):
         self.result_banner.setVisible(True)
         if self._overlay_shown_game_id != snapshot.game_id:
             self._overlay_shown_game_id = snapshot.game_id
+            self._voice_controller.cancel()
             self.game_over_overlay.show_result(
                 snapshot.result,
                 human_turn=snapshot.human_turn,
@@ -1171,6 +1212,9 @@ class ShogiMainWindow(QMainWindow):
                 asset_loader=self._persona_asset_loader,
                 initial_strength_level=self._strength_level,
                 parent=self,
+            )
+            pending_dialog.persona_selector.voice_preview_requested.connect(
+                self._on_voice_preview_requested
             )
             if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
                 return
@@ -1310,6 +1354,7 @@ class ShogiMainWindow(QMainWindow):
         self.flush_pending_audio_save()
         self._bridge.dispose()
         self.check_cutin_overlay.shutdown()
+        self._voice_controller.shutdown()
         self._audio_manager.shutdown()
         if not self._closed_once:
             self._closed_once = True
