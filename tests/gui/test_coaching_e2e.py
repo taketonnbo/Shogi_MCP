@@ -226,6 +226,7 @@ def test_coaching_e2e_full_gameplay_review_preview_and_rematch_flows(
         initial_persona=get_preset_persona(PERSONA_ID_ALICE),
         coaching_settings_store=store,
         engine_analyzer=analyzer,
+        bot_min_move_delay_sec=0.0,
     )
     mock_audio, mock_voice = _build_mock_audio_and_voice()
     window = ShogiMainWindow(

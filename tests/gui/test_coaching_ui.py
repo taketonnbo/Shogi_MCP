@@ -27,6 +27,7 @@ from shogi_mcp.application import (
 )
 from shogi_mcp.domain import (
     GameMode,
+    Move,
     Participant,
     PieceType,
     Position,
@@ -38,12 +39,14 @@ from shogi_mcp.domain import (
 from shogi_mcp.gui import (
     COACHING_QUICK_QUESTIONS,
     THEME_TOKENS,
+    ChatFontSize,
     GameSignalBridge,
     HomeStartConfig,
     HomeView,
     ShogiBoardWidget,
     ShogiMainWindow,
     build_app_stylesheet,
+    compute_move_trail_squares,
     overlay_role_tokens,
 )
 from shogi_mcp.gui.audio_manager import SE_INVALID, SE_MOVE_NORMAL
@@ -934,3 +937,164 @@ def test_main_entrypoint_wires_coaching_settings_store_for_persistence(
     exit_code = app_main.main(["--port", "0"])
     assert exit_code == 0
     assert coaching_store.load().support_frequency is SupportFrequency.LOW
+
+
+def test_chat_system_log_row_renders_undo_and_blunder_undo_in_style_c(qtbot: Any) -> None:
+    """案C: 通常待った・ちょっと待ったやり直しが背景なし 1 行ログでチャット表示されること."""
+
+    def blunder_handler(pos: Position, lvl: StrengthLevel, mpv: int) -> EngineAnalysisResult:
+        del mpv
+        if pos.move_number == 0:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=lvl,
+                best_move="7g7f",
+                candidates=(_make_candidate(rank=1, move_usi="7g7f", score_cp=100),),
+            )
+        if pos.move_number == 1 and pos.board.get(Square(file=9, rank=6)) is not None:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=lvl,
+                best_move="3c3d",
+                candidates=(_make_candidate(rank=1, move_usi="3c3d", score_cp=650),),
+            )
+        return _default_legal_handler(pos, lvl, 1)
+
+    service = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=_ScriptedAnalyzer(blunder_handler),
+        bot_min_move_delay_sec=0.0,
+    )
+    window = ShogiMainWindow(service, confirm_callback=lambda _p, _t, _m: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 1. ちょっと待ったやり直し → 吹き出しではなく system_logs へ 1 行ログ表示
+        service.apply_move(Participant.HUMAN, "9g9f")
+        qtbot.waitUntil(lambda: window.blunder_banner.isVisible(), timeout=3000)
+        qtbot.mouseClick(window.blunder_banner.undo_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(window.chat_panel.system_logs) == 1, timeout=2000)
+        assert len(window.chat_panel.bubbles) == 0
+        sys_blunder = window.chat_panel.system_logs[0]
+        assert sys_blunder.system_kind == "blunder_undo"
+        assert sys_blunder.log_label.property("labelRole") == "chatSystemBlunder"
+        assert "─── ↩" in sys_blunder.log_label.text()
+        assert "ちょっと待った" in sys_blunder.log_label.text()
+
+        # 2. 通常待った → system_logs へ 2 件目（通常待ったスタイル）
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2
+                and service.get_snapshot().current_participant is Participant.HUMAN
+            ),
+            timeout=3000,
+        )
+        qtbot.mouseClick(window.coaching_action_bar.undo_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(window.chat_panel.system_logs) == 2, timeout=2000)
+        sys_undo = window.chat_panel.system_logs[1]
+        assert sys_undo.system_kind == "undo"
+        assert sys_undo.log_label.property("labelRole") == "chatSystemUndo"
+        assert "─── ↩" in sys_undo.log_label.text()
+        assert "待った" in sys_undo.log_label.text()
+
+        # 3. 文字サイズ変更にもシステムログが追従すること
+        window.chat_panel.set_font_size(ChatFontSize.LARGE)
+        assert sys_undo.log_label.font().pixelSize() == ChatFontSize.LARGE.meta_px
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_opponent_move_trail_highlights_full_path_for_both_bot_and_normal_mode(
+    qtbot: Any,
+) -> None:
+    """案1: 相手手の全経路薄赤軌跡がコーチング BOT と通常対局の相手双方で描画されること."""
+    # 1. compute_move_trail_squares の単体検証（斜め・直線・桂馬・打ち駒）
+    diag_trail = compute_move_trail_squares(Move.from_usi("2b8h+"))
+    assert diag_trail == (
+        Square(2, 2),
+        Square(3, 3),
+        Square(4, 4),
+        Square(5, 5),
+        Square(6, 6),
+        Square(7, 7),
+        Square(8, 8),
+    )
+    straight_trail = compute_move_trail_squares(Move.from_usi("2h2d"))
+    assert straight_trail == (
+        Square(2, 8),
+        Square(2, 7),
+        Square(2, 6),
+        Square(2, 5),
+        Square(2, 4),
+    )
+    knight_trail = compute_move_trail_squares(Move.from_usi("8i7g"))
+    assert knight_trail == (Square(8, 9), Square(7, 7))
+    drop_trail = compute_move_trail_squares(Move.from_usi("P*5e"))
+    assert drop_trail == (Square(5, 5),)
+
+    # 2. 通常対局の相手（AGENT）の角長距離移動 2b8h+ で全経路軌跡が有効になること
+    normal_svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.NORMAL,
+    )
+    board = ShogiBoardWidget()
+    qtbot.addWidget(board)
+    board.resize(460, 460)
+    board.show()
+    try:
+        # 先手 7g7f（人間手）→ 相手軌跡は空
+        normal_svc.apply_move(Participant.HUMAN, "7g7f")
+        board.update_snapshot(normal_svc.get_snapshot())
+        assert board.opponent_trail_squares() == ()
+
+        # 後手 3c3d（相手手）→ 2 マス軌跡
+        normal_svc.apply_move(Participant.AGENT, "3c3d")
+        board.update_snapshot(normal_svc.get_snapshot())
+        assert board.opponent_trail_squares() == (Square(3, 3), Square(3, 4))
+        assert not board.grab().isNull()
+
+        # 先手 2g2f → 後手 2b8h+（角の 7 マス全経路赤軌跡）
+        normal_svc.apply_move(Participant.HUMAN, "2g2f")
+        board.update_snapshot(normal_svc.get_snapshot())
+        assert board.opponent_trail_squares() == ()
+
+        normal_svc.apply_move(Participant.AGENT, "2b8h+")
+        board.update_snapshot(normal_svc.get_snapshot())
+        assert board.opponent_trail_squares() == diag_trail
+        assert not board.grab().isNull()
+
+        # プレビューモード中は終局／現在局面の相手軌跡を被せないこと
+        board.set_preview_position(create_initial_position())
+        assert board.opponent_trail_squares() == ()
+        board.set_preview_position(None)
+        assert board.opponent_trail_squares() == diag_trail
+    finally:
+        normal_svc.shutdown()
+
+    # 3. コーチングモードの BOT 着手でも全経路軌跡が有効になること
+    coach_svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=_ScriptedAnalyzer(
+            lambda pos, lvl, _mpv: EngineAnalysisResult(
+                available=True,
+                strength_level=lvl,
+                best_move="7g7f",
+                candidates=(_make_candidate(rank=1, move_usi="7g7f", score_cp=0),),
+            )
+        ),
+        bot_min_move_delay_sec=0.0,
+    )
+    try:
+        assert coach_svc.wait_for_coaching_idle(timeout=3.0)
+        board.update_snapshot(coach_svc.get_snapshot())
+        assert board.is_flipped
+        assert board.opponent_trail_squares() == (Square(7, 7), Square(7, 6))
+        assert not board.grab().isNull()
+    finally:
+        coach_svc.shutdown()

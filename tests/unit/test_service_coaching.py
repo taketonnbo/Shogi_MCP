@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from shogi_mcp.application import (
+    DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
     CandidateMove,
     CoachingActionNotAllowedError,
     CoachingEventType,
@@ -48,6 +50,7 @@ from shogi_mcp.domain import (
     NotYourTurnError,
     Participant,
     Position,
+    Square,
     Turn,
     UndoNotAllowedError,
     generate_legal_moves,
@@ -1223,4 +1226,93 @@ def test_hint_rejected_while_proxy_move_is_analyzing() -> None:
     finally:
         release.set()
         proxy_thread.join(timeout=2.0)
+        svc.shutdown()
+
+
+def test_bot_min_move_delay_enforces_wait_and_cancels_promptly() -> None:
+    """BOT 着手前の最小猶予時間（既定 1.0 秒）が機能し、待った・終了時に即時解除されること."""
+    assert DEFAULT_BOT_MIN_MOVE_DELAY_SEC == 1.0
+
+    # 1. 指定した最小猶予時間（0.35 秒）以上経過してから BOT が着手すること
+    svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+        bot_min_move_delay_sec=0.35,
+    )
+    try:
+        started = time.monotonic()
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        elapsed = time.monotonic() - started
+        assert elapsed >= 0.30
+        assert len(svc.get_snapshot().move_history) == 1
+    finally:
+        svc.shutdown()
+
+    # 2. 長い猶予待機中でも shutdown / start_new_game で即座にキャンセル解除されること
+    svc_cancel = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+        bot_min_move_delay_sec=5.0,
+    )
+    try:
+        time.sleep(0.05)
+        assert len(svc_cancel.get_snapshot().move_history) == 0
+        cancel_start = time.monotonic()
+        svc_cancel.shutdown()
+        assert (time.monotonic() - cancel_start) < 1.0
+        assert len(svc_cancel.get_snapshot().move_history) == 0
+    finally:
+        svc_cancel.shutdown()
+
+
+def test_undo_and_blunder_undo_record_system_chat_without_waking_chat_received() -> None:
+    """通常待った・ちょっと待ったやり直しの双方がシステムチャットへ記録され二重起床しないこと."""
+
+    def blunder_handler(pos: Position, lvl: StrengthLevel, mpv: int) -> EngineAnalysisResult:
+        del mpv
+        if pos.move_number == 0:
+            return _make_result(pos, moves=[("7g7f", 100, None, ("7g7f",))], strength_level=lvl)
+        if pos.move_number == 1 and pos.board.get(Square(file=9, rank=6)) is not None:
+            return _make_result(pos, moves=[("3c3d", 650, None, ("3c3d",))], strength_level=lvl)
+        return _default_handler(pos, lvl, 1)
+
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=FakeEngineAnalyzer(handler=blunder_handler),
+        bot_min_move_delay_sec=0.0,
+    )
+    try:
+        # 1. ちょっと待った！やり直し → system_kind="blunder_undo" がチャットへ記録される
+        svc.apply_move(Participant.HUMAN, "9g9f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        snap_bu = svc.undo_pending_blunder()
+        assert len(snap_bu.chat_messages) == 1
+        assert snap_bu.chat_messages[0].is_system is True
+        assert snap_bu.chat_messages[0].system_kind == "blunder_undo"
+        assert "ちょっと待った" in snap_bu.chat_messages[0].text
+
+        out1 = svc.wait_for_agent_turn(timeout=1.0)
+        assert out1.status is TurnWaitStatus.COACHING_EVENT
+        assert out1.coaching_event_type is CoachingEventType.MOVE_UNDONE
+        # CHAT_RECEIVED として二重起床しないこと
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 2. 通常待った → system_kind="undo" がチャットへ記録される
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        _ = svc.wait_for_agent_turn(timeout=0.1)  # BOT 解説消化
+        snap_u = svc.undo_last_human_turn()
+        assert len(snap_u.chat_messages) == 2
+        assert snap_u.chat_messages[1].is_system is True
+        assert snap_u.chat_messages[1].system_kind == "undo"
+        assert "待った" in snap_u.chat_messages[1].text
+
+        out2 = svc.wait_for_agent_turn(timeout=1.0)
+        assert out2.status is TurnWaitStatus.COACHING_EVENT
+        assert out2.coaching_event_type is CoachingEventType.MOVE_UNDONE
+        assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+    finally:
         svc.shutdown()
