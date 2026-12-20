@@ -68,6 +68,7 @@ from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatPanel
+from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
 from shogi_mcp.gui.game_over_overlay import GameOverOverlay
 from shogi_mcp.gui.home_view import HomeView
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
@@ -354,6 +355,12 @@ class ShogiMainWindow(QMainWindow):
 
         game_root.addWidget(self.game_body, 1)
 
+        # 王手カットイン演出オーバーレイ（案 B: 和紙巻物・墨筆一閃型 / クリック完全透過）
+        self.check_cutin_overlay = CheckCutInOverlay(
+            self.game_view,
+            asset_loader=self._persona_asset_loader,
+        )
+
         # 終局リザルトオーバーレイ（game_view の子ウィジェットとして全面追従管理）
         self.game_over_overlay = GameOverOverlay(self.game_view)
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
@@ -459,6 +466,8 @@ class ShogiMainWindow(QMainWindow):
         normalized = settings.normalized()
         self._audio_settings = normalized
         self._audio_manager.apply_settings(normalized)
+        if not normalized.cutin_enabled:
+            self.check_cutin_overlay.dismiss()
         self._sync_audio_mute_buttons()
         if self._audio_settings_dialog is not None:
             self._audio_settings_dialog.update_settings(normalized)
@@ -587,11 +596,21 @@ class ShogiMainWindow(QMainWindow):
             self._audio_manager.play_se(SE_CHAT_RECEIVE)
 
     def _on_check_detected(self, snapshot: GameSnapshot) -> None:
-        """王手発生時に効果音再生後に呼ばれる拡張フック（王手カットイン演出連携用）.
+        """王手発生時に効果音再生と 0ms 同期して王手カットイン演出を表示する.
 
-        `self.audio_settings.cutin_enabled` を参照して王手カットイン表示を差し込める。
-        外部リスナー向けには `self.check_detected` シグナルも発行される。
+        終局（詰み等）時・ホーム画面滞在時・`cutin_enabled=False` 時は演出を抑止し、
+        外部リスナー向けには `self.check_detected` シグナルを発行する。
         """
+        if (
+            self._audio_settings.cutin_enabled
+            and not snapshot.is_finished
+            and self.is_game_view_active
+        ):
+            attacker_is_human = snapshot.position.turn.opponent is snapshot.human_turn
+            self.check_cutin_overlay.show_check(
+                snapshot.agent_persona,
+                attacker_is_human=attacker_is_human,
+            )
         self.check_detected.emit(snapshot)
 
     def _play_move_sound_for_transition(
@@ -842,6 +861,7 @@ class ShogiMainWindow(QMainWindow):
 
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
+        self.check_cutin_overlay.dismiss()
         self._sync_home_resume_state()
         self.view_stack.setCurrentWidget(self.home_view)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
@@ -975,6 +995,8 @@ class ShogiMainWindow(QMainWindow):
             return
         prev_snapshot = self._current_snapshot
         game_changed = self._current_game_id != snapshot.game_id
+        if game_changed:
+            self.check_cutin_overlay.dismiss()
         self._current_game_id = snapshot.game_id
         self._current_snapshot = snapshot
 
@@ -1000,6 +1022,7 @@ class ShogiMainWindow(QMainWindow):
         # スリムヘッダーの手番ピル・終局バナー・終局オーバーレイの更新
         move_count = len(snapshot.move_history)
         if snapshot.is_finished and snapshot.result is not None:
+            self.check_cutin_overlay.dismiss()
             self.turn_status_label.setText("終局")
             self.turn_status_label.setProperty("statusRole", "finished")
             result_text = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
@@ -1089,6 +1112,7 @@ class ShogiMainWindow(QMainWindow):
         ):
             return
         self._last_finished_game_id = snapshot.game_id
+        self.check_cutin_overlay.dismiss()
         summary = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
         self.result_banner_label.setText(summary)
         self.result_banner.setVisible(True)
@@ -1285,6 +1309,7 @@ class ShogiMainWindow(QMainWindow):
             self._audio_settings_dialog.reject()
         self.flush_pending_audio_save()
         self._bridge.dispose()
+        self.check_cutin_overlay.shutdown()
         self._audio_manager.shutdown()
         if not self._closed_once:
             self._closed_once = True
