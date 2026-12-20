@@ -1145,28 +1145,38 @@ class ShogiMainWindow(QMainWindow):
             return
         self._sync_support_frequency_widgets(frequency)
 
+    def _sync_captured_widgets_for_snapshot(self, snapshot: GameSnapshot) -> None:
+        """上下の持ち駒表示を現在局面（プレビュー中はプレビュー局面）へ同期する."""
+        display_pos = self.board_widget.preview_position or snapshot.position
+        self.agent_captured_widget.update_captured(
+            display_pos.captured_for(snapshot.agent_turn),
+            interactive=False,
+        )
+        cs = snapshot.coaching_state
+        coaching_blocked = cs is not None and (
+            cs.has_pending_blunder or cs.bot_thinking or cs.analyzing_move
+        )
+        human_can_act = (
+            (not snapshot.is_finished)
+            and (not self.board_widget.is_preview_mode)
+            and (not coaching_blocked)
+            and (snapshot.current_participant is Participant.HUMAN)
+        )
+        self.human_captured_widget.update_captured(
+            display_pos.captured_for(snapshot.human_turn),
+            interactive=human_can_act,
+        )
+
     def set_board_preview_position(self, position: Position | None) -> None:
         """振り返り用の読み取り専用局面プレビュー表示を切り替える (CN-COACH-INV-007).
 
-        プレビュー中は将棋盤・持ち駒・コーチング操作バーからの着手入力を完全にガードする。
+        プレビュー中は将棋盤・上下持ち駒をプレビュー局面へ同期しつつ、
+        盤面・持ち駒・コーチング操作バーからの着手入力を完全にガードする。
         """
         self.board_widget.set_preview_position(position)
         snap = self._current_snapshot
         if snap is not None:
-            cs = snap.coaching_state
-            coaching_blocked = cs is not None and (
-                cs.has_pending_blunder or cs.bot_thinking or cs.analyzing_move
-            )
-            human_can_act = (
-                (not snap.is_finished)
-                and (not self.board_widget.is_preview_mode)
-                and (not coaching_blocked)
-                and (snap.current_participant is Participant.HUMAN)
-            )
-            self.human_captured_widget.update_captured(
-                snap.position.captured_for(snap.human_turn),
-                interactive=human_can_act,
-            )
+            self._sync_captured_widgets_for_snapshot(snap)
             self._coaching_controller.refresh_action_bar(snap)
 
     def start_coaching_rematch(
@@ -1637,25 +1647,7 @@ class ShogiMainWindow(QMainWindow):
         if snapshot.support_frequency is not self._support_frequency:
             self._sync_support_frequency_widgets(snapshot.support_frequency)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
-
-        self.agent_captured_widget.update_captured(
-            snapshot.position.captured_for(snapshot.agent_turn),
-            interactive=False,
-        )
-        cs = snapshot.coaching_state
-        coaching_blocked = cs is not None and (
-            cs.has_pending_blunder or cs.bot_thinking or cs.analyzing_move
-        )
-        human_can_act = (
-            (not snapshot.is_finished)
-            and (not self.board_widget.is_preview_mode)
-            and (not coaching_blocked)
-            and (snapshot.current_participant is Participant.HUMAN)
-        )
-        self.human_captured_widget.update_captured(
-            snapshot.position.captured_for(snapshot.human_turn),
-            interactive=human_can_act,
-        )
+        self._sync_captured_widgets_for_snapshot(snapshot)
 
         # コーチング専用 UI（BOT バー・アクションバー・バナー・オーバーレイ・チャット）を同期
         self._coaching_controller.sync_ui(snapshot)
