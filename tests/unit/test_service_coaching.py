@@ -453,3 +453,308 @@ def test_human_checkmate_move_finishes_immediately_without_blunder_pending() -> 
         svc.shutdown()
 
 
+def test_undo_cancels_inflight_bot_and_discards_stale_generation() -> None:
+    """BOT 思考中に待ったまたは新規対局を行うと進行中思考を中断し古い結果を破棄すること."""
+    bot_entered = threading.Event()
+    bot_release = threading.Event()
+
+    def blocking_bot_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        if (
+            position.move_number == 1
+            and position.turn is Turn.GOTE
+            and strength_level is StrengthLevel.UME
+        ):
+            bot_entered.set()
+            bot_release.wait(timeout=3.0)
+            return _make_result(
+                position, moves=[("3c3d", 0, None, ("3c3d",))], strength_level=strength_level
+            )
+        return _default_handler(position, strength_level, 1)
+
+    engine = FakeEngineAnalyzer(handler=blocking_bot_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        initial_strength_level=StrengthLevel.UME,
+        engine_analyzer=engine,
+    )
+    try:
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert bot_entered.wait(timeout=2.0)
+
+        # BOT 思考中に「待った」を実行
+        snap_undone = svc.undo_last_human_turn()
+        assert snap_undone.position.move_number == 0
+        assert snap_undone.current_participant is Participant.HUMAN
+        assert snap_undone.coaching_state is not None
+        assert snap_undone.coaching_state.bot_thinking is False
+        assert snap_undone.coaching_state.coaching_stats.undo_count == 1
+        assert engine.cancel_count >= 1
+
+        # 古い世代の BOT スレッドを解放しても、局面へ誤適用されないこと (CN-COACH-INV-006)
+        bot_release.set()
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        snap_after = svc.get_snapshot()
+        assert snap_after.position.move_number == 0
+        assert snap_after.current_participant is Participant.HUMAN
+        snap_after.position.validate_piece_conservation()
+
+        # 0 手目で履歴がないため再度の待ったは UndoNotAllowedError
+        with pytest.raises(UndoNotAllowedError):
+            svc.undo_last_human_turn()
+    finally:
+        bot_release.set()
+        svc.shutdown()
+
+
+def test_undo_two_plies_on_human_turn_restores_consistency() -> None:
+    """人間手番で待ったを実行すると 2 手巻き戻して直前の人間手番へ整合復帰すること."""
+    engine = FakeEngineAnalyzer(handler=_default_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=engine,
+    )
+    try:
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        svc.apply_move(Participant.HUMAN, "2g2f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        assert svc.get_snapshot().position.move_number == 4
+
+        snap = svc.undo_last_human_turn()
+        assert snap.position.move_number == 2
+        assert snap.current_participant is Participant.HUMAN
+        assert snap.last_move is not None and snap.last_move.to_usi() == "3c3d"
+        assert snap.coaching_state is not None
+        assert snap.coaching_state.last_bot_move_usi == "3c3d"
+        assert snap.coaching_state.coaching_stats.undo_count == 1
+        snap.position.validate_piece_conservation()
+    finally:
+        svc.shutdown()
+
+
+def test_proxy_move_applies_human_move_and_triggers_bot_and_checkmate() -> None:
+    """1手おまかせが人間手番で推奨手を適用し、未終局時は BOT 応手・終局時は終局遷移すること."""
+    engine = FakeEngineAnalyzer(handler=_default_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=engine,
+    )
+    try:
+        snap_proxy = svc.execute_proxy_move()
+        assert snap_proxy.position.move_number == 1
+        assert snap_proxy.last_move is not None and snap_proxy.last_move.to_usi() == "7g7f"
+        assert snap_proxy.coaching_state is not None
+        assert snap_proxy.coaching_state.coaching_stats.proxy_move_count == 1
+        assert snap_proxy.coaching_state.pending_blunder is None
+
+        # PROXY_MOVE_DONE がコーチイベントとして届くこと
+        w_proxy = svc.wait_for_agent_turn(timeout=2.0)
+        assert w_proxy.status is TurnWaitStatus.COACHING_EVENT
+        assert w_proxy.coaching_event_type is CoachingEventType.PROXY_MOVE_DONE
+        assert w_proxy.coaching_payload is not None
+        assert w_proxy.coaching_payload["move_usi"] == "7g7f"
+
+        # 続けて BOT が自動応手して 2 手目人間手番へ戻る
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        snap_after = svc.get_snapshot()
+        assert snap_after.position.move_number == 2
+        assert snap_after.current_participant is Participant.HUMAN
+        snap_after.position.validate_piece_conservation()
+
+        # 詰み局面で 1手おまかせ -> 即終局
+        def mate_handler(
+            position: Position,
+            strength_level: StrengthLevel,
+            multi_pv: int,
+        ) -> EngineAnalysisResult:
+            del multi_pv
+            return _make_result(
+                position,
+                moves=[("G*5b", None, 1, ("G*5b",))],
+                strength_level=strength_level,
+            )
+
+        svc_mate = GameApplicationService(
+            initial_human_turn=Turn.SENTE,
+            initial_game_mode=GameMode.COACHING,
+            engine_analyzer=FakeEngineAnalyzer(handler=mate_handler),
+        )
+        try:
+            mate_pos = sfen_to_position(
+                "3lkl3/9/4P4/9/9/9/9/9/4K4 b G 1", validate_conservation=False
+            )
+            svc_mate._game = Game(human_turn=Turn.SENTE, position=mate_pos, mode=GameMode.COACHING)
+            snap_end = svc_mate.execute_proxy_move()
+            assert snap_end.is_finished
+            assert snap_end.result is not None
+            assert snap_end.result.reason is GameEndReason.CHECKMATE
+        finally:
+            svc_mate.shutdown()
+    finally:
+        svc.shutdown()
+
+
+def test_ask_intent_support_frequency_persistence_and_proactive_strategy(tmp_path: Path) -> None:
+    """相手の狙い質問・サポート頻度切替＆永続化・手厚い先回り STRATEGY（非ネタバレ）を検証する."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    engine = FakeEngineAnalyzer(handler=_default_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        coaching_settings_store=store,
+        engine_analyzer=engine,
+    )
+    try:
+        # BOT 着手前は相手の狙い質問を拒否
+        with pytest.raises(CoachingActionNotAllowedError) as exc_no_bot:
+            svc.ask_opponent_intent()
+        assert exc_no_bot.value.code == "no_bot_move_yet"
+
+        # サポート頻度を対局中に「手厚い」へ非破壊切替＆永続化
+        events: list[GameEvent] = []
+        svc.subscribe(events.append)
+        snap_freq = svc.set_support_frequency(SupportFrequency.HIGH)
+        assert snap_freq.support_frequency is SupportFrequency.HIGH
+        assert svc.get_support_frequency() is SupportFrequency.HIGH
+        assert store.resolve_support_frequency() is SupportFrequency.HIGH
+        assert svc.get_coaching_settings().support_frequency is SupportFrequency.HIGH
+        assert any(e.kind is GameEventKind.SUPPORT_FREQUENCY_CHANGED for e in events)
+
+        # 人間着手 -> BOT 応手 -> 手厚い先回り STRATEGY 案内が付与される（矢印ネタバレなし！）
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+
+        snap = svc.get_snapshot()
+        assert snap.coaching_state is not None
+        proactive = snap.coaching_state.proactive_strategy_hint
+        assert proactive is not None
+        assert proactive.stage is HintStage.STRATEGY
+        assert proactive.arrows == ()
+        assert proactive.candidates == ()
+        assert proactive.highlights == ()
+
+        # BOT_MOVE_COMMENTARY イベントに先回り STRATEGY のみが含まれ矢印が含まれないこと
+        w_bot = svc.wait_for_agent_turn(timeout=1.0)
+        assert w_bot.status is TurnWaitStatus.COACHING_EVENT
+        assert w_bot.coaching_event_type is CoachingEventType.BOT_MOVE_COMMENTARY
+        assert w_bot.coaching_payload is not None
+        proactive_payload = w_bot.coaching_payload["proactive_strategy_hint"]
+        assert isinstance(proactive_payload, dict)
+        assert proactive_payload["stage"] == "strategy"
+        assert "arrows" not in proactive_payload
+        assert "candidates" not in proactive_payload
+
+        # 相手の狙い質問 -> INTENT_QUESTION イベント配信
+        svc.ask_opponent_intent("この3四歩の狙いは？")
+        w_intent = svc.wait_for_agent_turn(timeout=1.0)
+        assert w_intent.status is TurnWaitStatus.COACHING_EVENT
+        assert w_intent.coaching_event_type is CoachingEventType.INTENT_QUESTION
+        assert w_intent.coaching_payload is not None
+        assert w_intent.coaching_payload["bot_move_usi"] == "3c3d"
+        assert w_intent.coaching_payload["question"] == "この3四歩の狙いは？"
+
+        # 「控えめ」へ切り替えると先回り方針案内が消え、盤面は非破壊
+        snap_low = svc.set_support_frequency(SupportFrequency.LOW)
+        assert snap_low.position == snap.position
+        assert snap_low.coaching_state is not None
+        assert snap_low.coaching_state.proactive_strategy_hint is None
+        assert store.resolve_support_frequency() is SupportFrequency.LOW
+
+        # 別インスタンス起動時に永続化済み頻度が復元されること
+        svc2 = GameApplicationService(
+            coaching_settings_store=store,
+            engine_analyzer=FakeEngineAnalyzer(handler=_default_handler),
+        )
+        try:
+            assert svc2.get_support_frequency() is SupportFrequency.LOW
+        finally:
+            svc2.shutdown()
+    finally:
+        svc.shutdown()
+
+
+def test_chance_notice_and_endgame_review_highlights_integration() -> None:
+    """BOT 悪手時のチャンス検知と終局時の最大 3 局面振り返り・MatchSummary 統合を検証する."""
+
+    def chance_and_blunder_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        if position.move_number == 0:
+            return _make_result(
+                position, moves=[("7g7f", 50, None, ("7g7f",))], strength_level=strength_level
+            )
+        if position.move_number == 1:
+            # 1g1f なら大悪手 (後手 +700)、7g7f なら互角 (後手 0)
+            sfen = position_to_sfen(position)
+            if "8P/" in sfen:
+                return _make_result(
+                    position, moves=[("3c3d", 700, None, ("3c3d",))], strength_level=strength_level
+                )
+            return _make_result(
+                position, moves=[("3c3d", 0, None, ("3c3d",))], strength_level=strength_level
+            )
+        if position.move_number == 2:
+            # BOT 着手後に人間視点 +550 -> チャンス到来！
+            return _make_result(
+                position,
+                moves=[("2g2f", 550, None, ("2g2f",))],
+                strength_level=strength_level,
+            )
+        return _default_handler(position, strength_level, 1)
+
+    engine = FakeEngineAnalyzer(handler=chance_and_blunder_handler)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.NORMAL,
+        engine_analyzer=engine,
+    )
+    try:
+        # 1. 大悪手 -> やり直す (BLUNDER_AVOIDED ハイライト記録)
+        svc.apply_move(Participant.HUMAN, "1g1f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        svc.undo_pending_blunder()
+
+        # 2. 通常手 7g7f -> BOT 応手 3c3d -> チャンス到来 (CHANCE ハイライト記録)
+        svc.apply_move(Participant.HUMAN, "7g7f")
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+
+        snap_mid = svc.get_snapshot()
+        assert snap_mid.coaching_state is not None
+        assert snap_mid.coaching_state.chance_notice is not None
+        assert snap_mid.coaching_state.chance_notice.score_gain_cp >= 400
+        assert snap_mid.coaching_state.coaching_stats.chance_count == 1
+        assert snap_mid.coaching_state.coaching_stats.blunder_avoided_count == 1
+
+        # 3. 投了で終局 -> review_highlights & MatchSummary 統合確認
+        snap_end = svc.resign(Participant.HUMAN)
+        assert snap_end.is_finished
+        assert snap_end.coaching_state is not None
+        highlights = snap_end.coaching_state.review_highlights
+        assert 1 <= len(highlights) <= 3
+        assert all(0 <= h.move_index <= len(snap_end.move_history) for h in highlights)
+
+        summary = svc.get_match_summary()
+        assert summary is not None
+        assert summary.game_mode is GameMode.COACHING
+        assert summary.coaching_stats == snap_end.coaching_state.coaching_stats
+        assert summary.review_highlights == highlights
+        summary_dict = summary.to_dict()
+        assert summary_dict["game_mode"] == "coaching"
+        assert "coaching_stats" in summary_dict
+        assert "review_highlights" in summary_dict
+    finally:
+        svc.shutdown()
+
+
