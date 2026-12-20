@@ -14,6 +14,11 @@ dependencies = [
     "mcp>=2.0.0,<3.0.0",
     "httpx>=0.27.0",
     "uvicorn>=0.32.0",
+    # 内蔵 TTS (kokoro-v1.0.int8.onnx 直接推論):
+    # kokoro-onnx は GPL-3.0 系の phonemizer / espeakng-loader に依存するため不採用 (CN-APP-004)
+    "onnxruntime>=1.20.1",
+    "numpy>=2.0.0",
+    "pyopenjtalk-plus>=0.4.1",
 ]
 
 [project.scripts]

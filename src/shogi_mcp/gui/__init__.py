@@ -65,6 +65,7 @@ from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
+from shogi_mcp.gui.voice_controller import VoiceController
 
 __all__ = [
     "AudioManager",
@@ -119,6 +120,7 @@ __all__ = [
     "ShogiMainWindow",
     "StrengthSelectorWidget",
     "THEME_TOKENS",
+    "VoiceController",
     "build_app_stylesheet",
     "build_piece_polygon",
     "compute_crop_source_rect",

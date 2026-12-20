@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -32,6 +34,10 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     ALL_PERSONA_IDS,
+    DEFAULT_VOICE_ID,
+    DEFAULT_VOICE_SPEED,
+    MAX_VOICE_SPEED,
+    MIN_VOICE_SPEED,
     PERSONA_ID_ALICE,
     PERSONA_ID_CUSTOM,
     PERSONA_ID_DEFAULT,
@@ -43,9 +49,12 @@ from shogi_mcp.application import (
     PersonaSettings,
     PersonaSettingsStore,
     build_custom_persona,
+    clamp_voice_speed,
     get_default_persona,
     get_preset_persona,
+    normalize_voice_id,
 )
+from shogi_mcp.audio.tts_backend import JAPANESE_VOICE_OPTIONS
 from shogi_mcp.gui.avatar_crop_dialog import AvatarCropDialog
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.persona_assets import (
@@ -97,6 +106,7 @@ class PersonaSelectorWidget(QWidget):
     """5 択キャラクター選択カードと詳細／カスタム編集パネルを統合したウィジェット."""
 
     settings_changed = Signal(object)
+    voice_preview_requested = Signal(str, float)
 
     def __init__(
         self,
@@ -256,6 +266,52 @@ class PersonaSelectorWidget(QWidget):
         self.custom_profile_edit.textChanged.connect(self._on_custom_text_edited)
         custom_right.addWidget(self.custom_profile_edit, 1)
 
+        # ボイス設定行（日本語 5 ボイス選択・話速スライダー・試し聴き）
+        voice_cap = QLabel("声色・話速", self.custom_page)
+        voice_cap.setProperty("labelRole", "cardCaption")
+        custom_right.addWidget(voice_cap)
+
+        voice_row = QHBoxLayout()
+        voice_row.setSpacing(6)
+        self.custom_voice_combo = QComboBox(self.custom_page)
+        for option in JAPANESE_VOICE_OPTIONS:
+            self.custom_voice_combo.addItem(option.label, option.voice_id)
+        self.custom_voice_combo.currentIndexChanged.connect(self._on_custom_voice_changed)
+        voice_row.addWidget(self.custom_voice_combo, 1)
+
+        self.preview_voice_button = QPushButton("試し聴き", self.custom_page)
+        self.preview_voice_button.setProperty("btnRole", "ghost")
+        self.preview_voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_voice_button.clicked.connect(self._on_preview_voice_clicked)
+        voice_row.addWidget(self.preview_voice_button)
+        custom_right.addLayout(voice_row)
+
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(6)
+        speed_label = QLabel("話速", self.custom_page)
+        speed_label.setProperty("labelRole", "cardCaption")
+        speed_row.addWidget(speed_label)
+
+        self.custom_speed_slider = QSlider(Qt.Orientation.Horizontal, self.custom_page)
+        self.custom_speed_slider.setRange(
+            round(MIN_VOICE_SPEED * 100),
+            round(MAX_VOICE_SPEED * 100),
+        )
+        self.custom_speed_slider.setSingleStep(5)
+        self.custom_speed_slider.setPageStep(10)
+        self.custom_speed_slider.setValue(round(DEFAULT_VOICE_SPEED * 100))
+        self.custom_speed_slider.valueChanged.connect(self._on_custom_voice_changed)
+        speed_row.addWidget(self.custom_speed_slider, 1)
+
+        self.custom_speed_value_label = QLabel(f"{DEFAULT_VOICE_SPEED:.2f}x", self.custom_page)
+        self.custom_speed_value_label.setProperty("labelRole", "cardCaption")
+        self.custom_speed_value_label.setMinimumWidth(42)
+        self.custom_speed_value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        speed_row.addWidget(self.custom_speed_value_label)
+        custom_right.addLayout(speed_row)
+
         self.custom_error_label = QLabel("", self.custom_page)
         self.custom_error_label.setProperty("statusSubtextRole", "error")
         self.custom_error_label.setWordWrap(True)
@@ -292,6 +348,21 @@ class PersonaSelectorWidget(QWidget):
                 self.custom_name_edit.setText(settings.custom.display_name)
             if self.custom_profile_edit.toPlainText() != settings.custom.profile_text:
                 self.custom_profile_edit.setPlainText(settings.custom.profile_text)
+            normalized_voice = normalize_voice_id(
+                settings.custom.voice_id,
+                default=DEFAULT_VOICE_ID,
+            )
+            voice_idx = self.custom_voice_combo.findData(normalized_voice)
+            if voice_idx >= 0 and self.custom_voice_combo.currentIndex() != voice_idx:
+                self.custom_voice_combo.setCurrentIndex(voice_idx)
+            clamped_speed = clamp_voice_speed(
+                settings.custom.voice_speed,
+                default=DEFAULT_VOICE_SPEED,
+            )
+            slider_val = round(clamped_speed * 100)
+            if self.custom_speed_slider.value() != slider_val:
+                self.custom_speed_slider.setValue(slider_val)
+            self.custom_speed_value_label.setText(f"{clamped_speed:.2f}x")
             self._refresh_ui()
         finally:
             self._syncing = False
@@ -374,6 +445,39 @@ class PersonaSelectorWidget(QWidget):
             self.detail_subtitle_label.setVisible(bool(persona.subtitle))
             self.detail_profile_label.setText(persona.profile_text)
 
+    def _selected_custom_voice_id(self) -> str:
+        data = self.custom_voice_combo.currentData()
+        return normalize_voice_id(data, default=DEFAULT_VOICE_ID)
+
+    def _selected_custom_voice_speed(self) -> float:
+        return clamp_voice_speed(self.custom_speed_slider.value() / 100.0)
+
+    def _on_custom_voice_changed(self) -> None:
+        speed = self._selected_custom_voice_speed()
+        self.custom_speed_value_label.setText(f"{speed:.2f}x")
+        if self._syncing:
+            return
+        updated_custom = CustomPersonaConfig(
+            display_name=self.custom_name_edit.text(),
+            profile_text=self.custom_profile_edit.toPlainText(),
+            standing_image_path=self._settings.custom.standing_image_path,
+            avatar_image_path=self._settings.custom.avatar_image_path,
+            crop=self._settings.custom.crop,
+            voice_id=self._selected_custom_voice_id(),
+            voice_speed=speed,
+        )
+        self._settings = PersonaSettings(
+            selected_persona_id=self._settings.selected_persona_id,
+            custom=updated_custom,
+        )
+        self.settings_changed.emit(self._settings)
+
+    def _on_preview_voice_clicked(self) -> None:
+        self.voice_preview_requested.emit(
+            self._selected_custom_voice_id(),
+            self._selected_custom_voice_speed(),
+        )
+
     def _on_custom_text_edited(self) -> None:
         if self._syncing:
             return
@@ -383,6 +487,8 @@ class PersonaSelectorWidget(QWidget):
             standing_image_path=self._settings.custom.standing_image_path,
             avatar_image_path=self._settings.custom.avatar_image_path,
             crop=self._settings.custom.crop,
+            voice_id=self._settings.custom.voice_id,
+            voice_speed=self._settings.custom.voice_speed,
         )
         self._settings = PersonaSettings(
             selected_persona_id=self._settings.selected_persona_id,
@@ -475,6 +581,8 @@ class PersonaSelectorWidget(QWidget):
             standing_image_path=standing_saved_path,
             avatar_image_path=avatar_saved_path,
             crop=self._settings.custom.crop.clamped(),
+            voice_id=self._selected_custom_voice_id(),
+            voice_speed=self._selected_custom_voice_speed(),
         )
         self._settings = PersonaSettings(
             selected_persona_id=self._settings.selected_persona_id,
@@ -521,6 +629,8 @@ class PersonaSelectorWidget(QWidget):
             standing_image_path=standing_saved_path,
             avatar_image_path=avatar_saved_path,
             crop=crop.clamped(),
+            voice_id=self._selected_custom_voice_id(),
+            voice_speed=self._selected_custom_voice_speed(),
         )
         self._settings = PersonaSettings(
             selected_persona_id=PERSONA_ID_CUSTOM,
