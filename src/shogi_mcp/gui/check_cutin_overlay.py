@@ -300,9 +300,10 @@ class CheckCutInOverlay(QWidget):
         attacker_is_human: bool = False,
     ) -> None:
         """王手カットイン演出を開始する（再生中なら即座に割り込みリスタート）."""
+        if self._shutdown_done:
+            return
         # 割り込み時は completed 扱いにせずアニメーションだけ停止する
         self._stop_animation_silent()
-        self._shutdown_done = False
         self._persona = persona
         self._attacker_is_human = bool(attacker_is_human)
         self._load_portrait(persona)
@@ -621,8 +622,8 @@ class CheckCutInOverlay(QWidget):
             bg_grad.setColorAt(1.0, token_color("cutin-band-bg", alpha=235))
             painter.fillRect(QRectF(0.0, top, clip_right, bh), bg_grad)
 
-            # 立ち絵本体をスライド＆微動ドリフトさせる
-            draw_rect = QRectF(portrait_dx - 16.0, top, right_top_x + 28.0, bh)
+            # 立ち絵本体をスライド＆微動ドリフトさせる（退場最大 +28px でも左端隙間を防ぐ）
+            draw_rect = QRectF(portrait_dx - 32.0, top, right_top_x + 48.0, bh)
             src_rect = _compute_portrait_source_rect(
                 float(self._standing_pixmap.width()),
                 float(self._standing_pixmap.height()),
@@ -643,7 +644,11 @@ class CheckCutInOverlay(QWidget):
             fade.setColorAt(1.0, token_color("cutin-band-bg", alpha=165))
             painter.fillRect(QRectF(0.0, top, clip_right, bh), fade)
         else:
-            self._draw_portrait_fallback(painter, QRectF(portrait_dx * 0.5, top, right_top_x, bh))
+            self._draw_portrait_fallback(
+                painter,
+                QRectF(0.0, top, clip_right, bh),
+                content_dx=portrait_dx * 0.5,
+            )
 
         painter.restore()
 
@@ -662,10 +667,16 @@ class CheckCutInOverlay(QWidget):
             QPointF(right_bot_x + edge_dx, bottom - 2.0),
         )
 
-    def _draw_portrait_fallback(self, painter: QPainter, rect: QRectF) -> None:
-        """立ち絵欠損・標準キャラ時の和モダン五角形駒モチーフフォールバック描画."""
+    def _draw_portrait_fallback(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        content_dx: float = 0.0,
+    ) -> None:
+        """立ち絵欠損・標準キャラ時の和モダン円形枠＋駒モチーフ（☗/☖）フォールバック描画."""
         painter.fillRect(rect, token_color("cutin-band-washi", alpha=210))
-        cx = rect.center().x() - 10.0
+        cx = rect.center().x() - 10.0 + content_dx
         cy = rect.center().y()
         ring_r = min(rect.width(), rect.height()) * 0.36
 
