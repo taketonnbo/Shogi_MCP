@@ -21,6 +21,8 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "src/shogi_mcp/main.py"
+      - "src/shogi_mcp/audio/**"
+      - "src/shogi_mcp/assets/audio/**"
       - "src/shogi_mcp/mcp_server/runner.py"
       - "src/shogi_mcp/mcp_server/stdio_bridge.py"
       - ".github/workflows/installer.yml"
@@ -36,6 +38,11 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
+      KOKORO_MODEL_BASE_URL: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+      KOKORO_MODEL_FILE: "kokoro-v1.0.int8.onnx"
+      KOKORO_MODEL_SHA256: "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB"
+      KOKORO_VOICES_FILE: "voices-v1.0.bin"
+      KOKORO_VOICES_SHA256: "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -76,11 +83,63 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Cache Kokoro TTS models
+        id: cache-kokoro
+        uses: actions/cache@v4
+        with:
+          path: src/shogi_mcp/assets/audio/tts
+          key: kokoro-tts-${{ env.KOKORO_MODEL_FILE }}-${{ env.KOKORO_MODEL_SHA256 }}-${{ env.KOKORO_VOICES_FILE }}-${{ env.KOKORO_VOICES_SHA256 }}
+
+      - name: Fetch and verify Kokoro TTS models (SHA-256)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $ttsDir = "src\shogi_mcp\assets\audio\tts"
+          New-Item -ItemType Directory -Path $ttsDir -Force | Out-Null
+
+          $models = @(
+            @{ Name = $env:KOKORO_MODEL_FILE; Sha256 = $env:KOKORO_MODEL_SHA256.ToUpperInvariant() },
+            @{ Name = $env:KOKORO_VOICES_FILE; Sha256 = $env:KOKORO_VOICES_SHA256.ToUpperInvariant() }
+          )
+
+          foreach ($m in $models) {
+            $dest = Join-Path $ttsDir $m.Name
+            if (Test-Path $dest) {
+              # キャッシュヒット時も破損・改ざん防止のため必ず SHA-256 検証を通す
+              $actual = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToUpperInvariant()
+              if ($actual -ne $m.Sha256) {
+                Remove-Item -Path $dest -Force
+                throw "Cached Kokoro model SHA-256 mismatch for $($m.Name): expected=$($m.Sha256), actual=$actual"
+              }
+              $sizeMb = [math]::Round((Get-Item $dest).Length / 1MB, 2)
+              Write-Host "[OK] Verified cached $($m.Name) ($sizeMb MB, SHA-256=$actual)"
+              continue
+            }
+
+            $url = "$($env:KOKORO_MODEL_BASE_URL)/$($m.Name)"
+            if (-not $url.StartsWith("https://")) {
+              throw "Refusing non-HTTPS model URL: $url"
+            }
+            $tmp = Join-Path $env:RUNNER_TEMP $m.Name
+            if (Test-Path $tmp) { Remove-Item -Path $tmp -Force }
+            Write-Host "[INFO] Downloading $($m.Name) from $url"
+            Invoke-WebRequest -Uri $url -OutFile $tmp -MaximumRedirection 5
+            $actual = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actual -ne $m.Sha256) {
+              Remove-Item -Path $tmp -Force
+              throw "Downloaded Kokoro model SHA-256 mismatch for $($m.Name): expected=$($m.Sha256), actual=$actual"
+            }
+            Move-Item -Path $tmp -Destination $dest -Force
+            $sizeMb = [math]::Round((Get-Item $dest).Length / 1MB, 2)
+            Write-Host "[OK] Verified downloaded $($m.Name) ($sizeMb MB, SHA-256=$actual)"
+          }
+
       - name: Build bundle, collect licenses, smoke-test executables, and build installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          uv run python scripts/build_installer.py --require-inno
+          uv run python scripts/build_installer.py --require-inno --require-tts-models
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify silent install, installed executables, license bundle, and silent uninstall
@@ -102,12 +161,12 @@ jobs:
           ) -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
 
-          # 導入先ディレクトリのライセンス同梱・除外モジュール未混入・exe 存在を検証
-          uv run python scripts/collect_licenses.py --verify-dir "$installDir" --require-executables
+          # 導入先ディレクトリのライセンス同梱・除外モジュール未混入・exe／音声アセット／TTS モデル存在を検証
+          uv run python scripts/collect_licenses.py --verify-dir "$installDir" --require-executables --require-audio-assets --require-tts-models
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # 導入済み実行ファイルのクリーン環境スモーク検証（--version / 外部ホスト拒否 / 内蔵 MCP サーバ起動）
-          uv run python scripts/build_installer.py --smoke-test-dir "$installDir"
+          # 導入済み実行ファイルのクリーン環境スモーク検証（--version / 外部ホスト拒否 / 内蔵 MCP サーバ起動 / TTS モデル解決）
+          uv run python scripts/build_installer.py --smoke-test-dir "$installDir" --require-tts-models
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # サイレントアンインストール検証

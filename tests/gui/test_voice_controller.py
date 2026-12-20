@@ -205,7 +205,7 @@ def test_voice_controller_shutdown_guards_close_on_timeout_and_external_pool(qtb
     with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
         audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
 
-        # 1. 所有プールで waitForDone(1500) が False（タイムアウト）の場合は close() しない
+        # 1. 所有プールで waitForDone(3000) が False（タイムアウト）の場合は close() しない
         backend_timeout = _ClosableMockBackend()
         ctrl_timeout = VoiceController(audio, tts_backend=backend_timeout)
         with (
@@ -382,4 +382,198 @@ def test_main_window_new_game_dialog_preview_cancel_resume_and_shutdown_guard(qt
         with patch.object(audio, "shutdown") as mock_audio_shutdown:
             window.close()
         mock_audio_shutdown.assert_called_once()
+        audio.shutdown()
+
+
+def test_voice_controller_warmup_non_blocking_skip_and_dedup(qtbot: Any) -> None:
+    gui_tid = threading.get_ident()
+
+    class _WarmupMockBackend(_MockTtsBackend):
+        def __init__(self, *, available: bool = True) -> None:
+            super().__init__(available=available)
+            self.warmup_threads: list[int] = []
+
+        def warmup(self) -> bool:
+            self.warmup_threads.append(threading.get_ident())
+            return True
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        # 1. TTS OFF 時はウォームアップをスキップ
+        audio_off = AudioManager(settings=AudioSettings(tts_enabled=False))
+        be_off = _WarmupMockBackend(available=True)
+        ctrl_off = VoiceController(audio_off, tts_backend=be_off)
+        assert ctrl_off.warmup() is False
+        assert be_off.warmup_threads == []
+        ctrl_off.shutdown()
+        audio_off.shutdown()
+
+        # 2. モデル利用不可時は安全にスキップ
+        audio_on = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        be_unavail = _WarmupMockBackend(available=False)
+        ctrl_unavail = VoiceController(audio_on, tts_backend=be_unavail)
+        assert ctrl_unavail.warmup() is False
+        assert be_unavail.warmup_threads == []
+        ctrl_unavail.shutdown()
+
+        # 3. 通常時はワーカースレッドで 1 回のみ実行（二重起動抑止）
+        be_ok = _WarmupMockBackend(available=True)
+        ctrl_ok = VoiceController(audio_on, tts_backend=be_ok)
+        results: list[bool] = []
+        ctrl_ok.warmup_finished.connect(results.append)
+        assert ctrl_ok.warmup() is True
+        assert ctrl_ok.warmup() is False
+        qtbot.waitUntil(lambda: results == [True], timeout=3000)
+        assert ctrl_ok.is_warmed_up is True
+        assert len(be_ok.warmup_threads) == 1
+        assert be_ok.warmup_threads[0] != gui_tid
+        ctrl_ok.shutdown()
+        audio_on.shutdown()
+
+
+def test_voice_controller_sentence_pipeline_immediate_first_and_interrupt(qtbot: Any) -> None:
+    """複数文で第 1 文を即時再生しつつ第 2 文以降を先行合成・順次再生・割り込み停止できる."""
+
+    class _GatedBackend(_MockTtsBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.second_started = threading.Event()
+            self.release_second = threading.Event()
+            self.call_texts: list[str] = []
+
+        def synthesize(self, text: str, voice_id: str, speed: float) -> bytes:
+            with self._lock:
+                self.call_texts.append(text)
+            if "二文目" in text:
+                self.second_started.set()
+                self.release_second.wait(timeout=2.0)
+            return f"WAV:{text}".encode()
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        backend = _GatedBackend()
+        controller = VoiceController(audio, tts_backend=backend)
+        played: list[bytes] = []
+        finished: list[int] = []
+        failed: list[tuple[int, str]] = []
+
+        def _fake_play(wav: bytes) -> bool:
+            played.append(wav)
+            audio._is_voice_playing = True
+            return True
+
+        controller.synthesis_finished.connect(finished.append)
+        controller.synthesis_failed.connect(lambda g, m: failed.append((g, m)))
+
+        with (
+            patch.object(audio, "play_voice_bytes", side_effect=_fake_play),
+            patch.object(
+                audio, "stop_voice", side_effect=lambda: setattr(audio, "_is_voice_playing", False)
+            ),
+        ):
+            # 第 1 文は第 2 文の合成完了を待たずに即座に再生開始すること
+            gen1 = controller.speak(
+                "一文目です。二文目です。三文目です。", voice_id=VOICE_ID_JF_ALPHA
+            )
+            qtbot.waitUntil(lambda: len(played) == 1, timeout=3000)
+            assert played == ["WAV:一文目です。".encode()]
+            assert backend.second_started.wait(timeout=2.0)
+            assert finished == []
+
+            # 第 2 文・第 3 文を先行合成し、第 1 文再生完了シグナルで順次再生されること
+            backend.release_second.set()
+            qtbot.waitUntil(lambda: finished == [gen1], timeout=3000)
+            assert len(played) == 1
+            assert len(controller._pending_chunks) == 2
+
+            audio._is_voice_playing = False
+            audio.voice_finished.emit()
+            assert played == ["WAV:一文目です。".encode(), "WAV:二文目です。".encode()]
+
+            audio._is_voice_playing = False
+            audio.voice_finished.emit()
+            assert played == [
+                "WAV:一文目です。".encode(),
+                "WAV:二文目です。".encode(),
+                "WAV:三文目です。".encode(),
+            ]
+            assert failed == []
+
+            # 割り込み時は古い世代の未再生・後続文が破棄されること
+            backend.second_started.clear()
+            backend.release_second.clear()
+            played.clear()
+            finished.clear()
+            gen2 = controller.speak("先頭。二文目です。末尾。", voice_id=VOICE_ID_JF_ALPHA)
+            qtbot.waitUntil(lambda: played == ["WAV:先頭。".encode()], timeout=3000)
+            assert backend.second_started.wait(timeout=2.0)
+            gen3 = controller.speak("新しい発話。", voice_id=VOICE_ID_JM_KUMO)
+            assert gen3 > gen2
+            backend.release_second.set()
+            qtbot.waitUntil(lambda: finished == [gen3], timeout=3000)
+            assert played[-1] == "WAV:新しい発話。".encode()
+            assert "WAV:末尾。".encode() not in played
+
+        controller.shutdown()
+        audio.shutdown()
+
+
+def test_voice_controller_headless_play_false_still_finishes_cleanly(qtbot: Any) -> None:
+    """音声デバイス不在で play_voice_bytes が False でも合成成功なら synthesis_finished になる."""
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        backend = _MockTtsBackend()
+        controller = VoiceController(audio, tts_backend=backend)
+        finished: list[int] = []
+        failed: list[tuple[int, str]] = []
+        controller.synthesis_finished.connect(finished.append)
+        controller.synthesis_failed.connect(lambda g, m: failed.append((g, m)))
+
+        gen = controller.speak("ヘッドレス再生テスト。")
+        qtbot.waitUntil(lambda: finished == [gen], timeout=3000)
+        assert failed == []
+        controller.shutdown()
+        audio.shutdown()
+
+
+def test_main_window_schedules_non_blocking_warmup(qtbot: Any) -> None:
+    from unittest.mock import MagicMock
+
+    from shogi_mcp.application import GameApplicationService
+    from shogi_mcp.gui import ShogiMainWindow
+
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        mock_vc = MagicMock(spec=VoiceController)
+        window = ShogiMainWindow(
+            GameApplicationService(),
+            audio_manager=audio,
+            voice_controller=mock_vc,
+        )
+        qtbot.addWidget(window)
+        # __init__ 中は同期呼び出ししない
+        mock_vc.warmup.assert_not_called()
+        qtbot.waitUntil(lambda: mock_vc.warmup.call_count == 1, timeout=1500)
+        window.close()
+        audio.shutdown()
+
+
+def test_voice_controller_splits_multiline_messages_after_normalization(qtbot: Any) -> None:
+    """改行区切り（句点なし）の複数行メッセージが実経路で文単位に分割されコードブロックも除去される."""
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        audio = AudioManager(settings=AudioSettings(tts_enabled=True, voice_volume=0.8))
+        backend = _MockTtsBackend()
+        controller = VoiceController(audio, tts_backend=backend)
+        played: list[bytes] = []
+        finished: list[int] = []
+        controller.synthesis_finished.connect(finished.append)
+
+        raw = "一行目です\n```python\nprint('skip')\n```\n二行目です\n▲７六歩"
+        with patch.object(audio, "play_voice_bytes", side_effect=_make_recorder(played)):
+            gen = controller.speak(raw, voice_id=VOICE_ID_JF_ALPHA, speed=1.0)
+            qtbot.waitUntil(lambda: finished == [gen], timeout=3000)
+
+        synthesized_texts = [call[0] for call in backend.calls]
+        assert synthesized_texts == ["一行目です", "二行目です", "ななろくふ"]
+        assert len(played) == 3
+        controller.shutdown()
         audio.shutdown()

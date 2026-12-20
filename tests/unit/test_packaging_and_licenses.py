@@ -14,7 +14,9 @@ from build_installer import (
     _find_free_loopback_port,
     _probe_mcp_initialize,
     build_distribution,
+    compute_directory_size_bytes,
     read_project_version,
+    verify_bundled_tts_models,
 )
 from collect_licenses import (
     AUDIO_ASSETS_NOTICE_FILENAME,
@@ -22,10 +24,14 @@ from collect_licenses import (
     REQUIRED_BGM_FILENAMES,
     REQUIRED_QT_LGPL_FILES,
     REQUIRED_SE_FILENAMES,
+    REQUIRED_TTS_MODEL_FILENAMES,
     collect_runtime_distributions,
     generate_license_bundle,
     normalize_dist_name,
     verify_distribution_dir,
+)
+from collect_licenses import (
+    main as collect_licenses_main,
 )
 from shogi_mcp.application import GameApplicationService
 from shogi_mcp.mcp_server import EmbeddedMcpServer
@@ -102,6 +108,8 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     assert "MIT License" in audio_notice_text
     assert "Kokoro-82M" in audio_notice_text
     assert "Apache License, Version 2.0" in audio_notice_text
+    assert "hexgrad/misaki" in audio_notice_text
+    assert "thewh1teagle/kokoro-onnx" in audio_notice_text
     assert "GPL-3.0 transitive" in audio_notice_text
 
     assert verify_distribution_dir(dist_dir, require_executables=False) == []
@@ -319,3 +327,106 @@ def test_probe_mcp_initialize_detects_running_server_and_unused_port(
     svc = GameApplicationService()
     with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
         assert _probe_mcp_initialize(server.endpoint_url, timeout=2.0)
+
+
+def test_verify_distribution_dir_checks_not_covered_marker_and_tts_models(
+    tmp_path: Path,
+) -> None:
+    """AUDIO_ASSETS_NOTICE の NOT covered マーカーと --require-tts-models を検証すること."""
+    dist_dir = tmp_path / "Shogi_MCP"
+    generate_license_bundle(dist_dir, project_root=PROJECT_ROOT)
+
+    # 1. AUDIO_ASSETS_NOTICE.txt から "NOT covered" を除いた場合はエラーになる
+    audio_notice = dist_dir / "licenses" / "audio-assets" / AUDIO_ASSETS_NOTICE_FILENAME
+    original_notice = audio_notice.read_text(encoding="utf-8")
+    audio_notice.write_text(original_notice.replace("NOT covered", "covered"), encoding="utf-8")
+    marker_errors = verify_distribution_dir(dist_dir)
+    assert any("NOT covered" in e for e in marker_errors)
+    audio_notice.write_text(original_notice, encoding="utf-8")
+    assert verify_distribution_dir(dist_dir) == []
+
+    # 2. require_tts_models=True で欠損・空ファイルを検知し、非空配置で合格する
+    missing_errors = verify_distribution_dir(dist_dir, require_tts_models=True)
+    for fname in REQUIRED_TTS_MODEL_FILENAMES:
+        assert any(fname in e for e in missing_errors)
+    assert collect_licenses_main(["--verify-dir", str(dist_dir), "--require-tts-models"]) == 1
+
+    tts_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "tts"
+    tts_dir.mkdir(parents=True)
+    for fname in REQUIRED_TTS_MODEL_FILENAMES:
+        (tts_dir / fname).write_bytes(b"")
+    empty_errors = verify_distribution_dir(dist_dir, require_tts_models=True)
+    assert len(empty_errors) == len(REQUIRED_TTS_MODEL_FILENAMES)
+    assert all("空ファイル" in e for e in empty_errors)
+
+    for fname in REQUIRED_TTS_MODEL_FILENAMES:
+        (tts_dir / fname).write_bytes(b"model-data")
+    assert verify_distribution_dir(dist_dir, require_tts_models=True) == []
+    assert collect_licenses_main(["--verify-dir", str(dist_dir), "--require-tts-models"]) == 0
+
+
+def test_build_installer_tts_model_guards_and_size_helpers(tmp_path: Path) -> None:
+    """build_installer の TTS モデル必須ガード・サイズ計測・配置検証が正しく機能すること."""
+    with pytest.raises(ValueError, match="--require-tts-models"):
+        build_distribution(tmp_path, skip_pyinstaller=True, require_tts_models=True)
+
+    dist_dir = tmp_path / "Shogi_MCP"
+    dist_dir.mkdir()
+    with pytest.raises(RuntimeError, match="存在しません"):
+        verify_bundled_tts_models(dist_dir)
+
+    tts_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "tts"
+    tts_dir.mkdir(parents=True)
+    (tts_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"")
+    (tts_dir / "voices-v1.0.bin").write_bytes(b"voices")
+    with pytest.raises(RuntimeError, match="空ファイル"):
+        verify_bundled_tts_models(dist_dir)
+
+    (tts_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"0123456789")
+    sizes = verify_bundled_tts_models(dist_dir)
+    assert sizes == {"kokoro-v1.0.int8.onnx": 10, "voices-v1.0.bin": 6}
+    assert compute_directory_size_bytes(dist_dir) == 16
+
+
+def test_installer_workflow_bundles_kokoro_models_with_sha256_and_cache() -> None:
+    """installer.yml が固定 URL・SHA-256 検証・キャッシュ・必須検証フラグで整合すること."""
+    workflow_path = PROJECT_ROOT / ".github" / "workflows" / "installer.yml"
+    assert workflow_path.is_file()
+    text = workflow_path.read_text(encoding="utf-8")
+
+    expected_model_sha = "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB"
+    expected_voices_sha = "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D"
+    expected_tokens = (
+        '"src/shogi_mcp/audio/**"',
+        '"src/shogi_mcp/assets/audio/**"',
+        "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0",
+        "kokoro-v1.0.int8.onnx",
+        expected_model_sha,
+        "voices-v1.0.bin",
+        expected_voices_sha,
+        "actions/cache@v4",
+        "path: src/shogi_mcp/assets/audio/tts",
+        "KOKORO_MODEL_SHA256",
+        "KOKORO_VOICES_SHA256",
+        "Get-FileHash",
+        "https://",
+        "scripts/build_installer.py --require-inno --require-tts-models",
+        (
+            'scripts/collect_licenses.py --verify-dir "$installDir" '
+            "--require-executables --require-audio-assets --require-tts-models"
+        ),
+        'scripts/build_installer.py --smoke-test-dir "$installDir" --require-tts-models',
+    )
+    for token in expected_tokens:
+        assert token in text, f"installer.yml に必須設定 {token!r} が見当たりません"
+
+    # キャッシュヒット時にも SHA-256 検証が実行されること（continue より前に検証エラー分岐）
+    cached_block_start = text.index("if (Test-Path $dest)")
+    cached_continue = text.index("continue", cached_block_start)
+    cached_block = text[cached_block_start:cached_continue]
+    assert "Get-FileHash" in cached_block
+    assert "Remove-Item" in cached_block
+    assert "throw" in cached_block
+
+    gitignore_text = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "src/shogi_mcp/assets/audio/tts/" in gitignore_text

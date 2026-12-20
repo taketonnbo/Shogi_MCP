@@ -49,6 +49,17 @@ KOKORO_VOICES_FILENAME = "voices-v1.0.bin"
 KOKORO_SAMPLE_RATE = 24000
 MAX_PHONEME_LENGTH = 510
 
+# ボイス出力ラウドネス正規化・ソフトリミッティング定数 (CN-AUD-003)
+# Kokoro 実モデル全 5 日本語ボイスの生出力は全体 RMS 約 -20.6〜-21.6 dBFS
+# （jm_kumo は生最大ピーク +0.85 dBFS でクリップ発生）。
+# BGM 5 曲は -16.00 LUFS 統一済み・SE 9 音はアクティブ RMS 約 -14.8〜-19.9 dBFS のため、
+# 全体 RMS を -15.0 dBFS 目標へ正規化しつつ -1.0 dBFS 上限の tanh ソフトリミッタで保護する。
+VOICE_TARGET_RMS = 0.1778  # -15.0 dBFS (10 ** (-15.0 / 20.0))
+VOICE_PEAK_CEILING = 0.89125  # -1.0 dBFS (10 ** (-1.0 / 20.0))
+VOICE_SOFT_LIMITER_KNEE = 0.65  # -3.7 dBFS（未満は完全線形透過）
+VOICE_SILENCE_RMS_FLOOR = 1e-4  # -80.0 dBFS（無音・極小ノイズ過剰増幅防止フロア）
+VOICE_MAX_GAIN = 4.0  # +12.0 dB（過剰増幅防止ゲイン上限）
+
 
 @dataclass(frozen=True)
 class VoiceOption:
@@ -60,9 +71,9 @@ class VoiceOption:
 
 JAPANESE_VOICE_OPTIONS: tuple[VoiceOption, ...] = (
     VoiceOption(VOICE_ID_JF_ALPHA, "女性A（落ち着いた声・かなで）"),
-    VoiceOption(VOICE_ID_JF_GONGITSUNE, "女性B（凛とした声・アリス）"),
+    VoiceOption(VOICE_ID_JF_GONGITSUNE, "女性B（凛とした声）"),
     VoiceOption(VOICE_ID_JF_NEZUMI, "女性C（軽やかな声）"),
-    VoiceOption(VOICE_ID_JF_TEBUKURO, "女性D（優しい声）"),
+    VoiceOption(VOICE_ID_JF_TEBUKURO, "女性D（優しい声・アリス）"),
     VoiceOption(VOICE_ID_JM_KUMO, "男性（落ち着いた声・セバスチャン）"),
 )
 
@@ -452,6 +463,60 @@ _HEPBURN_IPA: dict[str, str] = {
 _SUTEGANA = frozenset("ぁぃぅぇぉゃゅょゎ")
 _PUNCT_SURFACE_KEYS = frozenset("。、，？！「」『』：；（）《》〜～—…・")
 _CHUNK_SPLIT_RE = re.compile(r"(?<=[.!?])|(?<=,)")
+_SENTENCE_ITEM_RE = re.compile(r"[^。！？!?\n]+(?:[。！？!?]+[」』”\")）]*)?")
+_NON_SPEECH_CHARS_RE = re.compile(r"[\s。、，．.,！？!?「」『』“”\"'()（）《》：；;:—～〜…・]+")
+_WARMUP_DUMMY_TEXT = "あ。"
+
+
+def split_tts_sentences(text: str) -> list[str]:
+    """読み補正済みテキストを句点・感嘆符・疑問符等の文境界で分割する.
+
+    - 連続する終止符（例: `！？`）や閉じ括弧（例: `」`）は直前の文へ保持する。
+    - 空白や記号のみの断片は除外し、読み上げ可能な文のみを元の順序で返す。
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    raw_parts = _SENTENCE_ITEM_RE.findall(stripped)
+    sentences: list[str] = []
+    for part in raw_parts:
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if not _NON_SPEECH_CHARS_RE.sub("", candidate):
+            continue
+        sentences.append(candidate)
+    if not sentences:
+        return [stripped] if _NON_SPEECH_CHARS_RE.sub("", stripped) else []
+    return sentences
+
+
+def _build_session_options(ort_module: Any) -> Any | None:
+    """実測結果に基づき CPU 推論向けの `onnxruntime.SessionOptions` を構築する."""
+    session_options_cls = getattr(ort_module, "SessionOptions", None)
+    if session_options_cls is None:
+        return None
+    opts = session_options_cls()
+    opt_level_enum = getattr(ort_module, "GraphOptimizationLevel", None)
+    if opt_level_enum is not None and hasattr(opt_level_enum, "ORT_ENABLE_ALL"):
+        opts.graph_optimization_level = opt_level_enum.ORT_ENABLE_ALL
+    exec_mode_enum = getattr(ort_module, "ExecutionMode", None)
+    if exec_mode_enum is not None and hasattr(exec_mode_enum, "ORT_SEQUENTIAL"):
+        opts.execution_mode = exec_mode_enum.ORT_SEQUENTIAL
+    opts.inter_op_num_threads = 1
+    opts.intra_op_num_threads = 0  # ORT が物理コア数に応じて最適スレッド数を自動選択
+    add_config = getattr(opts, "add_session_config_entry", None)
+    if callable(add_config):
+        # ビジーウェイト spinning を無効化し、レイテンシ改善と
+        # GUI/MCP/エンジン共存時の CPU 占有抑制を両立する
+        try:
+            add_config("session.intra_op.allow_spinning", "0")
+        except Exception as exc:
+            logger.warning(
+                "ONNX Runtime セッション設定の適用をスキップしました: %s",
+                exc,
+            )
+    return opts
 
 
 def _katakana_to_hiragana(text: str) -> str:
@@ -584,16 +649,48 @@ def _split_phoneme_batches(phonemes: str, max_len: int = MAX_PHONEME_LENGTH) -> 
     return batches
 
 
-def _float_pcm_to_wav_bytes(samples: Any, sample_rate: int = KOKORO_SAMPLE_RATE) -> bytes:
-    """float32 波形配列（-1.0〜1.0）を 16bit モノラル WAV バイト列へ変換する."""
+def _normalize_and_limit_pcm(
+    samples: Any,
+    *,
+    target_rms: float = VOICE_TARGET_RMS,
+    peak_ceiling: float = VOICE_PEAK_CEILING,
+    knee: float = VOICE_SOFT_LIMITER_KNEE,
+    silence_floor: float = VOICE_SILENCE_RMS_FLOOR,
+    max_gain: float = VOICE_MAX_GAIN,
+) -> Any:
+    """float 波形を目標 RMS へ正規化し、C1 連続 tanh ソフトリミッタで上限保護する."""
     import numpy as np
 
-    arr = np.asarray(samples, dtype=np.float32).ravel()
+    arr = np.asarray(samples, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return arr.astype(np.float32)
+
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms >= silence_floor:
+        gain = min(target_rms / rms, max_gain)
+        arr = arr * gain
+
+    safe_knee = max(0.0, min(knee, peak_ceiling))
+    headroom = peak_ceiling - safe_knee
+    mag = np.abs(arr)
+    over = mag > safe_knee
+    if np.any(over) and headroom > 0.0:
+        excess = (mag[over] - safe_knee) / headroom
+        arr = arr.copy()
+        arr[over] = np.sign(arr[over]) * (safe_knee + headroom * np.tanh(excess))
+
+    return np.clip(arr, -peak_ceiling, peak_ceiling).astype(np.float32)
+
+
+def _float_pcm_to_wav_bytes(samples: Any, sample_rate: int = KOKORO_SAMPLE_RATE) -> bytes:
+    """float32 波形配列を RMS 正規化・ソフトリミットし 16bit モノラル WAV バイト列へ変換する."""
+    import numpy as np
+
+    arr = _normalize_and_limit_pcm(samples)
     if arr.size == 0:
         return b""
-    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
-    clipped = np.clip(arr, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype(np.int16)
+    pcm16 = (arr * 32767.0).astype(np.int16)
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -643,6 +740,7 @@ class KokoroOnnxTtsBackend:
         self._lock = threading.Lock()
         self._loaded = False
         self._load_failed = False
+        self._warmed_up = False
         self._session: Any = None
         self._voices: Any = None
         self._voice_cache: dict[str, Any] = {}
@@ -700,10 +798,18 @@ class KokoroOnnxTtsBackend:
                 np = importlib.import_module("numpy")
                 pyopenjtalk = importlib.import_module("pyopenjtalk")
 
-                session = ort.InferenceSession(
-                    str(paths.model_path),
-                    providers=["CPUExecutionProvider"],
-                )
+                session_options = _build_session_options(ort)
+                if session_options is not None:
+                    session = ort.InferenceSession(
+                        str(paths.model_path),
+                        sess_options=session_options,
+                        providers=["CPUExecutionProvider"],
+                    )
+                else:
+                    session = ort.InferenceSession(
+                        str(paths.model_path),
+                        providers=["CPUExecutionProvider"],
+                    )
                 voices = np.load(str(paths.voices_path))
                 embedded = _extract_embedded_vocab(session)
                 if embedded:
@@ -830,6 +936,36 @@ class KokoroOnnxTtsBackend:
             logger.warning("内蔵 TTS 音声合成に失敗したためスキップします: %s", exc)
             return b""
 
+    def warmup(self) -> bool:
+        """モデル・ボイス・OpenJTalk を事前ロードし、極短ダミー推論で初回ラグを解消する.
+
+        - モデル欠損・ロード失敗・例外発生時は例外を送出せず False を返す。
+        - 二重実行（複数回・複数スレッド呼び出し）は抑止し、2 回目以降は即 True を返す。
+        """
+        if not self.is_available():
+            return False
+        if not self._ensure_loaded():
+            return False
+
+        with self._lock:
+            if self._warmed_up:
+                return True
+            if not self._loaded or self._openjtalk is None:
+                return False
+            try:
+                phonemes = japanese_to_kokoro_phonemes(_WARMUP_DUMMY_TEXT, self._openjtalk)
+                batches = _split_phoneme_batches(phonemes, MAX_PHONEME_LENGTH)
+                if batches:
+                    tokens = self._tokenize(batches[0])
+                    if tokens:
+                        self._infer_batch(tokens, DEFAULT_VOICE_ID, DEFAULT_VOICE_SPEED)
+                self._warmed_up = True
+                logger.info("内蔵 TTS のウォームアップが完了しました。")
+                return True
+            except Exception as exc:
+                logger.warning("内蔵 TTS のウォームアップに失敗したためスキップします: %s", exc)
+                return False
+
     def close(self) -> None:
         """保持している ONNX セッション・ボイスリソースを安全に解放する."""
         with self._lock:
@@ -840,3 +976,4 @@ class KokoroOnnxTtsBackend:
             self._openjtalk = None
             self._np = None
             self._loaded = False
+            self._warmed_up = False

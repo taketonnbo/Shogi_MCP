@@ -200,8 +200,8 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         ),
         standing_filename="alice_standing.png",
         avatar_filename="alice_avatar.png",
-        voice_id=VOICE_ID_JF_GONGITSUNE,
-        voice_speed=1.0,
+        voice_id=VOICE_ID_JF_TEBUKURO,
+        voice_speed=1.1,
     ),
     PERSONA_ID_SEBASTIAN: _PresetSpec(
         persona_id=PERSONA_ID_SEBASTIAN,
@@ -225,7 +225,7 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         standing_filename="sebastian_standing.png",
         avatar_filename="sebastian_avatar.png",
         voice_id=VOICE_ID_JM_KUMO,
-        voice_speed=0.95,
+        voice_speed=1.05,
     ),
     PERSONA_ID_KANADE: _PresetSpec(
         persona_id=PERSONA_ID_KANADE,
