@@ -46,6 +46,9 @@ from shogi_mcp.application.engine_settings import (
 )
 from shogi_mcp.application.events import (
     DEFAULT_RECENT_MOVES_LIMIT,
+    CoachingActionNotAllowedError,
+    CoachingEventType,
+    CoachingState,
     GameEvent,
     GameEventKind,
     GameSnapshot,
@@ -153,10 +156,13 @@ __all__ = [
     "CandidateCategory",
     "CandidateMove",
     "ChanceNotice",
+    "CoachingActionNotAllowedError",
     "CoachingAnalyzer",
+    "CoachingEventType",
     "CoachingHighlightPoint",
     "CoachingSettings",
     "CoachingSettingsStore",
+    "CoachingState",
     "CoachingStats",
     "CustomPersonaConfig",
     "EngineAnalysisResult",
