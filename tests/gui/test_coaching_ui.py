@@ -996,6 +996,7 @@ def test_chat_system_log_row_renders_undo_and_blunder_undo_in_style_c(qtbot: Any
             lambda: (
                 len(service.get_snapshot().move_history) == 2
                 and service.get_snapshot().current_participant is Participant.HUMAN
+                and window.coaching_action_bar.undo_button.isEnabled()
             ),
             timeout=3000,
         )
