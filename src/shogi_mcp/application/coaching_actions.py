@@ -76,6 +76,8 @@ def _require_human_turn_locked(svc: GameApplicationService, label: str) -> None:
             f"「ちょっと待った！」の確認中は{label}を実行できません。",
             code="pending_blunder_confirmation",
         )
+    if svc._coaching.analyzing_move or svc._coaching.bot_thinking:
+        raise NotYourTurnError(f"現在 BOT の思考・局面確認中のため{label}を実行できません。")
     if svc._game.current_participant is not Participant.HUMAN:
         raise NotYourTurnError(f"{label}は人間の手番でのみ利用できます。")
 
@@ -343,10 +345,6 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
     """1手おまかせ: 推奨合法手を人間手番として適用し BOT 応手へ進める (CN-COACH-008)."""
     with svc._lock:
         _require_human_turn_locked(svc, "1手おまかせ")
-        if svc._coaching.analyzing_move or svc._coaching.bot_thinking:
-            raise NotYourTurnError(
-                "現在 BOT の思考・局面確認中のため 1手おまかせを実行できません。"
-            )
 
         pos = svc._game.position
         sfen = position_to_sfen(pos)
