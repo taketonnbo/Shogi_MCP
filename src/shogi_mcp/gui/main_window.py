@@ -658,14 +658,30 @@ class ShogiMainWindow(QMainWindow):
             self._mcp_info is not None and self._mcp_info.running and self._mcp_info.agent_connected
         )
 
-    def _stop_review_timers(self) -> None:
-        if self._review_fallback_timer.isActive():
-            self._review_fallback_timer.stop()
+    def _clear_pending_review_voice(self) -> None:
         if self._review_voice_delay_timer.isActive():
             self._review_voice_delay_timer.stop()
         self._pending_review_voice_text = ""
         self._pending_review_voice_persona = None
         self._pending_review_voice_game_id = None
+
+    def _stop_review_timers(self) -> None:
+        if self._review_fallback_timer.isActive():
+            self._review_fallback_timer.stop()
+        self._clear_pending_review_voice()
+
+    def _has_pending_voice_chunks(self) -> bool:
+        raw = self._voice_controller.has_pending_chunks
+        return isinstance(raw, bool) and raw
+
+    def _maybe_finish_review_voice(self) -> None:
+        if (
+            not self._review_voice_synthesizing
+            and not self._audio_manager.is_voice_playing
+            and not self._has_pending_voice_chunks()
+        ):
+            self._active_review_voice_gen = 0
+            self.game_over_overlay.set_voice_playing(False)
 
     def _reset_post_game_review_state(self) -> None:
         self._stop_review_timers()
@@ -678,11 +694,7 @@ class ShogiMainWindow(QMainWindow):
         self.game_over_overlay.set_voice_playing(False)
 
     def _cancel_review_voice(self) -> None:
-        if self._review_voice_delay_timer.isActive():
-            self._review_voice_delay_timer.stop()
-        self._pending_review_voice_text = ""
-        self._pending_review_voice_persona = None
-        self._pending_review_voice_game_id = None
+        self._clear_pending_review_voice()
         self._active_review_voice_gen = 0
         self._review_voice_synthesizing = False
         self._voice_controller.cancel()
@@ -744,7 +756,7 @@ class ShogiMainWindow(QMainWindow):
         return (
             self._review_voice_synthesizing
             or self._audio_manager.is_voice_playing
-            or self._voice_controller.has_pending_chunks
+            or self._has_pending_voice_chunks()
         )
 
     def _present_game_over_overlay(self, snapshot: GameSnapshot) -> None:
@@ -842,8 +854,9 @@ class ShogiMainWindow(QMainWindow):
                 self.game_over_overlay.set_review_text(message.text)
             return
 
-        # 既に定型感想または別 AI 感想で確定済みの場合は通常チャットとして読み上げのみ1回行う
+        # 既に定型感想または別 AI 感想で確定済みの場合は遅延定型読み上げを止めて1回のみ再生
         if self.is_game_view_active:
+            self._clear_pending_review_voice()
             self._play_chat_receive_se()
             self._speak_review_voice(message.text, snap.agent_persona)
 
@@ -855,11 +868,7 @@ class ShogiMainWindow(QMainWindow):
         if self.game_over_overlay.is_voice_playing:
             self._cancel_review_voice()
             return
-        if self._review_voice_delay_timer.isActive():
-            self._review_voice_delay_timer.stop()
-            self._pending_review_voice_text = ""
-            self._pending_review_voice_persona = None
-            self._pending_review_voice_game_id = None
+        self._clear_pending_review_voice()
         persona = (
             self._current_snapshot.agent_persona
             if self._current_snapshot is not None
@@ -876,23 +885,13 @@ class ShogiMainWindow(QMainWindow):
         if generation != self._active_review_voice_gen:
             return
         self._review_voice_synthesizing = False
-        if (
-            not self._audio_manager.is_voice_playing
-            and not self._voice_controller.has_pending_chunks
-        ):
-            self._active_review_voice_gen = 0
-            self.game_over_overlay.set_voice_playing(False)
+        self._maybe_finish_review_voice()
 
     def _on_voice_synthesis_failed(self, generation: int, _error: str) -> None:
         if generation != self._active_review_voice_gen:
             return
         self._review_voice_synthesizing = False
-        if (
-            not self._audio_manager.is_voice_playing
-            and not self._voice_controller.has_pending_chunks
-        ):
-            self._active_review_voice_gen = 0
-            self.game_over_overlay.set_voice_playing(False)
+        self._maybe_finish_review_voice()
 
     def _on_voice_playback_started(self) -> None:
         if self._active_review_voice_gen > 0:
@@ -901,9 +900,7 @@ class ShogiMainWindow(QMainWindow):
     def _on_voice_playback_finished(self) -> None:
         if self._active_review_voice_gen <= 0:
             return
-        if not self._review_voice_synthesizing and not self._voice_controller.has_pending_chunks:
-            self._active_review_voice_gen = 0
-            self.game_over_overlay.set_voice_playing(False)
+        self._maybe_finish_review_voice()
 
     def _on_agent_chat_received(self, message: ChatMessage) -> None:
         """AI チャット受信時に着信効果音とキャラボイス合成をトリガーする."""
@@ -1197,8 +1194,20 @@ class ShogiMainWindow(QMainWindow):
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
         self.check_cutin_overlay.dismiss()
-        self._cancel_review_voice()
-        self._stop_review_timers()
+        if (
+            self._review_wait_game_id is not None
+            and self._current_snapshot is not None
+            and self._current_snapshot.game_id == self._review_wait_game_id
+            and self._current_snapshot.result is not None
+        ):
+            fallback_text = get_post_game_fallback_comment(
+                self._current_snapshot.agent_persona,
+                self._current_snapshot.result,
+                human_turn=self._current_snapshot.human_turn,
+            )
+            self.game_over_overlay.set_review_text(fallback_text)
+        self._reset_post_game_review_state()
+        self._voice_controller.cancel()
         self._sync_home_resume_state()
         self.view_stack.setCurrentWidget(self.home_view)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
