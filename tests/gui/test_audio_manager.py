@@ -8,7 +8,12 @@ from unittest.mock import patch
 import pytest
 from pytestqt.qtbot import QtBot
 
-from shogi_mcp.application import AudioSettings
+from shogi_mcp.application import (
+    DEFAULT_BGM_VOLUME,
+    DEFAULT_SE_VOLUME,
+    DEFAULT_VOICE_VOLUME,
+    AudioSettings,
+)
 from shogi_mcp.gui import (
     BGM_FILES,
     BGM_TRACK_HOME,
@@ -18,6 +23,7 @@ from shogi_mcp.gui import (
     AudioManager,
     resolve_audio_assets_dir,
 )
+from shogi_mcp.gui.audio_manager import DEFAULT_DUCK_RATIO
 
 
 def test_bundled_audio_assets_exist() -> None:
@@ -263,4 +269,29 @@ def test_audio_manager_play_se_uses_preloaded_effect_without_disk_stat(qtbot: Qt
             mock_resolve.assert_not_called()
         assert fake_effect.play_count == 1
         assert fake_effect.volume == pytest.approx(0.5)
+        manager.shutdown()
+
+
+def test_audio_manager_default_volume_and_ducking_balance(qtbot: QtBot) -> None:
+    with patch("shogi_mcp.gui.audio_manager.has_audio_output_device", return_value=False):
+        manager = AudioManager()
+        fake_voice_player = _FakeVoicePlayer()
+        fake_voice_output = _FakeOutput()
+        fake_effect = _FakeSoundEffect()
+        manager._voice_player = fake_voice_player  # type: ignore[assignment]
+        manager._voice_output = fake_voice_output  # type: ignore[assignment]
+        manager._se_effects[SE_CHECK] = fake_effect  # type: ignore[assignment]
+
+        assert manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=0) is True
+        assert manager.current_bgm_output_volume == pytest.approx(DEFAULT_BGM_VOLUME)
+
+        assert manager.play_se(SE_CHECK) is True
+        assert fake_effect.volume == pytest.approx(DEFAULT_SE_VOLUME)
+
+        assert manager.play_voice_bytes(b"RIFFdummywav") is True
+        assert fake_voice_output.volume == pytest.approx(DEFAULT_VOICE_VOLUME)
+        assert manager.is_ducking is True
+        assert manager.current_bgm_output_volume == pytest.approx(
+            DEFAULT_BGM_VOLUME * DEFAULT_DUCK_RATIO
+        )
         manager.shutdown()
