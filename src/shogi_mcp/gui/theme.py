@@ -1014,6 +1014,90 @@ def build_app_stylesheet() -> str:
         background: {t["accent-primary-soft"]};
         border-color: {t["accent-primary-hover"]};
     }}
+    QSlider::groove:horizontal:disabled {{
+        background: {t["surface-disabled"]};
+    }}
+    QSlider::sub-page:horizontal:disabled {{
+        background: {t["text-disabled"]};
+    }}
+    QSlider::handle:horizontal:disabled {{
+        background: {t["surface-disabled"]};
+        border-color: {t["text-disabled"]};
+    }}
+
+    /* 音声・演出設定ダイアログおよびクイックミュート */
+    QFrame[panelRole="audioSection"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="volumeValue"] {{
+        color: {t["text-secondary"]};
+        font-weight: bold;
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QPushButton[btnRole="audioMute"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-weight: bold;
+        font-size: 12px;
+    }}
+    QPushButton[btnRole="audioMute"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+    }}
+    QPushButton[btnRole="audioMute"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="audioMute"][muted="true"] {{
+        background-color: {t["status-error-bg"]};
+        color: {t["status-error-text"]};
+        border: 1px solid {t["status-error-border"]};
+    }}
+    QPushButton[btnRole="audioMute"][muted="true"]:hover {{
+        background-color: {t["status-error-bg-hover"]};
+    }}
+    QPushButton[btnRole="audioMute"][muted="true"]:pressed {{
+        background-color: {t["status-error-border"]};
+    }}
+    QPushButton[btnRole="audioMute"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QCheckBox {{
+        color: {t["text-primary"]};
+        spacing: 6px;
+        background-color: transparent;
+    }}
+    QCheckBox:disabled {{
+        color: {t["text-disabled"]};
+    }}
+    QCheckBox::indicator {{
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        border: 1px solid {t["border-strong"]};
+        background-color: {t["surface-panel"]};
+    }}
+    QCheckBox::indicator:hover {{
+        border-color: {t["accent-primary"]};
+        background-color: {t["accent-primary-soft"]};
+    }}
+    QCheckBox::indicator:checked {{
+        background-color: {t["accent-primary"]};
+        border-color: {t["accent-primary-pressed"]};
+    }}
+    QCheckBox::indicator:disabled {{
+        background-color: {t["surface-disabled"]};
+        border-color: {t["border-default"]};
+    }}
 
     /* 持ち駒ミニ五角形駒ボタン（選択中 × ホバー分離） */
     QPushButton[btnRole="handPiece"] {{

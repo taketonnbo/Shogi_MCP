@@ -22,6 +22,7 @@ from shogi_mcp.gui.audio_manager import (
     has_audio_output_device,
     resolve_audio_assets_dir,
 )
+from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.avatar_crop_dialog import AvatarCropCanvas, AvatarCropDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import (
@@ -67,6 +68,7 @@ from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
 
 __all__ = [
     "AudioManager",
+    "AudioSettingsDialog",
     "AvatarCropCanvas",
     "AvatarCropDialog",
     "BGM_FILES",
