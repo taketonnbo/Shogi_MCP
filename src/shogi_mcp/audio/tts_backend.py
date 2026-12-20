@@ -617,7 +617,7 @@ def _normalize_and_limit_pcm(
         gain = min(target_rms / rms, max_gain)
         arr = arr * gain
 
-    safe_knee = min(knee, peak_ceiling)
+    safe_knee = max(0.0, min(knee, peak_ceiling))
     headroom = peak_ceiling - safe_knee
     mag = np.abs(arr)
     over = mag > safe_knee
