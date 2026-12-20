@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -55,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 _TURNING_POINT_SWING_CP = 250
 _WORKER_JOIN_TIMEOUT_SEC = 2.0
+DEFAULT_BOT_MIN_MOVE_DELAY_SEC = 1.0
 
 
 @dataclass(frozen=True)
@@ -320,6 +322,29 @@ class CoachingCoordinator:
                 analysis_after if analysis_after.available else None,
             )
 
+    def _wait_bot_move_delay(
+        self,
+        game_id: int,
+        generation: int,
+        move_count: int,
+        remaining_sec: float,
+    ) -> bool:
+        """BOT 着手前の最小時間的猶予をキャンセル可能に待機する（中断時は False）."""
+        if remaining_sec <= 0.0:
+            return True
+        deadline = time.monotonic() + remaining_sec
+        svc = self._service
+        with svc._lock:
+            while True:
+                if not self._valid_locked(game_id, generation, move_count):
+                    return False
+                if svc._game.is_finished or svc._game.current_participant is not Participant.AGENT:
+                    return False
+                left = deadline - time.monotonic()
+                if left <= 0.0:
+                    return True
+                svc._turn_cond.wait(timeout=left)
+
     def _run_bot_turn(
         self,
         game_id: int,
@@ -328,6 +353,7 @@ class CoachingCoordinator:
         analysis_before_bot: EngineAnalysisResult | None,
     ) -> None:
         svc = self._service
+        turn_started = time.monotonic()
         with svc._lock:
             if not self._valid_locked(game_id, generation, move_count):
                 return
@@ -338,6 +364,7 @@ class CoachingCoordinator:
             pos_bot = svc._game.position
             bot_level = svc._strength_level
             coach_level = svc._coach_strength_level
+            min_delay_sec = svc._bot_min_move_delay_sec
             analyzer = svc._engine_analyzer
 
         bot_analysis = safe_analyze(analyzer, pos_bot, strength_level=bot_level, multi_pv=1)
@@ -347,6 +374,12 @@ class CoachingCoordinator:
                 if self._valid_locked(game_id, generation, move_count):
                     svc._coaching.bot_thinking = False
                     svc._turn_cond.notify_all()
+            return
+
+        remaining_delay = min_delay_sec - (time.monotonic() - turn_started)
+        if remaining_delay > 0.0 and not self._wait_bot_move_delay(
+            game_id, generation, move_count, remaining_delay
+        ):
             return
 
         pv_usi, pv_ja = extract_verified_pv(pos_bot, bot_analysis, chosen)

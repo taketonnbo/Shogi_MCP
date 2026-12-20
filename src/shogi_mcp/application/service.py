@@ -18,7 +18,11 @@ from shogi_mcp.application.coaching import (
     SupportFrequency,
     get_support_policy,
 )
-from shogi_mcp.application.coaching_coordinator import CoachingCoordinator, safe_analyze
+from shogi_mcp.application.coaching_coordinator import (
+    DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
+    CoachingCoordinator,
+    safe_analyze,
+)
 from shogi_mcp.application.coaching_runtime import (
     STALE_POSITION_EVENT_TYPES,
     CoachingRuntimeState,
@@ -92,6 +96,7 @@ class GameApplicationService:
         coaching_analyzer: CoachingAnalyzer | None = None,
         coach_strength_level: StrengthLevel | None = None,
         auto_start_bot: bool = True,
+        bot_min_move_delay_sec: float = DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
     ) -> None:
         self._lock = threading.RLock()
         self._turn_cond = threading.Condition(self._lock)
@@ -110,6 +115,7 @@ class GameApplicationService:
         # コーチ側の解析強さ（ヒント・悪手検知・おまかせ・MCP 局面確認）は常に松（最大）固定
         _ = coach_strength_level
         self._coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
+        self._bot_min_move_delay_sec: float = max(0.0, float(bot_min_move_delay_sec))
 
         self._game = Game.new_game(human_turn=initial_human_turn, mode=resolved_mode)
         self._agent_persona: AgentPersona = (
@@ -823,7 +829,9 @@ class GameApplicationService:
                     self._agent_seen_chat_index = len(self._chat_messages)
                     snap = self._build_snapshot_locked()
                     recent_human = tuple(
-                        m for m in snap.chat_messages if m.sender is Participant.HUMAN
+                        m
+                        for m in snap.chat_messages
+                        if m.sender is Participant.HUMAN and not m.is_system
                     )
                     if snap.is_finished:
                         assert snap.result is not None
@@ -885,12 +893,14 @@ class GameApplicationService:
                     new_human = tuple(
                         m
                         for m in self._chat_messages[self._agent_seen_chat_index :]
-                        if m.sender is Participant.HUMAN
+                        if m.sender is Participant.HUMAN and not m.is_system
                     )
                     self._agent_seen_chat_index = len(self._chat_messages)
                     if not new_human:
                         past_human = [
-                            m for m in self._chat_messages if m.sender is Participant.HUMAN
+                            m
+                            for m in self._chat_messages
+                            if m.sender is Participant.HUMAN and not m.is_system
                         ]
                         new_human = (past_human[-1],) if past_human else ()
                     return TurnWaitOutcome(
@@ -912,6 +922,7 @@ class GameApplicationService:
                         start=self._agent_seen_chat_index,
                     )
                     if m.sender is Participant.HUMAN
+                    and not m.is_system
                     and idx not in self._coaching.intent_chat_indices
                 )
                 if unread_human:

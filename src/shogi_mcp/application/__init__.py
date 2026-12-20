@@ -33,6 +33,7 @@ from shogi_mcp.application.coaching import (
     SupportPolicy,
     get_support_policy,
 )
+from shogi_mcp.application.coaching_coordinator import DEFAULT_BOT_MIN_MOVE_DELAY_SEC
 from shogi_mcp.application.coaching_settings import (
     COACHING_SETTINGS_FILENAME,
     DEFAULT_COACH_STRENGTH_LEVEL,
@@ -116,6 +117,7 @@ __all__ = [
     "COACHING_SETTINGS_FILENAME",
     "CUSTOM_ASSETS_DIRNAME",
     "DEFAULT_BGM_VOLUME",
+    "DEFAULT_BOT_MIN_MOVE_DELAY_SEC",
     "DEFAULT_COACH_STRENGTH_LEVEL",
     "DEFAULT_HINT_SCORE_GAP_CP",
     "DEFAULT_MAX_REVIEW_HIGHLIGHTS",

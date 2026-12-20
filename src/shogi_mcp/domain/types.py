@@ -332,10 +332,16 @@ class GameResult:
 
 @dataclass(frozen=True)
 class ChatMessage:
-    """対局中の対話メッセージ (CN-DOM-INV-005)."""
+    """対局中の対話メッセージおよび操作システム記録 (CN-DOM-INV-005)."""
 
     sender: Participant
     text: str
     timestamp: datetime
     move_usi: str | None = None
     move_ja: str | None = None
+    system_kind: str | None = None
+
+    @property
+    def is_system(self) -> bool:
+        """会話吹き出しではなくシステム操作記録（待った等）であれば True を返す."""
+        return self.system_kind is not None

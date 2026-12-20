@@ -98,6 +98,7 @@ def _emit_undo_events_locked(
     *,
     undone_moves: int,
     from_blunder_undo: bool,
+    system_message: ChatMessage | None = None,
 ) -> GameSnapshot:
     payload = build_move_undone_payload(
         undone_moves=undone_moves,
@@ -107,7 +108,16 @@ def _emit_undo_events_locked(
     svc._coaching.enqueue_event(CoachingEventType.MOVE_UNDONE, payload)
     svc._revision += 1
     snap = svc._build_snapshot_locked()
-    svc._enqueue_locked(
+    events: list[GameEvent] = []
+    if system_message is not None:
+        events.append(
+            GameEvent(
+                GameEventKind.CHAT_ADDED,
+                snap,
+                chat_message=system_message,
+            )
+        )
+    events.extend(
         [
             GameEvent(
                 GameEventKind.MOVE_UNDONE,
@@ -118,8 +128,32 @@ def _emit_undo_events_locked(
             GameEvent(GameEventKind.COACHING_UPDATED, snap),
         ]
     )
+    svc._enqueue_locked(events)
     svc._turn_cond.notify_all()
     return snap
+
+
+def _append_undo_system_chat_locked(
+    svc: GameApplicationService,
+    *,
+    text: str,
+    system_kind: str,
+    move_usi: str | None = None,
+    move_ja: str | None = None,
+) -> ChatMessage:
+    chat_index = len(svc._chat_messages)
+    msg = ChatMessage(
+        sender=Participant.HUMAN,
+        text=text,
+        timestamp=datetime.now(UTC),
+        move_usi=move_usi,
+        move_ja=move_ja,
+        system_kind=system_kind,
+    )
+    svc._chat_messages.append(msg)
+    if svc._agent_seen_chat_index == chat_index:
+        svc._agent_seen_chat_index = len(svc._chat_messages)
+    return msg
 
 
 def undo_pending_blunder(svc: GameApplicationService) -> GameSnapshot:
@@ -144,7 +178,19 @@ def undo_pending_blunder(svc: GameApplicationService) -> GameSnapshot:
                 score_swing_cp=blunder.score_drop_cp,
             )
         )
-        snap = _emit_undo_events_locked(svc, undone_moves=1, from_blunder_undo=True)
+        sys_msg = _append_undo_system_chat_locked(
+            svc,
+            text=f"ちょっと待った！でやり直しました（{blunder.played_move_ja}）",
+            system_kind="blunder_undo",
+            move_usi=blunder.played_move_usi,
+            move_ja=blunder.played_move_ja,
+        )
+        snap = _emit_undo_events_locked(
+            svc,
+            undone_moves=1,
+            from_blunder_undo=True,
+            system_message=sys_msg,
+        )
 
     svc.cancel_engine_analysis()
     svc._drain_events()
@@ -337,7 +383,17 @@ def undo_last_human_turn(svc: GameApplicationService) -> GameSnapshot:
             svc._coaching.last_bot_move_ja = None
 
         svc._coaching.stats = svc._coaching.stats.with_increment(undo=1)
-        snap = _emit_undo_events_locked(svc, undone_moves=undone_count, from_blunder_undo=False)
+        sys_msg = _append_undo_system_chat_locked(
+            svc,
+            text=f"待ったを実行しました（{undone_count}手戻し）",
+            system_kind="undo",
+        )
+        snap = _emit_undo_events_locked(
+            svc,
+            undone_moves=undone_count,
+            from_blunder_undo=False,
+            system_message=sys_msg,
+        )
 
     svc.cancel_engine_analysis()
     svc._drain_events()

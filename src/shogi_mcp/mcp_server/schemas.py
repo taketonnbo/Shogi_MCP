@@ -380,13 +380,16 @@ def serialize_captured(captured: CapturedPieces) -> dict[str, int]:
 
 
 def serialize_chat_message(message: ChatMessage) -> dict[str, str]:
-    """対話メッセージを構造化辞書へ変換する."""
-    return {
+    """対話メッセージまたはシステム操作記録を構造化辞書へ変換する."""
+    data: dict[str, str] = {
         "sender": message.sender.value,
         "sender_ja": message.sender.display_ja,
         "text": message.text,
         "timestamp": message.timestamp.isoformat(),
     }
+    if message.system_kind is not None:
+        data["system_kind"] = message.system_kind
+    return data
 
 
 def serialize_strength_level(level: StrengthLevel) -> dict[str, str]:
