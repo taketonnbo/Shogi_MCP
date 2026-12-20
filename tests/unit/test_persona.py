@@ -37,40 +37,51 @@ def test_preset_personas_match_confirmed_profiles_and_separate_instructions() ->
     ]
 
     alice = get_preset_persona(PERSONA_ID_ALICE)
-    assert alice.display_name == "アリス"
-    assert alice.subtitle == "高飛車なお嬢様"
+    assert alice.display_name == "アリス・白鷺"
+    assert alice.subtitle == "名門・白鷺家の令嬢"
     assert alice.profile_text == (
-        "お金持ちの棋士の家に生まれ、蝶よ花よと育てられたことで、"
-        "高慢な態度と容赦ない指し筋が身についてしまった世間知らずのお嬢様。"
+        "大正ロマンの香り漂う名門・白鷺家の令嬢。"
+        "蝶よ花よと育てられたことで、高慢な態度と容赦ない指し筋が身についてしまった"
+        "世間知らずのお嬢様。和洋折衷の袴姿に扇子を携え、"
         "特にあなたのことを人一倍舐めている節がある。"
     )
     assert alice.has_roleplay_instruction
     assert alice.instruction_prompt != alice.profile_text
     assert "わたくし" in alice.instruction_prompt
+    assert "素直な賞賛" in alice.instruction_prompt
+    assert "【対局開始】" in alice.instruction_prompt
+    assert "【劣勢・敗北】" in alice.instruction_prompt
     assert not alice.is_custom
 
     sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
-    assert sebastian.display_name == "セバスチャン"
-    assert sebastian.subtitle == "老獪な執事"
+    assert sebastian.display_name == "セバスチャン・桐生"
+    assert sebastian.subtitle == "白鷺家の老執事"
     assert sebastian.profile_text == (
-        "名門の屋敷に長年仕え、数多の盤面と人間模様を見届けてきた老獪な執事。"
-        "物腰は柔らかく上品だが、相手の心理を静かに読み切る鋭い眼差しを持ち、"
-        "時折含みのある言葉であなたを試してくる。"
+        "名門・白鷺家に長年仕え、数多の盤面と人間模様を見届けてきた老執事。"
+        "物腰は柔らかく上品だが、相手の心理と緩手を静かに見抜く鋭い眼差しを持ち、"
+        "礼節を崩さぬまま時折真っ直ぐな直言であなたに盤面の厳しさを教えてくれる。"
     )
     assert sebastian.has_roleplay_instruction
     assert sebastian.instruction_prompt != sebastian.profile_text
+    assert "お世辞" in sebastian.instruction_prompt
+    assert "慇懃無礼" in sebastian.instruction_prompt
+    assert "【対局開始】" in sebastian.instruction_prompt
+    assert "【劣勢・敗北】" in sebastian.instruction_prompt
 
     kanade = get_preset_persona(PERSONA_ID_KANADE)
-    assert kanade.display_name == "かなで"
-    assert kanade.subtitle == "無口な少女"
+    assert kanade.display_name == "如月 かなで"
+    assert kanade.subtitle == "アリスのライバル"
     assert kanade.profile_text == (
-        "感情をほとんど表に出さず、静かに盤面と向き合い続けてきた無口な少女。"
-        "幼少期から将棋以外のことに興味を持てず、言葉数も極端に少ないため、友達はいなかった。"
-        "しかし、対局を重ねるうちに、危なっかしい将棋を指すあなたのことを"
-        "どうやら放っておけないらしく……"
+        "名門・白鷺家のアリスと好敵手として渡り合う無口な少女。"
+        "幼少期から将棋以外のことに興味を持てず、感情をほとんど表に出さないまま"
+        "静かに盤面と向き合い続けてきた。しかし、対局を重ねるうちに、"
+        "危なっかしい将棋を指すあなたのことをどうやら放っておけないらしく……"
     )
     assert kanade.has_roleplay_instruction
     assert kanade.instruction_prompt != kanade.profile_text
+    assert "クーデレ" in kanade.instruction_prompt
+    assert "【対局開始】" in kanade.instruction_prompt
+    assert "【劣勢・敗北】" in kanade.instruction_prompt
 
     default_p = get_default_persona()
     assert default_p.persona_id == PERSONA_ID_DEFAULT

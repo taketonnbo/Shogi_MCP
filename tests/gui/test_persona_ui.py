@@ -536,7 +536,7 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
     panel.persona_icon_clicked.connect(_on_clicked)
 
     # AI 発言 0 件の段階でもヘッダーからクリック可能
-    assert panel.header_persona_button.text() == "アリス"
+    assert panel.header_persona_button.text() == "アリス・白鷺"
     assert not panel.header_persona_button.icon().isNull()
     qtbot.mouseClick(panel.header_persona_button, Qt.MouseButton.LeftButton)
     assert clicked_count == 1
@@ -555,7 +555,7 @@ def test_chat_panel_shows_avatar_buttons_persona_name_and_header_click(
         )
     )
     assert len(panel.agent_avatar_buttons) == 1
-    assert panel.bubbles[1].sender_label.text() == "アリス"
+    assert panel.bubbles[1].sender_label.text() == "アリス・白鷺"
     assert not panel.agent_avatar_buttons[0].icon().isNull()
     qtbot.mouseClick(panel.agent_avatar_buttons[0], Qt.MouseButton.LeftButton)
     assert clicked_count == 2
