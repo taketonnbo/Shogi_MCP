@@ -256,6 +256,8 @@ class BlunderBannerWidget(QFrame):
 class ChanceBannerWidget(QFrame):
     """好機検知時に表示する非ブロッキング「✨ チャンス到来！」バナー (CN-COACH-006)."""
 
+    dismissed = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setProperty("panelRole", "chanceBanner")
@@ -278,10 +280,15 @@ class ChanceBannerWidget(QFrame):
         self.dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_button.setToolTip("バナーを閉じる")
         self.dismiss_button.setFixedWidth(26)
-        self.dismiss_button.clicked.connect(self.clear_notice)
+        self.dismiss_button.clicked.connect(self._on_dismiss_clicked)
         layout.addWidget(self.dismiss_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.setVisible(False)
+
+    def _on_dismiss_clicked(self) -> None:
+        """ユーザーが「×」で閉じた際に非表示化し `dismissed` シグナルを発火する."""
+        self.clear_notice()
+        self.dismissed.emit()
 
     def show_notice(self, notice: ChanceNotice) -> None:
         """ネタバレなしの好機要約を表示する."""

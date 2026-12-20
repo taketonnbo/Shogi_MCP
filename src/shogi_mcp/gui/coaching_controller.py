@@ -16,6 +16,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 
 from shogi_mcp.application import (
     BlunderWarning,
+    ChanceNotice,
     GameApplicationService,
     GameSnapshot,
     HintStage,
@@ -54,7 +55,7 @@ def resolve_coaching_turn_status(snapshot: GameSnapshot) -> tuple[str, str] | No
 class CoachingUiController(QObject):
     """コーチング UI ウィジェット群と `GameApplicationService` を橋渡しするコントローラ."""
 
-    _worker_done = Signal(str, bool)
+    _worker_done = Signal(int, str, bool)
 
     def __init__(
         self,
@@ -87,9 +88,12 @@ class CoachingUiController(QObject):
 
         self._busy = False
         self._closed = False
+        self._action_generation = 0
         self._last_bot_error_message: str | None = None
+        self._dismissed_chance_key: tuple[int, int, ChanceNotice] | None = None
         self._current_snapshot: GameSnapshot | None = None
 
+        self._chance_banner.dismissed.connect(self._on_chance_banner_dismissed)
         self._worker_done.connect(self._on_worker_done, Qt.ConnectionType.QueuedConnection)
 
     @property
@@ -98,12 +102,31 @@ class CoachingUiController(QObject):
         return self._busy
 
     def reset_for_new_game(self) -> None:
-        """新規対局開始時にエラー重複抑止キャッシュを初期化する."""
+        """新規対局開始時に世代番号を更新し非同期ロック・通知抑止キャッシュを初期化する."""
+        self._action_generation += 1
+        self._busy = False
         self._last_bot_error_message = None
+        self._dismissed_chance_key = None
 
     def shutdown(self) -> None:
-        """終了後のシグナル送信を抑止する."""
+        """終了後のシグナル送信および遅延スロット実行を抑止する."""
         self._closed = True
+        self._action_generation += 1
+        self._busy = False
+
+    def _on_chance_banner_dismissed(self) -> None:
+        """現在手番の「チャンス到来！」通知を閉じ済みとして記録し再表示を抑止する."""
+        snap = self._current_snapshot
+        if (
+            snap is not None
+            and snap.coaching_state is not None
+            and snap.coaching_state.chance_notice is not None
+        ):
+            self._dismissed_chance_key = (
+                snap.game_id,
+                len(snap.move_history),
+                snap.coaching_state.chance_notice,
+            )
 
     def sync_ui(self, snapshot: GameSnapshot) -> None:
         """最新スナップショットに合わせてコーチング専用 UI と盤面オーバーレイを同期する."""
@@ -137,13 +160,20 @@ class CoachingUiController(QObject):
         )
 
         # バナー表示: 大悪手保留を最優先し、保留解除時のみ好機バナーを表示
+        if cs.chance_notice is None:
+            self._dismissed_chance_key = None
+
         if cs.pending_blunder is not None and not snapshot.is_finished:
             self._blunder_banner.show_warning(cs.pending_blunder)
             self._chance_banner.clear_notice()
         else:
             self._blunder_banner.clear_warning()
             if cs.chance_notice is not None and not snapshot.is_finished:
-                self._chance_banner.show_notice(cs.chance_notice)
+                notice_key = (snapshot.game_id, len(snapshot.move_history), cs.chance_notice)
+                if self._dismissed_chance_key == notice_key:
+                    self._chance_banner.clear_notice()
+                else:
+                    self._chance_banner.show_notice(cs.chance_notice)
             else:
                 self._chance_banner.clear_notice()
 
@@ -183,6 +213,8 @@ class CoachingUiController(QObject):
         """エンジン解析を伴う操作を非ブロッキングにバックグラウンド実行する."""
         if self._busy or self._closed:
             return
+        self._action_generation += 1
+        generation = self._action_generation
         self._busy = True
         self.refresh_action_bar(self._current_snapshot)
 
@@ -199,7 +231,7 @@ class CoachingUiController(QObject):
                 err_msg = "コーチング処理の実行中にエラーが発生しました。"
             if not self._closed:
                 with contextlib.suppress(RuntimeError):
-                    self._worker_done.emit(err_msg, is_shogi_err)
+                    self._worker_done.emit(generation, err_msg, is_shogi_err)
 
         threading.Thread(
             target=_worker,
@@ -207,8 +239,10 @@ class CoachingUiController(QObject):
             daemon=True,
         ).start()
 
-    def _on_worker_done(self, error_message: str, is_shogi_error: bool) -> None:
+    def _on_worker_done(self, generation: int, error_message: str, is_shogi_error: bool) -> None:
         """非同期操作の完了をメインスレッドで受け取りボタン状態を再同期する."""
+        if self._closed or generation != self._action_generation:
+            return
         self._busy = False
         if error_message:
             if is_shogi_error:
