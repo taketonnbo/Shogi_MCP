@@ -62,6 +62,8 @@ class ShogiBoardWidget(QFrame):
 
     move_requested = Signal(object)
     selection_cleared = Signal()
+    piece_selected = Signal()
+    invalid_action = Signal()
 
     def __init__(
         self,
@@ -308,6 +310,7 @@ class ShogiBoardWidget(QFrame):
     def _handle_square_click(self, sq: Square) -> None:
         if not self._can_human_act():
             # エージェント応答待ち中・終局後は盤面操作による着手を一切受け付けない (CN-PLAY-INV-001)
+            self.invalid_action.emit()
             return
         assert self._snapshot is not None
 
@@ -373,10 +376,13 @@ class ShogiBoardWidget(QFrame):
                 m.to_square for m in self._snapshot.legal_moves if m.from_square == sq
             }
             self.selection_cleared.emit()
+            self.piece_selected.emit()
             self.update()
             return
 
-        # 4. それ以外のマスをクリックした場合は選択解除
+        # 4. 選択中に移動不可マスを押下した場合は不正操作通知を出したうえで選択解除
+        if self._selected_square is not None or self._selected_drop is not None:
+            self.invalid_action.emit()
         self.clear_selection()
         self.selection_cleared.emit()
 

@@ -37,6 +37,8 @@ class HomeView(QWidget):
     start_game_requested = Signal(object)
     resume_game_requested = Signal()
     open_mcp_settings_requested = Signal()
+    open_audio_settings_requested = Signal()
+    toggle_mute_requested = Signal()
     persona_settings_changed = Signal(object)
     strength_level_changed = Signal(object)
 
@@ -75,6 +77,21 @@ class HomeView(QWidget):
         self.header_title_label.setProperty("labelRole", "sectionTitle")
         header_layout.addWidget(self.header_title_label)
         header_layout.addStretch(1)
+
+        self.audio_mute_button = QPushButton("🔊", header)
+        self.audio_mute_button.setProperty("btnRole", "audioMute")
+        self.audio_mute_button.setProperty("muted", "false")
+        self.audio_mute_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.audio_mute_button.setToolTip("音声をミュート")
+        self.audio_mute_button.setAccessibleName("音声をミュート")
+        self.audio_mute_button.clicked.connect(self.toggle_mute_requested.emit)
+        header_layout.addWidget(self.audio_mute_button)
+
+        self.audio_settings_button = QPushButton("音声設定", header)
+        self.audio_settings_button.setProperty("btnRole", "ghost")
+        self.audio_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.audio_settings_button.clicked.connect(self.open_audio_settings_requested.emit)
+        header_layout.addWidget(self.audio_settings_button)
 
         self.mcp_badge = McpStatusBadge(mcp_info, header)
         self.mcp_badge.clicked.connect(self.open_mcp_settings_requested.emit)
@@ -288,6 +305,15 @@ class HomeView(QWidget):
         self.gote_card.setProperty("selected", "true" if turn is Turn.GOTE else "false")
         refresh_widget_style(self.sente_card)
         refresh_widget_style(self.gote_card)
+
+    def set_audio_muted(self, muted: bool) -> None:
+        """ヘッダーのクイックミュートボタン表示を最新のミュート状態へ同期する."""
+        self.audio_mute_button.setText("🔇" if muted else "🔊")
+        self.audio_mute_button.setProperty("muted", "true" if muted else "false")
+        tooltip = "音声ミュートを解除" if muted else "音声をミュート"
+        self.audio_mute_button.setToolTip(tooltip)
+        self.audio_mute_button.setAccessibleName(tooltip)
+        refresh_widget_style(self.audio_mute_button)
 
     def set_has_active_game(self, has_active: bool, *, summary: str | None = None) -> None:
         """進行中対局の有無に応じて「進行中の対局に戻る」ボタンの表示を切り替える."""
