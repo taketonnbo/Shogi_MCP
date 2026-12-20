@@ -1020,6 +1020,7 @@ class ShogiMainWindow(QMainWindow):
         """進行中の対局を破棄せず対局画面へ復帰する."""
         if not self._has_resumable_game():
             return
+        self._voice_controller.cancel()
         self._game_session_started = True
         self.show_game_view()
 
@@ -1216,7 +1217,9 @@ class ShogiMainWindow(QMainWindow):
             pending_dialog.persona_selector.voice_preview_requested.connect(
                 self._on_voice_preview_requested
             )
-            if pending_dialog.exec() != NewGameDialog.DialogCode.Accepted:
+            dialog_result = pending_dialog.exec()
+            self._voice_controller.cancel()
+            if dialog_result != NewGameDialog.DialogCode.Accepted:
                 return
             chosen_turn = pending_dialog.selected_human_turn
         if chosen_turn is None:
@@ -1354,7 +1357,10 @@ class ShogiMainWindow(QMainWindow):
         self.flush_pending_audio_save()
         self._bridge.dispose()
         self.check_cutin_overlay.shutdown()
-        self._voice_controller.shutdown()
+        try:
+            self._voice_controller.shutdown()
+        except Exception:
+            logger.exception("VoiceController 終了処理でエラーが発生しました。")
         self._audio_manager.shutdown()
         if not self._closed_once:
             self._closed_once = True
