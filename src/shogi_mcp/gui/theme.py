@@ -1071,6 +1071,8 @@ def build_app_stylesheet() -> str:
         border-color: {t["border-default"]};
     }}
 
+    /* QCheckBox は Qt ネイティブのチェックマーク描画を活かし（外部アセット非依存）、
+       :checked / :checked:disabled の視認性を維持しつつ文字色・余白を和モダンへ調整 */
     QCheckBox {{
         color: {t["text-primary"]};
         spacing: 6px;
@@ -1078,25 +1080,6 @@ def build_app_stylesheet() -> str:
     }}
     QCheckBox:disabled {{
         color: {t["text-disabled"]};
-    }}
-    QCheckBox::indicator {{
-        width: 16px;
-        height: 16px;
-        border-radius: 4px;
-        border: 1px solid {t["border-strong"]};
-        background-color: {t["surface-panel"]};
-    }}
-    QCheckBox::indicator:hover {{
-        border-color: {t["accent-primary"]};
-        background-color: {t["accent-primary-soft"]};
-    }}
-    QCheckBox::indicator:checked {{
-        background-color: {t["accent-primary"]};
-        border-color: {t["accent-primary-pressed"]};
-    }}
-    QCheckBox::indicator:disabled {{
-        background-color: {t["surface-disabled"]};
-        border-color: {t["border-default"]};
     }}
 
     /* 持ち駒ミニ五角形駒ボタン（選択中 × ホバー分離） */
