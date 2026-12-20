@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from shogi_mcp.application import (
+    AudioSettings,
     BoardArrow,
     BoardHighlight,
     CandidateMove,
+    CoachingSettingsStore,
     EngineAnalysisResult,
     GameApplicationService,
     HintStage,
@@ -20,6 +25,7 @@ from shogi_mcp.application import (
 )
 from shogi_mcp.domain import (
     GameMode,
+    Participant,
     PieceType,
     Position,
     Square,
@@ -30,6 +36,7 @@ from shogi_mcp.domain import (
 from shogi_mcp.gui import (
     COACHING_QUICK_QUESTIONS,
     THEME_TOKENS,
+    GameSignalBridge,
     HomeStartConfig,
     HomeView,
     ShogiBoardWidget,
@@ -37,8 +44,10 @@ from shogi_mcp.gui import (
     build_app_stylesheet,
     overlay_role_tokens,
 )
+from shogi_mcp.gui.audio_manager import SE_MOVE_NORMAL
 
 _FORBIDDEN_MODE_BADGE_WORDS = ("既存", "おすすめ", "推奨", "NEW")
+_FORBIDDEN_BLUNDER_CAUSE_LABELS = ("タダ取り", "王手放置", "大駒損", "駒損確定")
 
 
 _AnalysisHandler = Callable[[Position, StrengthLevel, int], EngineAnalysisResult]
@@ -64,6 +73,10 @@ def _make_candidate(
 
 def _current_mode(home: HomeView) -> GameMode:
     return home.selected_game_mode
+
+
+def _current_freq(window: ShogiMainWindow) -> SupportFrequency:
+    return window.support_frequency
 
 
 class _ScriptedAnalyzer:
@@ -402,6 +415,236 @@ def test_coaching_mode_ui_hint_cycle_and_normal_mode_non_regression(qtbot: Any) 
                 assert not window.coaching_action_bar.hint_summary_frame.isVisible()
                 assert window.board_widget.coaching_highlights == ()
                 assert window.board_widget.coaching_arrows == ()
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_blunder_banner_undo_and_confirm_and_chance_banner(qtbot: Any) -> None:
+    """大悪手保留（「ちょっと待った！」）のやり直し／そのまま指す、および好機バナーを検証."""
+    trigger_chance = {"enabled": False}
+
+    def handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        # 初期局面（人間手番・move_number=0）: 人間 +100、最善は 7g7f
+        if position.turn is Turn.SENTE and position.move_number == 0:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="7g7f",
+                candidates=(_make_candidate(rank=1, move_usi="7g7f", score_cp=100),),
+            )
+        # 1 手目 9g9f 後の相手手番（move_number=1）: 相手 +650（人間 -750 ロスで大悪手発動）
+        if position.turn is Turn.GOTE and position.move_number == 1:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="3c3d",
+                candidates=(_make_candidate(rank=1, move_usi="3c3d", score_cp=650),),
+            )
+        # BOT 着手後の人間手番（move_number=2）: 人間 +500（大幅好転でチャンス到来発動）
+        if trigger_chance["enabled"] and position.turn is Turn.SENTE and position.move_number == 2:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="7g7f",
+                candidates=(_make_candidate(rank=1, move_usi="7g7f", score_cp=500),),
+            )
+        return _default_legal_handler(position, strength_level, 1)
+
+    analyzer = _ScriptedAnalyzer(handler)
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.NORMAL,
+        engine_analyzer=analyzer,
+    )
+    bridge = GameSignalBridge(service)
+    blunder_signals: list[object] = []
+    undone_signals: list[object] = []
+    bridge.blunder_detected.connect(blunder_signals.append)
+    bridge.move_undone.connect(undone_signals.append)
+
+    window = ShogiMainWindow(service, confirm_callback=lambda _p, _t, _m: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 悪手（9g9f）を指す → 「ちょっと待った！」保留＋赤点線矢印表示
+        service.apply_move(Participant.HUMAN, "9g9f")
+        qtbot.waitUntil(lambda: window.blunder_banner.isVisible(), timeout=3000)
+
+        assert window.turn_status_label.property("statusRole") == "blunder_hold"
+        assert "ちょっと待った！" in window.blunder_banner.title_label.text()
+        detail = window.blunder_banner.detail_label.text()
+        for forbidden in _FORBIDDEN_BLUNDER_CAUSE_LABELS:
+            assert forbidden not in detail
+        assert len(window.board_widget.coaching_arrows) == 1
+        assert window.board_widget.coaching_arrows[0].role is OverlayRole.DANGER
+        assert window.board_widget.coaching_arrows[0].dashed is True
+        assert len(blunder_signals) >= 1
+
+        # 保留中は盤面クリック着手を拒否する (CN-PLAY-INV-001)
+        qtbot.mouseClick(
+            window.board_widget,
+            Qt.MouseButton.LeftButton,
+            pos=window.board_widget.square_center(Square(file=7, rank=7)),
+        )
+        assert window.board_widget.selected_square is None
+
+        # 「↩ やり直す」で 1 手巻き戻し・バナーと赤矢印を消去
+        qtbot.mouseClick(window.blunder_banner.undo_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: not window.blunder_banner.isVisible(), timeout=3000)
+        assert len(service.get_snapshot().move_history) == 0
+        assert len(window.board_widget.coaching_arrows) == 0
+        qtbot.waitUntil(lambda: len(undone_signals) >= 1, timeout=2000)
+
+        # 再度 9g9f → 「そのまま指す」確定 → BOT が 3c3d を応手 → チャンスバナー表示
+        trigger_chance["enabled"] = True
+        service.apply_move(Participant.HUMAN, "9g9f")
+        qtbot.waitUntil(lambda: window.blunder_banner.isVisible(), timeout=3000)
+
+        qtbot.mouseClick(window.blunder_banner.confirm_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(service.get_snapshot().move_history) == 2, timeout=3000)
+        qtbot.waitUntil(
+            lambda: (
+                not window.blunder_banner.isVisible()
+                and window.chance_banner.isVisible()
+                and service.get_snapshot().current_participant is Participant.HUMAN
+            ),
+            timeout=3000,
+        )
+        assert "チャンス到来！" in window.chance_banner.title_label.text()
+    finally:
+        bridge.dispose()
+        window.close()
+        service.shutdown()
+
+
+def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """頻度非破壊切替＆永続化・クイック質問・1手おまかせ・待った・音声連動・再戦APIを検証."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    analyzer = _ScriptedAnalyzer(_default_legal_handler)
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        coaching_settings_store=store,
+        engine_analyzer=analyzer,
+    )
+    mock_audio = MagicMock()
+    mock_audio.settings = AudioSettings()
+    mock_audio.is_voice_playing = False
+    mock_audio.voice_started = MagicMock()
+    mock_audio.voice_finished = MagicMock()
+
+    mock_voice = MagicMock()
+    mock_voice.has_pending_chunks = False
+    mock_voice.speak.return_value = 1
+
+    window = ShogiMainWindow(
+        service,
+        audio_manager=mock_audio,
+        voice_controller=mock_voice,
+        confirm_callback=lambda _p, _t, _m: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 1. 「✨ 1手おまかせ」で人間手＋BOT応手が自動進行し SE が鳴る
+        qtbot.mouseClick(window.coaching_action_bar.proxy_move_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2
+                and service.get_snapshot().current_participant is Participant.HUMAN
+                and not window._coaching_controller.is_busy
+            ),
+            timeout=3000,
+        )
+        se_calls = [call.args[0] for call in mock_audio.play_se.call_args_list]
+        assert SE_MOVE_NORMAL in se_calls
+
+        # 2. クイック質問チップ: 「次に何を目指す？」でチャット送信、コーチ返答で TTS 読み上げ
+        chip_next = window.chat_panel.quick_question_buttons[1]
+        assert chip_next.text() == "次に何を目指す？"
+        qtbot.mouseClick(chip_next, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=2000)
+        assert window.chat_panel.messages[0].text == "次に何を目指す？"
+
+        service.send_chat(Participant.AGENT, "まずは飛車先の歩を伸ばす形を目指しましょう。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=2000)
+        assert mock_voice.speak.called
+
+        # 「？ 相手の狙いは」ボタンと「相手の狙いは？」クイックチップで INTENT_QUESTION を発行
+        assert window.coaching_action_bar.intent_button.isEnabled()
+        qtbot.mouseClick(window.coaching_action_bar.intent_button, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        chip_intent = window.chat_panel.quick_question_buttons[0]
+        assert chip_intent.text() == "相手の狙いは？"
+        qtbot.mouseClick(chip_intent, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        # 相手の狙い質問は構造化イベント経由とし、チャット重複追記しないこと
+        assert len(window.chat_panel.messages) == 2
+
+        # 3. サポート頻度切替（非破壊＋永続化＋チャットチップ＋ブリッジ同期: CN-COACH-006）
+        freq_signals: list[object] = []
+        coaching_signals: list[object] = []
+        hint_signals: list[object] = []
+        bridge = GameSignalBridge(service)
+        bridge.support_frequency_changed.connect(freq_signals.append)
+        bridge.coaching_updated.connect(coaching_signals.append)
+        bridge.hint_updated.connect(hint_signals.append)
+        try:
+            snap_before = service.get_snapshot()
+            qtbot.mouseClick(
+                window.coaching_action_bar.frequency_selector.button_for(SupportFrequency.HIGH),
+                Qt.MouseButton.LeftButton,
+            )
+            qtbot.waitUntil(lambda: len(freq_signals) >= 1, timeout=2000)
+            assert freq_signals[-1] is SupportFrequency.HIGH
+            assert _current_freq(window) is SupportFrequency.HIGH
+            assert window.home_view.selected_support_frequency is SupportFrequency.HIGH
+            assert window.chat_panel.coach_frequency_chip.text() == SupportFrequency.HIGH.summary_ja
+            assert store.load().support_frequency is SupportFrequency.HIGH
+
+            snap_after = service.get_snapshot()
+            assert snap_after.sfen == snap_before.sfen
+            assert snap_after.move_history == snap_before.move_history
+            assert snap_after.chat_messages == snap_before.chat_messages
+
+            # ヒント更新のブリッジシグナル配信確認
+            service.set_hint_stage(HintStage.STRATEGY)
+            qtbot.waitUntil(lambda: len(hint_signals) >= 1, timeout=2000)
+            service.set_hint_stage(HintStage.OFF)
+
+            # 4. 「↩ 待った」で直前の人間手番（0 手目）へ安全巻き戻し (CN-COACH-007)
+            assert window.coaching_action_bar.undo_button.isEnabled()
+            qtbot.mouseClick(window.coaching_action_bar.undo_button, Qt.MouseButton.LeftButton)
+            qtbot.waitUntil(lambda: len(service.get_snapshot().move_history) == 0, timeout=2000)
+            qtbot.waitUntil(lambda: len(coaching_signals) >= 1, timeout=2000)
+            assert service.get_snapshot().current_participant is Participant.HUMAN
+        finally:
+            bridge.dispose()
+
+        # 5. 後続 #152 向け再戦 API（ヒント控えめ＆次レベル BOT）の動作検証
+        rematch_snap = window.start_coaching_rematch(
+            support_frequency=SupportFrequency.LOW,
+            strength_level=StrengthLevel.MATSU,
+            human_turn=Turn.SENTE,
+        )
+        assert rematch_snap is not None
+        assert rematch_snap.game_mode is GameMode.COACHING
+        assert rematch_snap.support_frequency is SupportFrequency.LOW
+        assert rematch_snap.strength_level is StrengthLevel.MATSU
+        assert _current_freq(window) is SupportFrequency.LOW
+        assert window.strength_level is StrengthLevel.MATSU
     finally:
         window.close()
         service.shutdown()
