@@ -32,10 +32,24 @@ from shogi_mcp.gui.bridge import (
     McpConnectionSignalBridge,
 )
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
-from shogi_mcp.gui.chat_panel import ChatBubbleCard, ChatFontSize, ChatInputEdit, ChatPanel
+from shogi_mcp.gui.chat_panel import (
+    COACHING_QUICK_QUESTIONS,
+    ChatBubbleCard,
+    ChatFontSize,
+    ChatInputEdit,
+    ChatPanel,
+)
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
+from shogi_mcp.gui.coaching_controller import CoachingUiController, resolve_coaching_turn_status
+from shogi_mcp.gui.coaching_widgets import (
+    BlunderBannerWidget,
+    BotOpponentBar,
+    ChanceBannerWidget,
+    CoachingActionBar,
+    SupportFrequencySelectorWidget,
+)
 from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
-from shogi_mcp.gui.home_view import HomeView
+from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
     NewGameChooser,
@@ -65,7 +79,12 @@ from shogi_mcp.gui.persona_selector_widget import (
 from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
-from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
+from shogi_mcp.gui.theme import (
+    THEME_TOKENS,
+    build_app_stylesheet,
+    overlay_role_tokens,
+    token_color,
+)
 from shogi_mcp.gui.voice_controller import VoiceController
 
 __all__ = [
@@ -79,6 +98,12 @@ __all__ = [
     "BGM_TRACK_MATCH_NORMAL",
     "BGM_TRACK_RESULT_LOSE",
     "BGM_TRACK_RESULT_WIN",
+    "BlunderBannerWidget",
+    "BotOpponentBar",
+    "COACHING_QUICK_QUESTIONS",
+    "ChanceBannerWidget",
+    "CoachingActionBar",
+    "CoachingUiController",
     "DEFAULT_DUCK_RATIO",
     "SE_CHAT_RECEIVE",
     "SE_CHECK",
@@ -104,6 +129,7 @@ __all__ = [
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
+    "HomeStartConfig",
     "HomeView",
     "ImageFilePicker",
     "McpConnectionDialog",
@@ -121,6 +147,7 @@ __all__ = [
     "ShogiBoardWidget",
     "ShogiMainWindow",
     "StrengthSelectorWidget",
+    "SupportFrequencySelectorWidget",
     "THEME_TOKENS",
     "VoiceController",
     "build_app_stylesheet",
@@ -130,8 +157,10 @@ __all__ = [
     "format_game_result_ja",
     "format_overlay_headline_ja",
     "has_audio_output_device",
+    "overlay_role_tokens",
     "qimage_to_png_bytes",
     "render_circular_avatar_image",
     "resolve_audio_assets_dir",
+    "resolve_coaching_turn_status",
     "token_color",
 ]
