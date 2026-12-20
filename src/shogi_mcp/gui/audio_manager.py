@@ -2,7 +2,7 @@
 
 - BGM チャンネル: ループ再生／ワンショット再生・フェード遷移・ボイス再生中ダッキング
 - SE チャンネル: `QSoundEffect` によるプリロード低遅延再生（9 種）
-- Voice チャンネル: WAV バイト列の一時ファイル経由再生・割り込み停止
+- Voice チャンネル: メモリバッファ（`QBuffer` + `setSourceDevice`）による低遅延再生・割り込み停止
 - 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）やアセット欠損時も例外を投げず
   安全にサイレント継続する（CN-AUD-006 / CN-AUD-INV-001 / CN-AUD-INV-004）。
 """
@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
 import sys
-import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QSoundEffect
 
 from shogi_mcp.application.audio_settings import AudioSettings
@@ -82,13 +80,6 @@ def has_audio_output_device() -> bool:
         return False
 
 
-def _remove_file_quietly(path: Path | None) -> None:
-    if path is None:
-        return
-    with contextlib.suppress(OSError):
-        path.unlink(missing_ok=True)
-
-
 class AudioManager(QObject):
     """BGM・効果音・キャラボイスの 3 チャンネルを統合管理する音声再生マネージャー."""
 
@@ -122,7 +113,8 @@ class AudioManager(QObject):
 
         self._is_ducking: bool = False
         self._is_voice_playing: bool = False
-        self._voice_temp_path: Path | None = None
+        self._voice_bytes: QByteArray | None = None
+        self._voice_buffer: QBuffer | None = None
         self._bgm_output_volume: float = self._compute_bgm_output_volume()
 
         self._bgm_player: QMediaPlayer | None = None
@@ -464,15 +456,18 @@ class AudioManager(QObject):
         if self._voice_player is None or self._voice_output is None:
             return False
 
-        tmp_path: Path | None = None
+        buf: QBuffer | None = None
         try:
-            fd, tmp_name = tempfile.mkstemp(prefix="shogi_mcp_voice_", suffix=".wav")
-            tmp_path = Path(tmp_name)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(wav_bytes)
-            self._voice_temp_path = tmp_path
+            data = QByteArray(wav_bytes)
+            buf = QBuffer(self)
+            buf.setData(data)
+            if not buf.open(QIODevice.OpenModeFlag.ReadOnly):
+                raise RuntimeError("音声メモリバッファを開けませんでした。")
+            self._voice_bytes = data
+            self._voice_buffer = buf
             self._voice_output.setVolume(self._settings.effective_voice_volume)
-            self._voice_player.setSource(QUrl.fromLocalFile(str(tmp_path)))
+            # URL 末尾 .wav により Qt FFmpeg バックエンドへコンテナ形式を即時認識させる
+            self._voice_player.setSourceDevice(buf, QUrl("voice.wav"))
             self._is_voice_playing = True
             self.set_ducking(True)
             self._voice_player.play()
@@ -482,29 +477,42 @@ class AudioManager(QObject):
             return True
         except Exception as exc:
             logger.warning("キャラボイス再生に失敗したためスキップします: %s", exc)
-            self._voice_temp_path = None
-            _remove_file_quietly(tmp_path)
+            self._release_voice_buffer(buf)
+            self._voice_bytes = None
+            self._voice_buffer = None
             self._is_voice_playing = False
             self.set_ducking(False)
             return False
 
+    def _release_voice_buffer(self, buf: QBuffer | None) -> None:
+        if buf is None:
+            return
+        with contextlib.suppress(Exception):
+            if buf.isOpen():
+                buf.close()
+        with contextlib.suppress(RuntimeError):
+            buf.deleteLater()
+
     def _release_voice_resources(self, *, stop_player: bool) -> bool:
-        """Voice 再生状態・ソース URL・一時 WAV・ダッキングを一括解放する."""
+        """Voice 再生状態・ソース・メモリバッファ・ダッキングを一括解放する."""
         was_playing = self._is_voice_playing
         self._is_voice_playing = False
         if self._voice_player is not None:
             with contextlib.suppress(Exception):
                 if stop_player:
                     self._voice_player.stop()
+                # Windows Qt 6 FFmpeg バックエンドで setSourceDevice(None) がハングするため
+                # setSource(QUrl()) で安全にソースデバイスをデタッチする
                 self._voice_player.setSource(QUrl())
-        old_path = self._voice_temp_path
-        self._voice_temp_path = None
-        _remove_file_quietly(old_path)
+        old_buf = self._voice_buffer
+        self._voice_buffer = None
+        self._voice_bytes = None
+        self._release_voice_buffer(old_buf)
         self.set_ducking(False)
         return was_playing
 
     def stop_voice(self) -> None:
-        """再生中ボイスを即時停止し、一時ファイル削除とダッキング解除を行う."""
+        """再生中ボイスを即時停止し、メモリバッファ解放とダッキング解除を行う."""
         if self._release_voice_resources(stop_player=True):
             self.voice_finished.emit()
 
@@ -522,7 +530,7 @@ class AudioManager(QObject):
     # ------------------------------------------------------------------
 
     def shutdown(self) -> None:
-        """終了時に全チャンネルの再生停止・一時ファイル解放を行う (CN-AUD-INV-004)."""
+        """終了時に全チャンネルの再生停止・メモリバッファ解放を行う (CN-AUD-INV-004)."""
         if self._shutdown_called:
             return
         self._shutdown_called = True
