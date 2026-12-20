@@ -1,5 +1,27 @@
 """PySide6 デスクトップ UI 層."""
 
+from shogi_mcp.gui.audio_manager import (
+    BGM_FILES,
+    BGM_TRACK_HOME,
+    BGM_TRACK_MATCH_CLIMAX,
+    BGM_TRACK_MATCH_NORMAL,
+    BGM_TRACK_RESULT_LOSE,
+    BGM_TRACK_RESULT_WIN,
+    DEFAULT_DUCK_RATIO,
+    SE_CHAT_RECEIVE,
+    SE_CHECK,
+    SE_FILES,
+    SE_GAME_OVER,
+    SE_GAME_START,
+    SE_INVALID,
+    SE_MOVE_CAPTURE,
+    SE_MOVE_NORMAL,
+    SE_PROMOTE,
+    SE_SELECT,
+    AudioManager,
+    has_audio_output_device,
+    resolve_audio_assets_dir,
+)
 from shogi_mcp.gui.avatar_crop_dialog import AvatarCropCanvas, AvatarCropDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import (
@@ -44,8 +66,26 @@ from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
 
 __all__ = [
+    "AudioManager",
     "AvatarCropCanvas",
     "AvatarCropDialog",
+    "BGM_FILES",
+    "BGM_TRACK_HOME",
+    "BGM_TRACK_MATCH_CLIMAX",
+    "BGM_TRACK_MATCH_NORMAL",
+    "BGM_TRACK_RESULT_LOSE",
+    "BGM_TRACK_RESULT_WIN",
+    "DEFAULT_DUCK_RATIO",
+    "SE_CHAT_RECEIVE",
+    "SE_CHECK",
+    "SE_FILES",
+    "SE_GAME_OVER",
+    "SE_GAME_START",
+    "SE_INVALID",
+    "SE_MOVE_CAPTURE",
+    "SE_MOVE_NORMAL",
+    "SE_PROMOTE",
+    "SE_SELECT",
     "CapturedPiecesWidget",
     "ChatBubbleCard",
     "ChatFontSize",
@@ -83,7 +123,9 @@ __all__ = [
     "draw_shogi_piece",
     "format_game_result_ja",
     "format_overlay_headline_ja",
+    "has_audio_output_device",
     "qimage_to_png_bytes",
     "render_circular_avatar_image",
+    "resolve_audio_assets_dir",
     "token_color",
 ]
