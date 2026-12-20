@@ -80,6 +80,15 @@ def format_next_level_button_text(current: StrengthLevel) -> str:
     return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦 →"
 
 
+def format_next_level_button_tooltip(current: StrengthLevel) -> str:
+    """次レベル BOT 挑戦ボタンのツールチップ説明文を返す."""
+    if current is StrengthLevel.MATSU:
+        return f"最上位の「{StrengthLevel.MATSU.short_ja} BOT（上級）」ともう一度対局する"
+    nxt = next_bot_strength_level(current)
+    tier = "中級" if nxt is StrengthLevel.TAKE else "上級"
+    return f"1 段階強い「{nxt.short_ja} BOT（{tier}）」とコーチング対局を開始する"
+
+
 def format_coaching_overlay_headlines_ja(
     result: GameResult,
     *,
@@ -469,7 +478,7 @@ class GameOverOverlay(QWidget):
             "同じ強さの BOT と、サポート頻度「控えめ」で再戦する"
         )
         self.rematch_low_support_button.clicked.connect(self._on_rematch_low_support_clicked)
-        rematch_row.addWidget(self.rematch_low_support_button, 1)
+        rematch_row.addWidget(self.rematch_low_support_button, 2)
 
         self.rematch_next_level_button = QPushButton(
             format_next_level_button_text(DEFAULT_STRENGTH_LEVEL),
@@ -479,8 +488,11 @@ class GameOverOverlay(QWidget):
         self.rematch_next_level_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rematch_next_level_button.setMinimumHeight(38)
         self.rematch_next_level_button.setMinimumWidth(0)
+        self.rematch_next_level_button.setToolTip(
+            format_next_level_button_tooltip(DEFAULT_STRENGTH_LEVEL)
+        )
         self.rematch_next_level_button.clicked.connect(self._on_rematch_next_level_clicked)
-        rematch_row.addWidget(self.rematch_next_level_button, 1)
+        rematch_row.addWidget(self.rematch_next_level_button, 3)
         coaching_actions_layout.addLayout(rematch_row)
 
         nav_row = QHBoxLayout()
@@ -735,6 +747,9 @@ class GameOverOverlay(QWidget):
             self._populate_review_highlights(review_highlights)
             self.rematch_next_level_button.setText(
                 format_next_level_button_text(bot_strength_level)
+            )
+            self.rematch_next_level_button.setToolTip(
+                format_next_level_button_tooltip(bot_strength_level)
             )
         else:
             agent_name = None if resolved_persona.is_default else resolved_persona.display_name

@@ -1650,12 +1650,6 @@ def build_app_stylesheet() -> str:
         border-color: {t["border-default"]};
     }}
 
-    QScrollArea[scrollRole="overlayRightScroll"],
-    QScrollArea[scrollRole="overlayRightScroll"] > QWidget > QWidget {{
-        background-color: transparent;
-        border: none;
-    }}
-
     QFrame[panelRole="previewReturnBar"] {{
         background-color: {t["accent-primary-soft"]};
         border: 1px solid {t["status-connected-border"]};
