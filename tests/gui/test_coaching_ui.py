@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from shogi_mcp.application import (
     BoardArrow,
     BoardHighlight,
     CandidateMove,
+    CoachingSettings,
     CoachingSettingsStore,
     EngineAnalysisResult,
     GameApplicationService,
@@ -44,7 +46,7 @@ from shogi_mcp.gui import (
     build_app_stylesheet,
     overlay_role_tokens,
 )
-from shogi_mcp.gui.audio_manager import SE_MOVE_NORMAL
+from shogi_mcp.gui.audio_manager import SE_INVALID, SE_MOVE_NORMAL
 
 _FORBIDDEN_MODE_BADGE_WORDS = ("既存", "おすすめ", "推奨", "NEW")
 _FORBIDDEN_BLUNDER_CAUSE_LABELS = ("タダ取り", "王手放置", "大駒損", "駒損確定")
@@ -648,3 +650,283 @@ def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
     finally:
         window.close()
         service.shutdown()
+
+
+def test_coaching_worker_generation_guard_on_new_game_and_shutdown(qtbot: Any) -> None:
+    """ワーカー実行中の新規対局切替および shutdown 後の遅延通知破棄を検証する (CN-COACH-INV-006)."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        started.set()
+        release.wait(timeout=3.0)
+        return _default_legal_handler(position, strength_level, multi_pv)
+
+    analyzer = _ScriptedAnalyzer(blocking_handler)
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        engine_analyzer=analyzer,
+    )
+    mock_audio = MagicMock()
+    mock_audio.settings = AudioSettings()
+    mock_audio.is_voice_playing = False
+    mock_audio.voice_started = MagicMock()
+    mock_audio.voice_finished = MagicMock()
+    mock_voice = MagicMock()
+    mock_voice.has_pending_chunks = False
+
+    window = ShogiMainWindow(
+        service,
+        audio_manager=mock_audio,
+        voice_controller=mock_voice,
+        confirm_callback=lambda _p, _t, _m: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        # 1. 1手おまかせのワーカー稼働中に新規対局へ切り替えると即座にロック解除される
+        qtbot.mouseClick(window.coaching_action_bar.proxy_move_button, Qt.MouseButton.LeftButton)
+        assert started.wait(timeout=2.0)
+        assert window._coaching_controller.is_busy is True
+
+        new_snap = window.start_coaching_rematch(
+            support_frequency=SupportFrequency.NORMAL,
+            strength_level=StrengthLevel.TAKE,
+            human_turn=Turn.SENTE,
+        )
+        assert new_snap is not None
+        assert window._coaching_controller.is_busy is False
+        assert window.coaching_action_bar.hint_button.isEnabled()
+
+        # 旧ワーカーを解放しても古いエラー SE や旧世代エラーメッセージは適用されない
+        mock_audio.play_se.reset_mock()
+        release.set()
+        qtbot.wait(100)
+        QApplication.processEvents()
+        se_calls = [call.args[0] for call in mock_audio.play_se.call_args_list]
+        assert SE_INVALID not in se_calls
+        assert "中止" not in window.statusBar().currentMessage()
+
+        # 2. ワーカー稼働中に closeEvent -> shutdown() された後の遅延完了も安全に破棄される
+        started.clear()
+        release.clear()
+        qtbot.mouseClick(window.coaching_action_bar.hint_button, Qt.MouseButton.LeftButton)
+        assert started.wait(timeout=2.0)
+        mock_audio.play_se.reset_mock()
+        window.close()
+        release.set()
+        qtbot.wait(100)
+        QApplication.processEvents()
+        se_after_close = [call.args[0] for call in mock_audio.play_se.call_args_list]
+        assert SE_INVALID not in se_after_close
+    finally:
+        release.set()
+        window.close()
+        service.shutdown()
+
+
+def test_chance_banner_dismiss_stays_hidden_across_same_turn_updates(qtbot: Any) -> None:
+    """「✨ チャンス到来！」バナーを × で閉じた後、同一手番内の更新で再表示されないことを検証."""
+
+    def handler(
+        position: Position,
+        strength_level: StrengthLevel,
+        multi_pv: int,
+    ) -> EngineAnalysisResult:
+        del multi_pv
+        if position.turn is Turn.SENTE and position.move_number == 0:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="7g7f",
+                candidates=(_make_candidate(rank=1, move_usi="7g7f", score_cp=0),),
+            )
+        if position.turn is Turn.GOTE and position.move_number == 1:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="3c3d",
+                candidates=(_make_candidate(rank=1, move_usi="3c3d", score_cp=0),),
+            )
+        if position.turn is Turn.SENTE and position.move_number == 2:
+            return EngineAnalysisResult(
+                available=True,
+                strength_level=strength_level,
+                best_move="2g2f",
+                candidates=(_make_candidate(rank=1, move_usi="2g2f", score_cp=550),),
+            )
+        return _default_legal_handler(position, strength_level, 1)
+
+    service = GameApplicationService(
+        initial_game_mode=GameMode.COACHING,
+        initial_support_frequency=SupportFrequency.NORMAL,
+        engine_analyzer=_ScriptedAnalyzer(handler),
+    )
+    window = ShogiMainWindow(service, confirm_callback=lambda _p, _t, _m: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2
+                and window.chance_banner.isVisible()
+                and service.get_snapshot().current_participant is Participant.HUMAN
+            ),
+            timeout=3000,
+        )
+
+        # 「×」ボタンで閉じる
+        qtbot.mouseClick(window.chance_banner.dismiss_button, Qt.MouseButton.LeftButton)
+        assert not window.chance_banner.isVisible()
+
+        # 同一手番内でチャット送信・サポート頻度切替・段階ヒント更新を行っても再表示されない
+        service.send_chat(Participant.HUMAN, "攻め筋を考え中です。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=2000)
+        assert not window.chance_banner.isVisible()
+
+        service.set_support_frequency(SupportFrequency.HIGH)
+        QApplication.processEvents()
+        assert not window.chance_banner.isVisible()
+
+        service.set_hint_stage(HintStage.STRATEGY)
+        QApplication.processEvents()
+        assert not window.chance_banner.isVisible()
+
+        # 新規対局で同じ好機が再発生した際は再度表示される（閉じ済みキャッシュがリセットされる）
+        window.start_coaching_rematch(
+            support_frequency=SupportFrequency.NORMAL,
+            strength_level=StrengthLevel.TAKE,
+            human_turn=Turn.SENTE,
+        )
+        service.apply_move(Participant.HUMAN, "7g7f")
+        qtbot.waitUntil(
+            lambda: (
+                len(service.get_snapshot().move_history) == 2 and window.chance_banner.isVisible()
+            ),
+            timeout=3000,
+        )
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_preview_position_syncs_captured_pieces_and_restores_on_exit(qtbot: Any) -> None:
+    """プレビュー中に上下持ち駒がプレビュー局面へ同期され、解除で復元されることを検証."""
+    service = GameApplicationService(initial_game_mode=GameMode.NORMAL)
+    # 角交換（▲7六歩 △3四歩 ▲2二角成 △同銀）で双方に角の持ち駒を作る
+    service.apply_move(Participant.HUMAN, "7g7f")
+    service.apply_move(Participant.AGENT, "3c3d")
+    service.apply_move(Participant.HUMAN, "8h2b+")
+    service.apply_move(Participant.AGENT, "3a2b")
+
+    window = ShogiMainWindow(service, confirm_callback=lambda _p, _t, _m: True)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_game_view()
+
+    try:
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).count == 1
+        assert window.agent_captured_widget.button_for(PieceType.BISHOP).count == 1
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).isEnabled()
+
+        # 持ち駒が空の初期局面をプレビュー表示 → 上下駒台ともに 0 枚かつ操作不可になる
+        preview_pos = create_initial_position()
+        window.set_board_preview_position(preview_pos)
+        assert window.board_widget.is_preview_mode
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).count == 0
+        assert window.agent_captured_widget.button_for(PieceType.BISHOP).count == 0
+        assert not window.human_captured_widget.button_for(PieceType.BISHOP).isEnabled()
+
+        # プレビュー中のチャット追加（_apply_snapshot 再実行）でもプレビュー持ち駒が維持される
+        service.send_chat(Participant.HUMAN, "初手前の局面を確認中です。")
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=2000)
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).count == 0
+        assert window.agent_captured_widget.button_for(PieceType.BISHOP).count == 0
+
+        # プレビュー解除で現在局面の持ち駒（双方 角×1）と操作可否が復元される
+        window.set_board_preview_position(None)
+        assert not window.board_widget.is_preview_mode
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).count == 1
+        assert window.agent_captured_widget.button_for(PieceType.BISHOP).count == 1
+        assert window.human_captured_widget.button_for(PieceType.BISHOP).isEnabled()
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_main_entrypoint_wires_coaching_settings_store_for_persistence(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """`shogi_mcp.main.main()` が `CoachingSettingsStore` をサービスへ結線し復元・保存できること."""
+    import shogi_mcp.main as app_main
+    from shogi_mcp.application import (
+        AudioSettingsStore,
+        EngineSettingsStore,
+        PersonaSettingsStore,
+    )
+
+    coaching_store = CoachingSettingsStore(base_dir=tmp_path)
+    coaching_store.save(CoachingSettings(support_frequency=SupportFrequency.HIGH))
+
+    captured: dict[str, Any] = {}
+
+    class _DummyServer:
+        host = "127.0.0.1"
+        port = 8765
+        endpoint_url = "http://127.0.0.1:8765/mcp"
+
+        def __init__(self, service: GameApplicationService, **_kwargs: Any) -> None:
+            captured["service"] = service
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+        def get_connection_state(self) -> Any:
+            return MagicMock(
+                running=False,
+                agent_connected=False,
+                connected_client_name=None,
+                active_session_count=0,
+                last_activity_at=None,
+            )
+
+    class _DummyWindow:
+        def __init__(self, service: GameApplicationService, **_kwargs: Any) -> None:
+            captured["window_service"] = service
+
+        def show(self) -> None:
+            return None
+
+    def _fake_exec() -> int:
+        # 起動直後にサポート頻度が復元されており、変更するとローカルへ永続化されること
+        svc: GameApplicationService = captured["service"]
+        assert svc.get_support_frequency() is SupportFrequency.HIGH
+        svc.set_support_frequency(SupportFrequency.LOW)
+        return 0
+
+    monkeypatch.setattr(app_main, "PersonaSettingsStore", lambda: PersonaSettingsStore(tmp_path))
+    monkeypatch.setattr(app_main, "EngineSettingsStore", lambda: EngineSettingsStore(tmp_path))
+    monkeypatch.setattr(app_main, "AudioSettingsStore", lambda: AudioSettingsStore(tmp_path))
+    monkeypatch.setattr(app_main, "CoachingSettingsStore", lambda: coaching_store)
+    monkeypatch.setattr(app_main, "EmbeddedMcpServer", _DummyServer)
+    monkeypatch.setattr(app_main, "ShogiMainWindow", _DummyWindow)
+    monkeypatch.setattr(app_main, "AudioManager", lambda **_kw: MagicMock())
+    monkeypatch.setattr(qapp, "exec", _fake_exec)
+
+    exit_code = app_main.main(["--port", "0"])
+    assert exit_code == 0
+    assert coaching_store.load().support_frequency is SupportFrequency.LOW
