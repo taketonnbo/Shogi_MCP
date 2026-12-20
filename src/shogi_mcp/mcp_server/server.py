@@ -44,15 +44,19 @@ _SERVER_INSTRUCTIONS = (
     "`make_move` は呼ばず、`send_chat_message` でアプリ内へ返信した直後に即座に "
     "`wait_for_turn` を再呼び出しする。"
     "- `game_restarted`: 待機をやめてクライアント側へ返答せず、"
-    "`game_state.is_agent_turn` を確認する。"
-    "`true`（エージェント先手）なら初手を `make_move` で着手して直後に `wait_for_turn`、"
-    "`false`（人間先手）なら必要に応じ `send_chat_message` で挨拶したうえで即座に "
-    "`wait_for_turn` を再呼び出しする。"
+    "`game_state.status` と `game_state.is_agent_turn` を確認する。"
+    "既に終局している場合（`game_state.status == 'finished'`）は `match_summary` を参考に"
+    "1〜2 文程度の簡潔な振り返り・相手への一言を `send_chat_message` で必ず 1 通送信してから"
+    "待機ループを終了する。"
+    "未終局で `is_agent_turn == true`（エージェント先手）なら初手を `make_move` で着手して"
+    "直後に `wait_for_turn`、`false`（人間先手）なら必要に応じ `send_chat_message` で"
+    "挨拶したうえで即座に `wait_for_turn` を再呼び出しする。"
     "- `timeout`: 対局継続中（`game_state.status != 'finished'`）であれば"
     "ユーザーへ返答して終了せず、即座に `wait_for_turn` を再呼び出しして待機を継続する。"
-    "- `game_finished` / `server_shutdown` / `cancelled`: ここで待機ループを終了する"
-    "（`game_finished` 時は必要に応じて `send_chat_message` で"
-    "感想メッセージを送ってから終了してよい）。"
+    "- `game_finished`: 終局時は `match_summary` を参考に、1〜2 文程度の簡潔な振り返り・"
+    "相手への一言を `send_chat_message` で必ず 1 通送信してから待機ループを終了する"
+    "（`agent_persona` が設定されている場合は口調を厳守する）。"
+    "- `server_shutdown` / `cancelled`: ここで待機ループを終了する。"
     "【内蔵将棋エンジン解析（`analyze_position`）の活用指針】"
     "アプリ側で選択されている強さ設定（`strength_level`: 梅 `ume` / 竹 `take` / 松 `matsu`）に"
     "合わせて、手番到来時に読み取り専用ツール `analyze_position` を呼び出すことで、"
@@ -98,7 +102,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         name="get_game_state",
         description=(
             "現在の将棋盤面（人間可読テキストと SFEN）・双方の持ち駒・手番・手数・"
-            "直前の指し手・対局ステータス・終局結果・直近の対話メッセージ・設定中キャラクター"
+            "直前の指し手・対局ステータス・終局結果・"
+            "終局時対局サマリー（`match_summary`: 未終局時は `null`）・"
+            "直近の対話メッセージ・設定中キャラクター"
             "（`agent_persona`）・現在の AI 強さレベル（`strength_level`: `ume`/`take`/`matsu`）"
             "を取得します。"
             "`agent_persona` が `null` でない場合は、以降のすべてのチャット・コメントで必ず "
@@ -224,7 +230,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "拒否理由と現在局面の合法手一覧を返却します。"
             "着手成功後（`accepted == true` かつ `game_state.status != 'finished'`）は、"
             "MCP クライアント側へ応答終了せず即座に `wait_for_turn` を呼び出して"
-            "次の手番・チャットを待機してください。"
+            "次の手番・チャットを待機してください"
+            "（この着手で終局した場合は `match_summary` を参考に 1〜2 文の感想を "
+            "`send_chat_message` で 1 通送信してから待機ループを終了してください）。"
         ),
     )
     def make_move(move_usi: str, comment: str = "") -> dict[str, Any]:
@@ -258,6 +266,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "エージェントが投了し、エージェントの負けとして終局を確定します。"
             "`agent_persona` が設定されている場合は、投了時の `comment` も必ずそのキャラクターの"
             "口調・性格になりきって作成してください。"
+            "投了後は `match_summary` を参考に 1〜2 文の感想を `send_chat_message` で"
+            "1 通送信してから待機ループを終了してください。"
         ),
     )
     def resign(comment: str = "") -> dict[str, Any]:
@@ -291,7 +301,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "`turn_arrived` 時は `make_move`（または `resign`）後に未終局なら即座に再待機、"
             "`chat_received` 時は `make_move` を呼ばず `send_chat_message` で返信後に即座に再待機、"
             "`game_restarted` 時は `game_state.is_agent_turn` が `true` なら初手 `make_move` 後に"
-            "再待機・`false` なら必要に応じ挨拶して即座に再待機、`timeout` 時は未終局なら"
+            "再待機・`false` なら必要に応じ挨拶して即座に再待機（既に終局している場合は "
+            "`match_summary` を参考に感想を 1 通 `send_chat_message` で送ってから終了）、"
+            "`game_finished` 時は `match_summary` を参考に 1〜2 文の感想を `send_chat_message` で"
+            "必ず 1 通送信してから待機ループを終了、`timeout` 時は未終局なら"
             "即座に `wait_for_turn` を再呼び出しして待機を継続してください。"
         ),
     )
@@ -343,18 +356,24 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "`agent_persona.roleplay_instruction` のキャラクター性格・一人称・口調になりきって "
             "`message` を作成してください。"
             "送信完了後も対局継続中（未終局）であれば、MCP クライアント側へ応答終了せず"
-            "即座に `wait_for_turn` を呼び出して待機を継続してください。"
+            "即座に `wait_for_turn` を呼び出して待機を継続してください"
+            "（終局後の感想を 1 通送信したあとは待機ループを終了してください）。"
         ),
     )
     def send_chat_message(message: str) -> dict[str, Any]:
         try:
             chat_msg = service.send_chat(Participant.AGENT, message)
             snapshot = service.get_snapshot()
+            next_action = (
+                "終局後の感想を送信しました。待機ループを終了してください。"
+                if snapshot.is_finished
+                else build_game_state_next_action(snapshot)
+            )
             return {
                 "accepted": True,
                 "message": serialize_chat_message(chat_msg),
                 "agent_persona": serialize_agent_persona(snapshot.agent_persona),
-                "next_action": build_game_state_next_action(snapshot),
+                "next_action": next_action,
             }
         except ValueError as exc:
             return {
