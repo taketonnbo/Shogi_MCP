@@ -1314,5 +1314,22 @@ def test_undo_and_blunder_undo_record_system_chat_without_waking_chat_received()
         assert out2.status is TurnWaitStatus.COACHING_EVENT
         assert out2.coaching_event_type is CoachingEventType.MOVE_UNDONE
         assert svc.wait_for_agent_turn(timeout=0.05).status is TurnWaitStatus.TIMEOUT
+
+        # 3. 1手おまかせ → system_kind="proxy_move" がチャットへ記録され二重起床しないこと
+        snap_p = svc.execute_proxy_move()
+        assert svc.wait_for_coaching_idle(timeout=3.0)
+        assert len(snap_p.chat_messages) == 3
+        assert snap_p.chat_messages[2].is_system is True
+        assert snap_p.chat_messages[2].system_kind == "proxy_move"
+        assert "1手おまかせ" in snap_p.chat_messages[2].text
+
+        # CHAT_RECEIVED は発生せず、COACHING_EVENT のみ届くこと
+        seen_statuses: list[TurnWaitStatus] = []
+        while True:
+            out_p = svc.wait_for_agent_turn(timeout=0.05)
+            if out_p.status is TurnWaitStatus.TIMEOUT:
+                break
+            seen_statuses.append(out_p.status)
+        assert TurnWaitStatus.CHAT_RECEIVED not in seen_statuses
     finally:
         svc.shutdown()

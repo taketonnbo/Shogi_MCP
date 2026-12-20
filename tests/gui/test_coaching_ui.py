@@ -563,7 +563,7 @@ def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
     window.show_game_view()
 
     try:
-        # 1. 「✨ 1手おまかせ」で人間手＋BOT応手が自動進行し SE が鳴る
+        # 1. 「✨ 1手おまかせ」で人間手＋BOT応手が自動進行し SE が鳴り、1 行システムログが残る
         qtbot.mouseClick(window.coaching_action_bar.proxy_move_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(
             lambda: (
@@ -575,32 +575,38 @@ def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
         )
         se_calls = [call.args[0] for call in mock_audio.play_se.call_args_list]
         assert SE_MOVE_NORMAL in se_calls
+        qtbot.waitUntil(lambda: len(window.chat_panel.system_logs) == 1, timeout=2000)
+        sys_proxy = window.chat_panel.system_logs[0]
+        assert sys_proxy.system_kind == "proxy_move"
+        assert sys_proxy.log_label.property("labelRole") == "chatSystemProxy"
+        assert "─── ✨" in sys_proxy.log_label.text()
+        assert "1手おまかせ" in sys_proxy.log_label.text()
 
         # 2. クイック質問チップ: 「次に何を目指す？」でチャット送信、コーチ返答で TTS 読み上げ
         chip_next = window.chat_panel.quick_question_buttons[1]
         assert chip_next.text() == "次に何を目指す？"
         qtbot.mouseClick(chip_next, Qt.MouseButton.LeftButton)
-        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 1, timeout=2000)
-        assert window.chat_panel.messages[0].text == "次に何を目指す？"
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=2000)
+        assert window.chat_panel.messages[1].text == "次に何を目指す？"
 
         service.send_chat(Participant.AGENT, "まずは飛車先の歩を伸ばす形を目指しましょう。")
-        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 2, timeout=2000)
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 3, timeout=2000)
         assert mock_voice.speak.called
 
         # 「？ 相手の狙いは」ボタンと「相手の狙いは？」クイックチップで
         # チャットに「あなた」のメッセージとして表示されつつ INTENT_QUESTION を発行する
         assert window.coaching_action_bar.intent_button.isEnabled()
         qtbot.mouseClick(window.coaching_action_bar.intent_button, Qt.MouseButton.LeftButton)
-        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 3, timeout=2000)
-        assert window.chat_panel.messages[2].sender is Participant.HUMAN
-        assert window.chat_panel.messages[2].text == "相手の狙いは？"
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 4, timeout=2000)
+        assert window.chat_panel.messages[3].sender is Participant.HUMAN
+        assert window.chat_panel.messages[3].text == "相手の狙いは？"
 
         chip_intent = window.chat_panel.quick_question_buttons[0]
         assert chip_intent.text() == "相手の狙いは？"
         qtbot.mouseClick(chip_intent, Qt.MouseButton.LeftButton)
-        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 4, timeout=2000)
-        assert window.chat_panel.messages[3].sender is Participant.HUMAN
-        assert window.chat_panel.messages[3].text == "相手の狙いは？"
+        qtbot.waitUntil(lambda: len(window.chat_panel.messages) == 5, timeout=2000)
+        assert window.chat_panel.messages[4].sender is Participant.HUMAN
+        assert window.chat_panel.messages[4].text == "相手の狙いは？"
 
         # 3. サポート頻度切替（非破壊＋永続化＋チャットチップ＋ブリッジ同期: CN-COACH-006）
         freq_signals: list[object] = []
