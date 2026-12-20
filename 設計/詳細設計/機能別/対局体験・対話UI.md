@@ -202,6 +202,6 @@ sequenceDiagram
   - `QThreadPool`（最大スレッド数 1 の直列ワーカ）で `TtsBackend.synthesize()` を実行し、完了結果を `QueuedConnection` シグナルでメインスレッドへ返却する（GUI 非ブロッキング、`CN-APP-003` / `CN-AUD-INV-001`）。
   - 連続発話時は世代番号（`generation`）を更新して古い未再生リクエストを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座に進行中結果を無効化して `AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする。
 - **ペルソナ声色連携**:
-  - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_gongitsune`/`1.0`、セバスチャン=`jm_kumo`/`0.95`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
+  - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: かなで=`jf_alpha`/`1.05`、アリス=`jf_tebukuro`/`1.1`、セバスチャン=`jm_kumo`/`1.05`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
   - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
   - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時・対局再開時・`NewGameDialog` クローズ時は `VoiceController.cancel()`、`closeEvent()` 時は例外保護付きで `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。

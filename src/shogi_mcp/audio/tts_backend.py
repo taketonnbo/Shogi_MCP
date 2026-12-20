@@ -71,9 +71,9 @@ class VoiceOption:
 
 JAPANESE_VOICE_OPTIONS: tuple[VoiceOption, ...] = (
     VoiceOption(VOICE_ID_JF_ALPHA, "女性A（落ち着いた声・かなで）"),
-    VoiceOption(VOICE_ID_JF_GONGITSUNE, "女性B（凛とした声・アリス）"),
+    VoiceOption(VOICE_ID_JF_GONGITSUNE, "女性B（凛とした声）"),
     VoiceOption(VOICE_ID_JF_NEZUMI, "女性C（軽やかな声）"),
-    VoiceOption(VOICE_ID_JF_TEBUKURO, "女性D（優しい声）"),
+    VoiceOption(VOICE_ID_JF_TEBUKURO, "女性D（優しい声・アリス）"),
     VoiceOption(VOICE_ID_JM_KUMO, "男性（落ち着いた声・セバスチャン）"),
 )
 

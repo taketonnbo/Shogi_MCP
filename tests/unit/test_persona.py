@@ -312,7 +312,6 @@ def test_persona_voice_defaults_and_store_roundtrip(tmp_path: Path) -> None:
         DEFAULT_VOICE_ID,
         DEFAULT_VOICE_SPEED,
         VOICE_ID_JF_ALPHA,
-        VOICE_ID_JF_GONGITSUNE,
         VOICE_ID_JF_TEBUKURO,
         VOICE_ID_JM_KUMO,
     )
@@ -321,8 +320,8 @@ def test_persona_voice_defaults_and_store_roundtrip(tmp_path: Path) -> None:
     alice = get_preset_persona(PERSONA_ID_ALICE)
     sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
     assert (kanade.voice_id, kanade.voice_speed) == (VOICE_ID_JF_ALPHA, 1.05)
-    assert (alice.voice_id, alice.voice_speed) == (VOICE_ID_JF_GONGITSUNE, 1.0)
-    assert (sebastian.voice_id, sebastian.voice_speed) == (VOICE_ID_JM_KUMO, 0.95)
+    assert (alice.voice_id, alice.voice_speed) == (VOICE_ID_JF_TEBUKURO, 1.1)
+    assert (sebastian.voice_id, sebastian.voice_speed) == (VOICE_ID_JM_KUMO, 1.05)
 
     store = PersonaSettingsStore(base_dir=tmp_path / "voice_store")
     settings = PersonaSettings(

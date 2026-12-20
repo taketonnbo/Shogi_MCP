@@ -16,6 +16,8 @@ import pytest
 from shogi_mcp.application.persona import (
     JAPANESE_VOICE_IDS,
     VOICE_ID_JF_ALPHA,
+    VOICE_ID_JF_GONGITSUNE,
+    VOICE_ID_JF_TEBUKURO,
     VOICE_ID_JM_KUMO,
 )
 from shogi_mcp.audio import (
@@ -44,6 +46,11 @@ def test_japanese_voice_options_match_five_voices() -> None:
     assert option_ids == JAPANESE_VOICE_IDS
     assert len(option_ids) == 5
     assert all(opt.label.strip() for opt in JAPANESE_VOICE_OPTIONS)
+    labels_by_id = {opt.voice_id: opt.label for opt in JAPANESE_VOICE_OPTIONS}
+    assert "かなで" in labels_by_id[VOICE_ID_JF_ALPHA]
+    assert "アリス" not in labels_by_id[VOICE_ID_JF_GONGITSUNE]
+    assert "アリス" in labels_by_id[VOICE_ID_JF_TEBUKURO]
+    assert "セバスチャン" in labels_by_id[VOICE_ID_JM_KUMO]
 
 
 def test_resolve_tts_model_paths_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
