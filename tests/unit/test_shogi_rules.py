@@ -19,6 +19,8 @@ from shogi_mcp.domain import (
     is_checkmate,
     is_in_check,
     is_square_attacked,
+    list_attackers,
+    list_piece_attack_squares,
     sfen_to_position,
     validate_move,
 )
@@ -304,3 +306,141 @@ def test_gote_side_boundaries_and_pinned_defender_uchifuzume() -> None:
     with pytest.raises(IllegalMoveError) as exc_pu:
         apply_move(pos_pin_mate, Move.from_usi("P*5b"))
     assert exc_pu.value.code == "uchifuzume"
+
+
+def test_list_attackers_and_piece_attack_squares_sliders_blockers_and_empty() -> None:
+    """飛車・角・香の遮蔽駒（敵味方）、空きマス、紐付けマスを正確に列挙すること."""
+    # 先手飛車 5e、遮蔽駒として 5c に先手歩（自駒）、3e に後手歩（敵駒）、
+    # 5h に先手香（5e の飛車が遮蔽）、7g に先手角（5e の飛車が遮蔽）
+    pos = sfen_to_position(
+        "4k4/9/4P4/9/4R1p2/9/2B6/4L4/4K4 b - 1",
+        validate_conservation=False,
+    )
+    board = pos.board
+
+    # 空きマスは空タプル
+    assert list_piece_attack_squares(board, Square(1, 1)) == ()
+
+    # 先手飛車 (5,5) の利き:
+    # 上: 5d, 5c(自駒歩まで・5b/5a は遮蔽)
+    # 下: 5f, 5g, 5h(自駒香まで・5i 玉は遮蔽)
+    # 右(file減): 4e, 3e(敵駒歩まで・2e/1e は遮蔽)
+    # 左(file増): 6e, 7e, 8e, 9e
+    rook_attacks = set(list_piece_attack_squares(board, Square(5, 5)))
+    expected_rook = {
+        Square(5, 4),
+        Square(5, 3),
+        Square(5, 6),
+        Square(5, 7),
+        Square(5, 8),
+        Square(4, 5),
+        Square(3, 5),
+        Square(6, 5),
+        Square(7, 5),
+        Square(8, 5),
+        Square(9, 5),
+    }
+    assert rook_attacks == expected_rook
+    assert Square(5, 2) not in rook_attacks
+    assert Square(2, 5) not in rook_attacks
+
+    # include_friendly_occupied=False では自駒マス (5,3), (5,8) が除外される
+    rook_moves_only = set(
+        list_piece_attack_squares(board, Square(5, 5), include_friendly_occupied=False)
+    )
+    assert Square(5, 3) not in rook_moves_only
+    assert Square(5, 8) not in rook_moves_only
+    assert Square(3, 5) in rook_moves_only
+
+    # 先手香 (5,8) は 5g, 5f, 5e(飛車で停止) のみ利く
+    assert list_piece_attack_squares(board, Square(5, 8)) == (
+        Square(5, 5),
+        Square(5, 6),
+        Square(5, 7),
+    )
+
+    # 先手角 (7,7) は (6,6), (5,5)(飛車で停止) へ利くが (4,4) へは遮蔽されて利かない
+    bishop_attacks = set(list_piece_attack_squares(board, Square(7, 7)))
+    assert Square(6, 6) in bishop_attacks
+    assert Square(5, 5) in bishop_attacks
+    assert Square(4, 4) not in bishop_attacks
+
+    # 5e（先手飛車）へ利いている先手の紐駒は 5h(香) と 7g(角) の 2 枚（決定論的昇順）
+    assert list_attackers(board, Square(5, 5), Turn.SENTE) == (Square(5, 8), Square(7, 7))
+    # 5b には遮蔽駒の先手歩 (5,3) のみが利いており、5e 飛車は遮蔽されている
+    assert list_attackers(board, Square(5, 2), Turn.SENTE) == (Square(5, 3),)
+    # 5a（歩のさらに奥）および 2e（敵歩 3e の奥）へはどの先手駒も利いていない
+    assert list_attackers(board, Square(5, 1), Turn.SENTE) == ()
+    assert list_attackers(board, Square(2, 5), Turn.SENTE) == ()
+    # 5c（先手歩）へは 5e 飛車が紐を付けている
+    assert list_attackers(board, Square(5, 3), Turn.SENTE) == (Square(5, 5),)
+
+
+def test_list_attackers_promoted_pieces_and_turn_directions() -> None:
+    """成駒（と金・馬・龍）と先後方向の利き取得が正確であること."""
+    # 先手と金 5e、先手馬 3c、後手と金 7e、後手龍 7g、後手桂 6c
+    pos = sfen_to_position(
+        "4k4/9/3n2+B2/9/2+p1+P4/9/2+r6/9/4K4 b - 1",
+        validate_conservation=False,
+    )
+    board = pos.board
+
+    # 先手と金 (5,5) は先手金と同じ 6 マス（斜め後ろ 6f, 4f には利かない）
+    sente_tokin = set(list_piece_attack_squares(board, Square(5, 5)))
+    assert sente_tokin == {
+        Square(6, 4),
+        Square(5, 4),
+        Square(4, 4),
+        Square(6, 5),
+        Square(4, 5),
+        Square(5, 6),
+    }
+
+    # 後手と金 (7,5) は後手金と同じ 6 マス（斜め後ろ 8d, 6d には利かない）
+    gote_tokin = set(list_piece_attack_squares(board, Square(7, 5)))
+    assert gote_tokin == {
+        Square(8, 6),
+        Square(7, 6),
+        Square(6, 6),
+        Square(8, 5),
+        Square(6, 5),
+        Square(7, 4),
+    }
+
+    # 先手馬 (3,3) は斜め飛び (1,1), (5,5) と縦横 1 マス (3,2), (3,4), (2,3), (4,3) に利く
+    horse_attacks = set(list_piece_attack_squares(board, Square(3, 3)))
+    for sq in (Square(1, 1), Square(5, 5), Square(3, 2), Square(3, 4), Square(2, 3), Square(4, 3)):
+        assert sq in horse_attacks
+
+    # 後手龍 (7,7) は縦横飛び (7,5 と金で停止 / 1,7) と斜め 1 マス (6,6), (8,8) に利く
+    dragon_attacks = set(list_piece_attack_squares(board, Square(7, 7)))
+    assert Square(7, 5) in dragon_attacks
+    assert Square(7, 4) not in dragon_attacks
+    assert Square(1, 7) in dragon_attacks
+    assert Square(6, 6) in dragon_attacks
+    assert Square(8, 8) in dragon_attacks
+
+    # 後手桂 (6,3) は後手方向（+2 段）の (7,5) と (5,5) に利く
+    assert list_piece_attack_squares(board, Square(6, 3)) == (Square(5, 5), Square(7, 5))
+    # (5,5) へ利いている後手駒は 6c(桂)
+    assert list_attackers(board, Square(5, 5), Turn.GOTE) == (Square(6, 3),)
+    # (7,5) へ利いている後手駒は 6c(桂) と 7g(龍)
+    assert list_attackers(board, Square(7, 5), Turn.GOTE) == (Square(6, 3), Square(7, 7))
+
+
+@pytest.mark.parametrize(
+    "sfen",
+    [
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+        "3k5/4P4/4+r4/9/4+B4/9/9/4+R4/4K4 b - 1",
+    ],
+)
+def test_list_attackers_matches_is_square_attacked_for_all_81_squares(sfen: str) -> None:
+    """全 81 マス・両手番について bool(list_attackers) と is_square_attacked が完全一致すること."""
+    pos = sfen_to_position(sfen, validate_conservation=False)
+    for idx in range(81):
+        sq = Square.from_index(idx)
+        for turn in (Turn.SENTE, Turn.GOTE):
+            attackers = list_attackers(pos.board, sq, turn)
+            assert bool(attackers) is is_square_attacked(pos.board, sq, turn)
+            assert attackers == tuple(sorted(attackers))
