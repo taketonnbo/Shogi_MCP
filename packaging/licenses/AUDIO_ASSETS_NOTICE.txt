@@ -54,8 +54,10 @@ License / Terms:
     - https://github.com/hexgrad/kokoro
 
   Note on GPL avoidance:
-  Shogi_MCP intentionally does NOT use GPL-licensed packages such as
-  kokoro-onnx, misaki, phonemizer, or espeakng-loader.
+  Shogi_MCP intentionally does NOT use packages with GPL-3.0 transitive
+  dependencies (such as kokoro-onnx [MIT] or misaki [Apache-2.0], which also
+  lack Windows Python 3.13 wheels for some dependencies) nor GPL-licensed
+  packages (such as phonemizer or espeakng-loader).
   Instead, Shogi_MCP performs direct ONNX CPU inference using permissive
   runtime dependencies:
     - onnxruntime (MIT License)
