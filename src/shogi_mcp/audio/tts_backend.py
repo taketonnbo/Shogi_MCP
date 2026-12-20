@@ -450,6 +450,7 @@ _HEPBURN_IPA: dict[str, str] = {
 }
 
 _SUTEGANA = frozenset("ぁぃぅぇぉゃゅょゎ")
+_PUNCT_SURFACE_KEYS = frozenset("。、，？！「」『』：；（）《》〜～—…・")
 _CHUNK_SPLIT_RE = re.compile(r"(?<=[.!?])|(?<=,)")
 
 
@@ -532,6 +533,12 @@ def japanese_to_kokoro_phonemes(text: str, openjtalk_module: Any) -> str:
             continue
         surface = str(tok.get("string") or "")
         pron = str(tok.get("pron") or "")
+        # pyopenjtalk は 。「」〜…：；（）・ 等を pron="、" に潰すため記号は surface を優先する
+        if surface and all(ch in _PUNCT_SURFACE_KEYS for ch in surface):
+            mapped_punct = "".join(_HEPBURN_IPA.get(ch, "") for ch in surface).strip()
+            if mapped_punct:
+                chunks.append(mapped_punct)
+            continue
         if pron:
             hira = _katakana_to_hiragana(pron)
             ipa = hiragana_to_kokoro_ipa(hira)
@@ -542,7 +549,8 @@ def japanese_to_kokoro_phonemes(text: str, openjtalk_module: Any) -> str:
             if mapped:
                 chunks.append(mapped)
     joined = " ".join(chunks)
-    joined = re.sub(r"\s+([.,!?;:])", r"\1", joined)
+    joined = re.sub(r"\s+([.,!?;:)”])", r"\1", joined)
+    joined = re.sub(r"([(“])\s+", r"\1", joined)
     return re.sub(r"\s+", " ", joined).strip()
 
 
@@ -637,6 +645,7 @@ class KokoroOnnxTtsBackend:
         self._load_failed = False
         self._session: Any = None
         self._voices: Any = None
+        self._voice_cache: dict[str, Any] = {}
         self._openjtalk: Any = None
         self._np: Any = None
         self._vocab: dict[str, int] = dict(KOKORO_DEFAULT_VOCAB)
@@ -726,6 +735,7 @@ class KokoroOnnxTtsBackend:
                 )
                 self._load_failed = True
                 self._close_voices_quietly()
+                self._voice_cache.clear()
                 self._session = None
                 self._voices = None
                 self._openjtalk = None
@@ -749,7 +759,11 @@ class KokoroOnnxTtsBackend:
             if not keys:
                 raise KeyError("ボイスファイルに利用可能な話者が存在しません。")
             resolved = sorted(keys)[0]
-        style_bank = voices[resolved]
+        # NpzFile の都度解凍を避けるため話者別スタイル配列をメモリキャッシュする
+        style_bank = self._voice_cache.get(resolved)
+        if style_bank is None:
+            style_bank = voices[resolved]
+            self._voice_cache[resolved] = style_bank
         idx = max(0, min(token_count - 1, len(style_bank) - 1))
         return style_bank[idx]
 
@@ -758,6 +772,9 @@ class KokoroOnnxTtsBackend:
         style = self._select_style_vector(voice_id, len(tokens))
         token_dtype = self._input_dtypes.get(self._tokens_input_name, np.int64)
         style_dtype = self._input_dtypes.get("style", np.float32)
+        style_arr = np.asarray(style, dtype=style_dtype)
+        if style_arr.ndim == 1:
+            style_arr = style_arr[None, :]
         speed_dtype = self._input_dtypes.get("speed", np.float32)
         speed_val: float | int = speed
         if speed_dtype in (np.int32, np.int64) and not math.isclose(speed, round(speed)):
@@ -765,7 +782,7 @@ class KokoroOnnxTtsBackend:
 
         inputs = {
             self._tokens_input_name: np.array([[0, *tokens, 0]], dtype=token_dtype),
-            "style": np.asarray(style, dtype=style_dtype),
+            "style": style_arr,
             "speed": np.array([speed_val], dtype=speed_dtype),
         }
         outputs = self._session.run(None, inputs)
@@ -817,6 +834,7 @@ class KokoroOnnxTtsBackend:
         """保持している ONNX セッション・ボイスリソースを安全に解放する."""
         with self._lock:
             self._close_voices_quietly()
+            self._voice_cache.clear()
             self._session = None
             self._voices = None
             self._openjtalk = None
