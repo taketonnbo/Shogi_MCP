@@ -1,6 +1,8 @@
-"""対局画面上へ重ねて表示する終局リザルトオーバーレイ (CN-PLAY-006)."""
+"""対局画面上へ重ねて表示する終局リザルトオーバーレイ (CN-PLAY-006, CN-COACH-009)."""
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -19,13 +21,21 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from shogi_mcp.application import AgentPersona, get_default_persona
-from shogi_mcp.domain import GameResult, Turn
+from shogi_mcp.application import (
+    DEFAULT_STRENGTH_LEVEL,
+    AgentPersona,
+    CoachingHighlightPoint,
+    CoachingStats,
+    StrengthLevel,
+    get_default_persona,
+)
+from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, GameResult, Turn
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
 
@@ -34,6 +44,8 @@ _PORTRAIT_IMAGE_SIZE = QSize(188, 250)
 _LOADING_TICK_MS = 350
 _CARD_MIN_WIDTH = 560
 _CARD_MAX_WIDTH = 820
+_MAX_REVIEW_HIGHLIGHTS = 3
+_HIGHLIGHT_SUMMARY_MAX_CHARS = 38
 
 
 def format_overlay_headline_ja(
@@ -42,7 +54,7 @@ def format_overlay_headline_ja(
     human_turn: Turn,
     agent_name: str | None = None,
 ) -> str:
-    """終局リザルトオーバーレイ用の勝敗見出し文字列を整形する."""
+    """通常対局の終局リザルトオーバーレイ用勝敗見出し文字列を整形する."""
     if result.winner is None:
         return f"引き分け（{result.reason.display_ja}）"
     winner_side = result.winner.display_ja
@@ -50,6 +62,66 @@ def format_overlay_headline_ja(
         return f"あなたの勝ち！（{winner_side}勝利）"
     label = agent_name.strip() if agent_name and agent_name.strip() else "AI エージェント"
     return f"{label}の勝ち（{winner_side}勝利）"
+
+
+def next_bot_strength_level(current: StrengthLevel) -> StrengthLevel:
+    """次レベル BOT 挑戦時の移行先 `StrengthLevel` を返す（梅→竹、竹→松、松→松）."""
+    if current is StrengthLevel.UME:
+        return StrengthLevel.TAKE
+    return StrengthLevel.MATSU
+
+
+def format_next_level_button_text(current: StrengthLevel) -> str:
+    """コーチング終局オーバーレイの次レベル BOT 挑戦ボタン文言を返す."""
+    if current is StrengthLevel.MATSU:
+        return f"もう一度「{StrengthLevel.MATSU.short_ja} BOT（上級）」に挑戦 →"
+    nxt = next_bot_strength_level(current)
+    tier = "中級" if nxt is StrengthLevel.TAKE else "上級"
+    return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦 →"
+
+
+def format_coaching_overlay_headlines_ja(
+    result: GameResult,
+    *,
+    human_turn: Turn,
+    move_count: int,
+    coach_name: str | None = None,
+    bot_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
+) -> tuple[str, str]:
+    """コーチング終局用の `(主見出し, タッグサブ見出し)` を整形する (CN-COACH-009)."""
+    coach_label = coach_name.strip() if coach_name and coach_name.strip() else "コーチ"
+    bot_short = bot_strength_level.short_ja
+    reason_ja = result.reason.display_ja
+    if result.winner is None:
+        headline = f"引き分け（{bot_short} BOT と熱戦）"
+        subtitle = f"あなた ＋ {coach_label} のタッグ戦（{move_count}手で{reason_ja}）"
+        return (headline, subtitle)
+    if result.winner is human_turn:
+        headline = f"勝利！ {bot_short} BOT を撃破しました"
+        subtitle = f"あなた ＋ {coach_label} のタッグ勝利（{move_count}手で{reason_ja}）"
+        return (headline, subtitle)
+    headline = f"敗北… {bot_short} BOT に惜敗しました"
+    subtitle = f"あなた ＋ {coach_label} のタッグ戦（{move_count}手で{reason_ja}）"
+    return (headline, subtitle)
+
+
+def format_review_highlight_label_ja(
+    index: int,
+    point: CoachingHighlightPoint,
+    *,
+    max_summary_chars: int = _HIGHLIGHT_SUMMARY_MAX_CHARS,
+) -> tuple[str, str]:
+    """3 局面振り返りカード用の `(省略済みボタン表記, ツールチップ全文)` を生成する."""
+    summary = point.summary_ja.strip()
+    move_tag = f"（{point.move_ja}）" if point.move_ja and point.move_ja not in summary else ""
+    prefix = f"#{index} {point.move_index}手目{move_tag}【{point.kind.display_ja}】"
+    full_text = f"{prefix} {summary}" if summary else prefix
+    if len(summary) > max_summary_chars:
+        short_summary = summary[: max(1, max_summary_chars - 1)].rstrip() + "…"
+    else:
+        short_summary = summary
+    display_text = f"{prefix} {short_summary}" if short_summary else prefix
+    return (display_text, full_text)
 
 
 def _draw_overlay_fallback_portrait(persona: AgentPersona, size: QSize) -> QPixmap:
@@ -90,15 +162,21 @@ class GameOverOverlay(QWidget):
 
     - `game_view` の子ウィジェットとして管理し、親リサイズ時に全面へ追従する。
     - 左カラム: 墨色×金箔トーンのキャラクター立ち絵・肩書き・名前。
-    - 右カラム: 終局バッジ・勝敗見出し・終局理由・総手数・感想エリア・操作ボタン。
-    - 感想エリアに発信元バッジ（「MCP 感想」等）は設けない。
-    - 応答待ち中も「もう一度対局する」「閉じる」「ホームへ戻る」は常に操作可能とする。
+    - 右カラム（通常対局）: 終局バッジ・勝敗見出し・終局理由・総手数・感想エリア・3 操作ボタン。
+    - 右カラム（コーチングモード）: タッグ勝敗見出し・成長サマリ 3 点・コーチ総評・
+      「この対局で大事だった 3 局面」リスト・4 操作ボタン
+      （ホーム／対局画面／ヒント控えめ再戦／次レベル挑戦）。
+    - 感想／総評エリアに発信元バッジ（「MCP 感想」等）は設けない。
+    - 応答待ち中もすべての操作ボタンは常に操作可能とする。
     """
 
     rematch_requested = Signal()
     dismiss_requested = Signal()
     home_requested = Signal()
     replay_voice_requested = Signal()
+    highlight_preview_requested = Signal(int)
+    rematch_low_support_requested = Signal()
+    rematch_next_level_requested = Signal()
 
     def __init__(
         self,
@@ -112,10 +190,14 @@ class GameOverOverlay(QWidget):
 
         self._asset_loader = asset_loader if asset_loader is not None else PersonaAssetLoader()
         self._current_persona: AgentPersona = get_default_persona()
+        self._current_game_mode: GameMode = DEFAULT_GAME_MODE
+        self._current_bot_strength: StrengthLevel = DEFAULT_STRENGTH_LEVEL
+        self._current_highlights: tuple[CoachingHighlightPoint, ...] = ()
         self._current_review_text = ""
         self._is_review_waiting = False
         self._is_voice_playing = False
         self._loading_step = 0
+        self.highlight_buttons: list[QPushButton] = []
 
         self._loading_timer = QTimer(self)
         self._loading_timer.setInterval(_LOADING_TICK_MS)
@@ -166,11 +248,11 @@ class GameOverOverlay(QWidget):
 
         card_split.addWidget(self.portrait_panel)
 
-        # --- 右カラム: 終局結果・感想エリア・操作ボタン ---
+        # --- 右カラム: 終局結果・成長サマリ・感想／総評・3 局面振り返り・操作ボタン ---
         right_panel = QWidget(self.card)
         right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(24, 20, 24, 20)
-        right_layout.setSpacing(12)
+        right_layout.setContentsMargins(22, 18, 22, 18)
+        right_layout.setSpacing(10)
 
         badge_row = QHBoxLayout()
         self.badge_label = QLabel("終局", right_panel)
@@ -185,23 +267,51 @@ class GameOverOverlay(QWidget):
         self.headline_label.setWordWrap(True)
         right_layout.addWidget(self.headline_label)
 
-        meta_card = QFrame(right_panel)
-        meta_card.setProperty("panelRole", "overlayMeta")
-        meta_layout = QVBoxLayout(meta_card)
+        # コーチングモード専用：タッグ勝敗サブ見出し（通常モード時は非表示）
+        self.coaching_tag_subtitle_label = QLabel("", right_panel)
+        self.coaching_tag_subtitle_label.setProperty("labelRole", "overlayTagSubtitle")
+        self.coaching_tag_subtitle_label.setWordWrap(True)
+        self.coaching_tag_subtitle_label.setVisible(False)
+        right_layout.addWidget(self.coaching_tag_subtitle_label)
+
+        # 通常対局用メタカード（コーチングモード時はタッグサブ見出しへ集約して非表示）
+        self.meta_card = QFrame(right_panel)
+        self.meta_card.setProperty("panelRole", "overlayMeta")
+        meta_layout = QVBoxLayout(self.meta_card)
         meta_layout.setContentsMargins(14, 8, 14, 8)
         meta_layout.setSpacing(4)
 
-        self.reason_label = QLabel("", meta_card)
+        self.reason_label = QLabel("", self.meta_card)
         self.reason_label.setProperty("labelRole", "overlaySubtitle")
         self.reason_label.setWordWrap(True)
         meta_layout.addWidget(self.reason_label)
 
-        self.move_count_label = QLabel("", meta_card)
+        self.move_count_label = QLabel("", self.meta_card)
         self.move_count_label.setProperty("labelRole", "overlaySubtitle")
         meta_layout.addWidget(self.move_count_label)
-        right_layout.addWidget(meta_card)
+        right_layout.addWidget(self.meta_card)
 
-        # 感想エリア（「MCP 感想」などの発信元バッジは配置しない）
+        # コーチングモード専用：成長サマリカード 3 点（ヒント / ちょっと待った / おまかせ1手）
+        self.coaching_summary_section = QWidget(right_panel)
+        summary_row = QHBoxLayout(self.coaching_summary_section)
+        summary_row.setContentsMargins(0, 0, 0, 0)
+        summary_row.setSpacing(8)
+        self.hint_stat_card, self.hint_stat_value_label = self._create_stat_card(
+            "ヒント使用", self.coaching_summary_section
+        )
+        self.blunder_stat_card, self.blunder_stat_value_label = self._create_stat_card(
+            "ちょっと待った", self.coaching_summary_section
+        )
+        self.proxy_stat_card, self.proxy_stat_value_label = self._create_stat_card(
+            "1手おまかせ", self.coaching_summary_section
+        )
+        summary_row.addWidget(self.hint_stat_card, 1)
+        summary_row.addWidget(self.blunder_stat_card, 1)
+        summary_row.addWidget(self.proxy_stat_card, 1)
+        self.coaching_summary_section.setVisible(False)
+        right_layout.addWidget(self.coaching_summary_section)
+
+        # 感想／総評エリア（「MCP 感想」などの発信元バッジは配置しない）
         self.comment_card = QFrame(right_panel)
         self.comment_card.setProperty("panelRole", "overlayCommentCard")
         comment_card_layout = QVBoxLayout(self.comment_card)
@@ -240,7 +350,7 @@ class GameOverOverlay(QWidget):
         waiting_layout.addWidget(self.waiting_hint_label)
         self.comment_stack.addWidget(self.waiting_page)
 
-        # ページ 1: 感想本文 + 読み上げボタン
+        # ページ 1: 感想／総評本文 + 読み上げボタン
         self.text_page = QWidget(self.comment_stack)
         text_layout = QVBoxLayout(self.text_page)
         text_layout.setContentsMargins(0, 0, 0, 0)
@@ -275,32 +385,133 @@ class GameOverOverlay(QWidget):
         comment_card_layout.addWidget(self.comment_stack)
         right_layout.addWidget(self.comment_card, 1)
 
-        # 操作ボタン（応答待ち中を含め常にクリック可能）
-        self.rematch_button = QPushButton("もう一度対局する", right_panel)
+        # コーチングモード専用：「この対局で大事だった 3 局面」振り返りリスト
+        self.coaching_highlights_section = QWidget(right_panel)
+        highlights_root = QVBoxLayout(self.coaching_highlights_section)
+        highlights_root.setContentsMargins(0, 0, 0, 0)
+        highlights_root.setSpacing(5)
+
+        self.highlights_heading_label = QLabel(
+            "この対局で大事だった 3 局面",
+            self.coaching_highlights_section,
+        )
+        self.highlights_heading_label.setProperty("labelRole", "overlaySectionHeading")
+        highlights_root.addWidget(self.highlights_heading_label)
+
+        self._highlights_list_layout = QVBoxLayout()
+        self._highlights_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._highlights_list_layout.setSpacing(5)
+        highlights_root.addLayout(self._highlights_list_layout)
+
+        self.highlights_empty_label = QLabel(
+            "大きな評価変動はなく、安定した一局でした。",
+            self.coaching_highlights_section,
+        )
+        self.highlights_empty_label.setProperty("labelRole", "muted")
+        self.highlights_empty_label.setWordWrap(True)
+        self.highlights_empty_label.setVisible(False)
+        highlights_root.addWidget(self.highlights_empty_label)
+
+        self.coaching_highlights_section.setVisible(False)
+        right_layout.addWidget(self.coaching_highlights_section)
+
+        # 通常対局用操作ボタン群（応答待ち中を含め常にクリック可能）
+        self.normal_actions_container = QWidget(right_panel)
+        normal_actions_layout = QVBoxLayout(self.normal_actions_container)
+        normal_actions_layout.setContentsMargins(0, 0, 0, 0)
+        normal_actions_layout.setSpacing(10)
+
+        self.rematch_button = QPushButton("もう一度対局する", self.normal_actions_container)
         self.rematch_button.setProperty("btnRole", "primary")
         self.rematch_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rematch_button.setMinimumHeight(40)
         self.rematch_button.clicked.connect(self.rematch_requested.emit)
-        right_layout.addWidget(self.rematch_button)
+        normal_actions_layout.addWidget(self.rematch_button)
 
         sub_actions = QHBoxLayout()
         sub_actions.setSpacing(10)
 
-        self.close_button = QPushButton("閉じる", right_panel)
+        self.close_button = QPushButton("閉じる", self.normal_actions_container)
         self.close_button.setProperty("btnRole", "secondary")
         self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_button.setMinimumHeight(36)
         self.close_button.clicked.connect(self._on_close_clicked)
         sub_actions.addWidget(self.close_button, 1)
 
-        self.home_button = QPushButton("ホームへ戻る", right_panel)
+        self.home_button = QPushButton("ホームへ戻る", self.normal_actions_container)
         self.home_button.setProperty("btnRole", "secondary")
         self.home_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_button.setMinimumHeight(36)
         self.home_button.clicked.connect(self._on_home_clicked)
         sub_actions.addWidget(self.home_button, 1)
 
-        right_layout.addLayout(sub_actions)
+        normal_actions_layout.addLayout(sub_actions)
+        right_layout.addWidget(self.normal_actions_container)
+
+        # コーチングモード専用操作ボタン群（応答待ち中を含め常にクリック可能）
+        self.coaching_actions_container = QWidget(right_panel)
+        coaching_actions_layout = QVBoxLayout(self.coaching_actions_container)
+        coaching_actions_layout.setContentsMargins(0, 2, 0, 0)
+        coaching_actions_layout.setSpacing(8)
+
+        rematch_row = QHBoxLayout()
+        rematch_row.setSpacing(8)
+
+        self.rematch_low_support_button = QPushButton(
+            "ヒント控えめで再戦",
+            self.coaching_actions_container,
+        )
+        self.rematch_low_support_button.setProperty("btnRole", "secondary")
+        self.rematch_low_support_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rematch_low_support_button.setMinimumHeight(38)
+        self.rematch_low_support_button.setMinimumWidth(0)
+        self.rematch_low_support_button.setToolTip(
+            "同じ強さの BOT と、サポート頻度「控えめ」で再戦する"
+        )
+        self.rematch_low_support_button.clicked.connect(self._on_rematch_low_support_clicked)
+        rematch_row.addWidget(self.rematch_low_support_button, 1)
+
+        self.rematch_next_level_button = QPushButton(
+            format_next_level_button_text(DEFAULT_STRENGTH_LEVEL),
+            self.coaching_actions_container,
+        )
+        self.rematch_next_level_button.setProperty("btnRole", "primary")
+        self.rematch_next_level_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rematch_next_level_button.setMinimumHeight(38)
+        self.rematch_next_level_button.setMinimumWidth(0)
+        self.rematch_next_level_button.clicked.connect(self._on_rematch_next_level_clicked)
+        rematch_row.addWidget(self.rematch_next_level_button, 1)
+        coaching_actions_layout.addLayout(rematch_row)
+
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(8)
+
+        self.coaching_dismiss_button = QPushButton(
+            "← 対局画面に戻る",
+            self.coaching_actions_container,
+        )
+        self.coaching_dismiss_button.setProperty("btnRole", "secondary")
+        self.coaching_dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coaching_dismiss_button.setMinimumHeight(34)
+        self.coaching_dismiss_button.setMinimumWidth(0)
+        self.coaching_dismiss_button.clicked.connect(self._on_close_clicked)
+        nav_row.addWidget(self.coaching_dismiss_button, 1)
+
+        self.coaching_home_button = QPushButton(
+            "🏠 ホームに戻る",
+            self.coaching_actions_container,
+        )
+        self.coaching_home_button.setProperty("btnRole", "secondary")
+        self.coaching_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coaching_home_button.setMinimumHeight(34)
+        self.coaching_home_button.setMinimumWidth(0)
+        self.coaching_home_button.clicked.connect(self._on_home_clicked)
+        nav_row.addWidget(self.coaching_home_button, 1)
+        coaching_actions_layout.addLayout(nav_row)
+
+        self.coaching_actions_container.setVisible(False)
+        right_layout.addWidget(self.coaching_actions_container)
+
         card_split.addWidget(right_panel, 1)
 
         center_row.addWidget(self.card)
@@ -323,20 +534,49 @@ class GameOverOverlay(QWidget):
         dot.setProperty("active", "false")
         return dot
 
+    @staticmethod
+    def _create_stat_card(caption: str, parent: QWidget) -> tuple[QFrame, QLabel]:
+        card = QFrame(parent)
+        card.setProperty("panelRole", "overlayStatsCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(2)
+
+        caption_lbl = QLabel(caption, card)
+        caption_lbl.setProperty("labelRole", "overlayStatCaption")
+        caption_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(caption_lbl)
+
+        value_lbl = QLabel("0回", card)
+        value_lbl.setProperty("labelRole", "overlayStatValue")
+        value_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(value_lbl)
+        return (card, value_lbl)
+
     @property
     def is_review_waiting(self) -> bool:
-        """感想応答待ちローディング表示中であれば True を返す."""
+        """感想／総評応答待ちローディング表示中であれば True を返す."""
         return self._is_review_waiting
 
     @property
     def current_review_text(self) -> str:
-        """現在表示中の感想本文を返す."""
+        """現在表示中の感想／総評本文を返す."""
         return self._current_review_text
 
     @property
     def is_voice_playing(self) -> bool:
         """読み上げボタンが再生中表示であれば True を返す."""
         return self._is_voice_playing
+
+    @property
+    def is_coaching_mode(self) -> bool:
+        """現在コーチング終局 UI モードで表示構成中であれば True を返す."""
+        return self._current_game_mode is GameMode.COACHING
+
+    @property
+    def current_highlights(self) -> tuple[CoachingHighlightPoint, ...]:
+        """現在保持している 3 局面振り返りハイライト一覧を返す."""
+        return self._current_highlights
 
     def _apply_persona(self, persona: AgentPersona) -> None:
         self._current_persona = persona
@@ -369,8 +609,44 @@ class GameOverOverlay(QWidget):
         if self._loading_timer.isActive():
             self._loading_timer.stop()
 
+    def _clear_highlight_buttons(self) -> None:
+        for btn in self.highlight_buttons:
+            self._highlights_list_layout.removeWidget(btn)
+            btn.setParent(None)
+            btn.deleteLater()
+        self.highlight_buttons.clear()
+
+    def _populate_review_highlights(
+        self,
+        highlights: Sequence[CoachingHighlightPoint],
+    ) -> None:
+        self._clear_highlight_buttons()
+        trimmed = tuple(highlights[:_MAX_REVIEW_HIGHLIGHTS])
+        self._current_highlights = trimmed
+
+        if not trimmed:
+            self.highlights_empty_label.setVisible(True)
+            return
+
+        self.highlights_empty_label.setVisible(False)
+        for idx, point in enumerate(trimmed, start=1):
+            display_text, full_text = format_review_highlight_label_ja(idx, point)
+            btn = QPushButton(display_text, self.coaching_highlights_section)
+            btn.setProperty("btnRole", "reviewHighlightCard")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setMinimumWidth(0)
+            btn.setToolTip(f"{full_text}\nクリックでこの局面を盤面プレビュー")
+            btn.clicked.connect(
+                lambda _checked=False, move_idx=point.move_index: self._on_highlight_clicked(
+                    move_idx
+                )
+            )
+            self._highlights_list_layout.addWidget(btn)
+            self.highlight_buttons.append(btn)
+
     def set_review_waiting(self) -> None:
-        """感想応答待ちのローディング表示へ切り替える（操作ボタンは常に有効）."""
+        """感想／総評応答待ちのローディング表示へ切り替える（操作ボタンは常に有効）."""
         self._is_review_waiting = True
         self._current_review_text = ""
         self._loading_step = 0
@@ -383,7 +659,7 @@ class GameOverOverlay(QWidget):
             self._loading_timer.start()
 
     def set_review_text(self, text: str) -> None:
-        """ローディングを停止し、確定した感想本文と読み上げボタンを表示する."""
+        """ローディングを停止し、確定した感想／総評本文と読み上げボタンを表示する."""
         cleaned = text.strip()
         self._is_review_waiting = False
         self._stop_loading_timer()
@@ -413,6 +689,8 @@ class GameOverOverlay(QWidget):
             min_w = min(_CARD_MIN_WIDTH, max_w)
             self.card.setMinimumWidth(min_w)
             self.card.setMaximumWidth(max_w)
+            avail_h = max(360, parent.height() - 32)
+            self.card.setMaximumHeight(avail_h)
 
     def show_result(
         self,
@@ -421,16 +699,77 @@ class GameOverOverlay(QWidget):
         human_turn: Turn,
         move_count: int,
         persona: AgentPersona | None = None,
+        game_mode: GameMode = DEFAULT_GAME_MODE,
+        bot_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
+        coaching_stats: CoachingStats | None = None,
+        review_highlights: Sequence[CoachingHighlightPoint] = (),
     ) -> None:
-        """勝敗見出し・終局理由・総手数・キャラクター立ち絵を設定して前面表示する."""
+        """勝敗見出し・終局理由・総手数・立ち絵・コーチング振り返りを設定して前面表示する."""
         resolved_persona = persona if persona is not None else get_default_persona()
         self._apply_persona(resolved_persona)
-        agent_name = None if resolved_persona.is_default else resolved_persona.display_name
-        self.headline_label.setText(
-            format_overlay_headline_ja(result, human_turn=human_turn, agent_name=agent_name)
-        )
+        self._current_game_mode = game_mode
+        self._current_bot_strength = bot_strength_level
+        is_coaching = game_mode is GameMode.COACHING
+
         self.reason_label.setText(f"終局理由: {result.reason.display_ja}")
         self.move_count_label.setText(f"総手数: {move_count}手")
+
+        if is_coaching:
+            coach_name = None if resolved_persona.is_default else resolved_persona.display_name
+            headline, tag_subtitle = format_coaching_overlay_headlines_ja(
+                result,
+                human_turn=human_turn,
+                move_count=move_count,
+                coach_name=coach_name,
+                bot_strength_level=bot_strength_level,
+            )
+            stats = coaching_stats if coaching_stats is not None else CoachingStats()
+            self.badge_label.setText("コーチング終局")
+            self.headline_label.setText(headline)
+            self.coaching_tag_subtitle_label.setText(tag_subtitle)
+            self.waiting_label.setText("コーチが対局を振り返っています")
+            self.comment_scroll.setMaximumHeight(88)
+            self.hint_stat_value_label.setText(f"{stats.hint_count}回")
+            self.blunder_stat_value_label.setText(f"{stats.blunder_warnings_count}回")
+            self.proxy_stat_value_label.setText(f"{stats.proxy_move_count}回")
+            self._populate_review_highlights(review_highlights)
+            self.rematch_next_level_button.setText(
+                format_next_level_button_text(bot_strength_level)
+            )
+        else:
+            agent_name = None if resolved_persona.is_default else resolved_persona.display_name
+            self.badge_label.setText("終局")
+            self.headline_label.setText(
+                format_overlay_headline_ja(result, human_turn=human_turn, agent_name=agent_name)
+            )
+            self.coaching_tag_subtitle_label.setText("")
+            self.waiting_label.setText("対局を振り返っています")
+            self.comment_scroll.setMaximumHeight(112)
+            self._clear_highlight_buttons()
+            self._current_highlights = ()
+
+        self.meta_card.setVisible(not is_coaching)
+        self.normal_actions_container.setVisible(not is_coaching)
+        self.coaching_tag_subtitle_label.setVisible(is_coaching)
+        self.coaching_summary_section.setVisible(is_coaching)
+        self.coaching_highlights_section.setVisible(is_coaching)
+        self.coaching_actions_container.setVisible(is_coaching)
+
+        self.sync_to_parent()
+        self.setVisible(True)
+        self.raise_()
+        if self._is_review_waiting:
+            self._loading_timer.start()
+        if self.isVisible():
+            self.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def hide_for_preview(self) -> None:
+        """盤面プレビュー表示のため総評状態を保持したままオーバーレイを一時非表示にする."""
+        self._stop_loading_timer()
+        self.setVisible(False)
+
+    def reopen_from_preview(self) -> None:
+        """盤面プレビュー終了後に保持していた終局オーバーレイ状態へ即座に復帰する."""
         self.sync_to_parent()
         self.setVisible(True)
         self.raise_()
@@ -491,3 +830,14 @@ class GameOverOverlay(QWidget):
     def _on_home_clicked(self) -> None:
         self.dismiss()
         self.home_requested.emit()
+
+    def _on_highlight_clicked(self, move_index: int) -> None:
+        self.highlight_preview_requested.emit(move_index)
+
+    def _on_rematch_low_support_clicked(self) -> None:
+        self.dismiss()
+        self.rematch_low_support_requested.emit()
+
+    def _on_rematch_next_level_clicked(self) -> None:
+        self.dismiss()
+        self.rematch_next_level_requested.emit()
