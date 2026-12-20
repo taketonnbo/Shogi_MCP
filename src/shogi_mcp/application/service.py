@@ -107,11 +107,9 @@ class GameApplicationService:
             if initial_support_frequency is not None
             else loaded.support_frequency
         )
-        self._coach_strength_level: StrengthLevel = (
-            StrengthLevel.from_raw(coach_strength_level, default=DEFAULT_COACH_STRENGTH_LEVEL)
-            if coach_strength_level is not None
-            else loaded.coach_strength_level
-        )
+        # コーチ側の解析強さ（ヒント・悪手検知・おまかせ・MCP 局面確認）は常に松（最大）固定
+        _ = coach_strength_level
+        self._coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
 
         self._game = Game.new_game(human_turn=initial_human_turn, mode=resolved_mode)
         self._agent_persona: AgentPersona = (
@@ -395,7 +393,11 @@ class GameApplicationService:
         """
         with self._lock:
             snapshot = self._build_snapshot_locked()
-            level = self._strength_level
+            level = (
+                self._coach_strength_level
+                if self._game.mode is GameMode.COACHING
+                else self._strength_level
+            )
             analyzer = self._engine_analyzer
             is_shutdown = self._shutdown
 
@@ -905,8 +907,12 @@ class GameApplicationService:
 
                 unread_human = tuple(
                     m
-                    for m in self._chat_messages[self._agent_seen_chat_index :]
+                    for idx, m in enumerate(
+                        self._chat_messages[self._agent_seen_chat_index :],
+                        start=self._agent_seen_chat_index,
+                    )
                     if m.sender is Participant.HUMAN
+                    and idx not in self._coaching.intent_chat_indices
                 )
                 if unread_human:
                     self._agent_seen_chat_index = len(self._chat_messages)

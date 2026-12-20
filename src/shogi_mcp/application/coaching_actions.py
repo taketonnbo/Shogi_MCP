@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from shogi_mcp.application.coaching import (
@@ -34,6 +35,7 @@ from shogi_mcp.application.events import (
     GameSnapshot,
 )
 from shogi_mcp.domain import (
+    ChatMessage,
     GameAlreadyFinishedError,
     GameMode,
     NotYourTurnError,
@@ -45,7 +47,7 @@ from shogi_mcp.domain import (
 if TYPE_CHECKING:
     from shogi_mcp.application.service import GameApplicationService
 
-_DEFAULT_INTENT_QUESTION_JA = "相手の直前の手の狙いを教えてください。"
+_DEFAULT_INTENT_QUESTION_JA = "相手の狙いは？"
 
 
 def _require_coaching_active_locked(svc: GameApplicationService, label: str) -> None:
@@ -206,8 +208,9 @@ def _apply_staged_hint_locked(
     payload = build_hint_payload(
         staged_hint=staged_hint, move_number=svc._game.position.move_number
     )
+    # 段階ヒント切替は盤面オーバーレイとヒントチップ表示で完結させ、
+    # 切替のたびにキャラクターが自動発話してしつこくならないよう MCP 待機イベントは積まない。
     svc._coaching.discard_pending_events(CoachingEventType.HINT_REQUESTED)
-    svc._coaching.enqueue_event(CoachingEventType.HINT_REQUESTED, payload)
     svc._revision += 1
     snap = svc._build_snapshot_locked()
     svc._enqueue_locked(
@@ -459,7 +462,11 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
 
 
 def ask_opponent_intent(svc: GameApplicationService, question: str | None = None) -> GameSnapshot:
-    """直前 BOT 手の読み筋・事実データを添えてコーチへ質問イベントを発行する (CN-COACH-008)."""
+    """直前 BOT 手の読み筋・事実データを添えてコーチへ質問イベントを発行する (CN-COACH-008).
+
+    チャット履歴にも人間の質問メッセージとして記録しつつ、`CHAT_RECEIVED` との二重起床を
+    避けるため既読インデックスを同期し、`INTENT_QUESTION` 1 回のみでコーチへ伝達する。
+    """
     trimmed = question.strip() if question is not None else ""
     question_text = trimmed or _DEFAULT_INTENT_QUESTION_JA
     with svc._lock:
@@ -470,6 +477,17 @@ def ask_opponent_intent(svc: GameApplicationService, question: str | None = None
                 "まだ相手の着手がないため、相手の狙いを質問できません。",
                 code="no_bot_move_yet",
             )
+
+        chat_index = len(svc._chat_messages)
+        chat_msg = ChatMessage(
+            sender=Participant.HUMAN,
+            text=question_text,
+            timestamp=datetime.now(UTC),
+        )
+        svc._chat_messages.append(chat_msg)
+        svc._coaching.intent_chat_indices.add(chat_index)
+        if svc._agent_seen_chat_index == chat_index:
+            svc._agent_seen_chat_index = len(svc._chat_messages)
 
         payload = build_intent_question_payload(
             question=question_text,
@@ -486,11 +504,16 @@ def ask_opponent_intent(svc: GameApplicationService, question: str | None = None
         svc._enqueue_locked(
             [
                 GameEvent(
+                    GameEventKind.CHAT_ADDED,
+                    snap,
+                    chat_message=chat_msg,
+                ),
+                GameEvent(
                     GameEventKind.COACHING_UPDATED,
                     snap,
                     coaching_event_type=CoachingEventType.INTENT_QUESTION,
                     coaching_payload=payload,
-                )
+                ),
             ]
         )
         svc._turn_cond.notify_all()

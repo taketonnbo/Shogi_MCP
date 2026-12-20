@@ -93,6 +93,7 @@ class CoachingRuntimeState:
     pending_events: deque[tuple[CoachingEventType, dict[str, object]]] = field(
         default_factory=lambda: deque(maxlen=MAX_PENDING_COACHING_EVENTS)
     )
+    intent_chat_indices: set[int] = field(default_factory=set)
 
     def reset(self) -> None:
         """新規対局開始時にすべてのコーチング実行状態を初期化する."""

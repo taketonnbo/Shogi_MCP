@@ -39,7 +39,10 @@ class CoachingSettings:
     coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
 
     def normalized(self) -> CoachingSettings:
-        """各フィールドを安全な許容値へ正規化した `CoachingSettings` を返す."""
+        """各フィールドを安全な許容値へ正規化した `CoachingSettings` を返す.
+
+        コーチ側の解析強さは常に賢さ最大（松: `StrengthLevel.MATSU`）固定とする。
+        """
         return CoachingSettings(
             support_frequency=SupportFrequency.from_raw(
                 self.support_frequency,
@@ -53,10 +56,7 @@ class CoachingSettings:
                 self.bot_strength_level,
                 default=DEFAULT_STRENGTH_LEVEL,
             ),
-            coach_strength_level=StrengthLevel.from_raw(
-                self.coach_strength_level,
-                default=DEFAULT_COACH_STRENGTH_LEVEL,
-            ),
+            coach_strength_level=DEFAULT_COACH_STRENGTH_LEVEL,
         )
 
 
@@ -109,10 +109,7 @@ class CoachingSettingsStore:
                 data.get("bot_strength_level"),
                 default=DEFAULT_STRENGTH_LEVEL,
             ),
-            coach_strength_level=StrengthLevel.from_raw(
-                data.get("coach_strength_level"),
-                default=DEFAULT_COACH_STRENGTH_LEVEL,
-            ),
+            coach_strength_level=DEFAULT_COACH_STRENGTH_LEVEL,
         )
 
     def save(self, settings: CoachingSettings) -> None:
