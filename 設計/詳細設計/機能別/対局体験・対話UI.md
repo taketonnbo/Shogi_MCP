@@ -29,6 +29,8 @@ flowchart TD
     MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
+    MainWin --> AudioDlg["AudioSettingsDialog<br/>(音声・演出設定モーダル)"]
+    AudioDlg --> Theme
     AudioMgr --> AudioAssets["assets/audio<br/>(BGM 5曲 .ogg / SE 9音 .wav)"]
     VoiceCtrl["VoiceController<br/>(QThreadPool 非同期 TTS 調停)"] --> AudioMgr
     VoiceCtrl --> TtsBackend["audio/tts_backend.py<br/>(KokoroOnnxTtsBackend / TtsBackend)"]
@@ -163,17 +165,19 @@ sequenceDiagram
 | フェーズ | 処理内容 | 異常時・保護動作 |
 | :--- | :--- | :--- |
 | 引数解析・ホスト検証 | `--host` / `--port` / `--path` / `--allow-external` / `--version` を解析し `validate_bind_host()` を実行 | `--allow-external` なしの外部ホスト指定は設定エラー（終了コード 2）で起動拒否（`CN-APP-INV-002`） |
-| 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベルを読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示 |
-| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
-| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`） |
+| 依存組立・MCP 自動起動 | `PersonaSettingsStore` から保存済みキャラクター、`EngineSettingsStore` から保存済み強さレベル、`AudioSettingsStore` から保存済み音声・演出設定を読み込み、`GameApplicationService` と `EmbeddedMcpServer` を生成して `start()` を実行し、`build_mcp_connection_info()` で `McpConnectionInfo` を生成 | `OSError`（ポート競合等）はアプリを落とさず `running=False` と理由を画面パネルへ表示。音声設定の破損・欠落時は既定値へ復帰 |
+| GUI 起動・状態購読配線 | `QApplication` へ `build_app_stylesheet()` を適用し `AudioManager` を生成のうえ `ShogiMainWindow`（初期表示: ホーム画面、`persona_store` / `engine_store` / `audio_manager` / `audio_settings_store` 注入）を表示。初回 `showEvent` および直後タイマーの `ensure_visible_on_screen()` により異種 DPI マルチモニター環境でもタイトルバーを含む外枠を利用可能領域内へ中央配置・クランプする。起動成功時は `create_mcp_connection_bridge()` で接続状態購読を `ShogiMainWindow.update_mcp_connection_info` へ配線し直後に最新スナップショットを再同期 | すべてのウィジェットが `theme.py` の和モダンセマンティックトークンを適用。画面外・タイトルバー見切れおよび購読登録直前の接続取りこぼしを防止 |
+| 安全終了 | `closeEvent` および `finally` から冪等な `shutdown_once()` を実行（モーダルクローズ → `mcp_bridge.dispose()` / `bridge.dispose()` → `audio_manager.shutdown()` → `service.shutdown()`〔内蔵エンジン子プロセス回収含む〕 → `mcp_server.stop()`） | 接続状態購読の確実な解除・音声再生停止および一時ファイル削除・待機中 `wait_for_turn` への `SERVER_SHUTDOWN` 即時通知・エンジン子プロセスおよびバックグラウンドスレッドの残留なし停止（`CN-APP-003`, `CN-ENG-INV-004`, `CN-AUD-INV-004`） |
 
 ---
 
-## 6. 音声再生基盤（`src/shogi_mcp/gui/audio_manager.py`）
+## 6. 音声再生基盤・シーン連動・音声設定 UI（`audio_manager.py` / `audio_settings_dialog.py` / `main_window.py`）
 
 - `AudioManager(QObject)` は `PySide6.QtMultimedia`（`QMediaPlayer` + `QAudioOutput` + `QSoundEffect`）を用いて BGM・効果音（SE）・キャラボイス（Voice）の 3 チャンネルを統合管理する（`CN-AUD-001`〜`006`）。
 - **BGM チャンネル**: 同梱 5 曲（`bgm_home.ogg` / `bgm_match_normal.ogg` / `bgm_match_climax.ogg` / `bgm_result_win.ogg` / `bgm_result_lose.ogg`、-16 LUFS 正規化済み）のループ／ワンショット再生・`QTimer` フェード遷移・Voice 再生中のダッキング（既定 `duck_ratio=0.30`）を提供する。
-- **SE チャンネル**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。
+- **BGM シーン連動（`ShogiMainWindow._resolve_scene_bgm()`）**: ホーム画面は `home`（ループ）、対局画面は通常時 `match_normal`（ループ）、60 手以上（`CLIMAX_MOVE_THRESHOLD`）または王手中は `match_climax`（ループ）、終局時は人間勝利なら `result_win`・敗北／引き分けなら `result_lose`（ワンショット）へフェード切替する。
+- **SE チャンネル・イベント連動**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。`ShogiBoardWidget` は `piece_selected` / `invalid_action` シグナルを発火し、`ShogiMainWindow` が選択（`select`）・不正操作（`invalid`）・通常手（`move_normal`）・駒取り／持ち駒打ち（`move_capture`）・成り確定（`promote`）・王手（`check`）・対局開始（`game_start`）・終局（`game_over`、対局画面表示中のみ 1 対局 1 回のみ再生し、ホーム滞在中の終局は `show_game_view()` 復帰時に再生）・AI チャット受信（`chat_receive`、対局画面表示中のみかつ Voice 再生中はスキップ）へ連動させる。王手検出時は `SE_CHECK` 再生後に `_on_check_detected(snapshot)` フック（および `check_detected` シグナル）を呼び出し、王手カットイン演出と疎結合に連携できる。
+- **音声・演出設定ダイアログ & DI**: `AudioSettingsDialog` は親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()`）で表示し、変更を `settings_changed` シグナル経由で `AudioManager.apply_settings()` および両画面のクイックミュートボタン（`_pre_mute_flags` による個別ミュート状態復元対応）へ即時反映する。ファイル永続化（`AudioSettingsStore.save()`）は音量スライダー操作中のみ 150ms デバウンスし、スライダー解放・既定値リセット・ダイアログ終了・チェックボックス／クイックミュート変更・ウィンドウ終了時に `flush_pending_audio_save()` で確実に即時保存する。`ShogiMainWindow` の `audio_manager` / `audio_settings_store` 引数は省略可能 DI として提供し、既存テスト互換性を維持する。
 - **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
 - **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
 
