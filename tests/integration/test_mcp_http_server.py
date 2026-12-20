@@ -906,3 +906,110 @@ async def test_mcp_http_exposes_agent_persona_in_state_wait_and_instructions() -
             state_default = _extract_payload(await session.call_tool("get_game_state", {}))
             assert state_default["agent_persona"] is None
             assert "キャラクター厳守" not in state_default["next_action"]
+
+
+async def test_mcp_http_post_game_summary_and_required_comment_guidance() -> None:
+    """終局時に match_summary と感想送信指示が返却され、感想送信が非破壊であることを検証する."""
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            init_result = await session.initialize()
+            instructions = init_result.instructions or ""
+            assert "match_summary" in instructions
+            assert "1 通送信" in instructions
+
+            # 未終局時は match_summary が None
+            state_open = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state_open["match_summary"] is None
+
+            svc.apply_move(Participant.HUMAN, "7g7f")
+            svc.apply_move(Participant.AGENT, "8c8d")
+            svc.apply_move(Participant.HUMAN, "8h3c+")
+            svc.apply_move(Participant.AGENT, "5a6b")
+
+            # 人間の手番での待機中に人間が投了してもハングせず match_summary 付きで解除
+            t_resign = threading.Timer(0.05, lambda: svc.resign(Participant.HUMAN))
+            t_resign.start()
+            try:
+                wait_end = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 3.0})
+                )
+            finally:
+                t_resign.cancel()
+
+            assert wait_end["status"] == "game_finished"
+            assert wait_end["match_summary"] is not None
+            assert wait_end["match_summary"]["end_reason"] == "resignation"
+            assert wait_end["match_summary"]["winner_participant"] == "agent"
+            assert wait_end["match_summary"]["move_count"] == 4
+            assert wait_end["match_summary"]["had_check"] is True
+            assert wait_end["game_state"]["match_summary"] == wait_end["match_summary"]
+            assert "match_summary" in wait_end["next_action"]
+            assert "send_chat_message" in wait_end["next_action"]
+            assert "必ず 1 通送信" in wait_end["next_action"]
+            assert "キャラクター厳守" in wait_end["next_action"]
+
+            # get_game_state でも同様の match_summary / next_action が得られる
+            state_end = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state_end["match_summary"] == wait_end["match_summary"]
+            assert "必ず 1 通送信" in state_end["next_action"]
+
+            # 終局後に send_chat_message で感想を送っても盤面・持ち駒・終局結果は不変
+            before = svc.get_snapshot()
+            comment_res = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message",
+                    {"message": "ふふっ、白鷺家に挑むには少し早かったようですわね。"},
+                )
+            )
+            assert comment_res["accepted"] is True
+            after = svc.get_snapshot()
+            assert after.position == before.position
+            assert after.result == before.result
+            assert len(after.chat_messages) == len(before.chat_messages) + 1
+            assert after.chat_messages[-1].sender is Participant.AGENT
+
+    # 千日手終局でも match_summary と感想送信指示が返却されること
+    svc_rep = GameApplicationService(initial_human_turn=Turn.SENTE)
+    cycle = [
+        (Participant.HUMAN, "2h3h"),
+        (Participant.AGENT, "8b7b"),
+        (Participant.HUMAN, "3h2h"),
+        (Participant.AGENT, "7b8b"),
+    ]
+    for _ in range(3):
+        for participant, move_usi in cycle:
+            if svc_rep.get_snapshot().is_finished:
+                break
+            svc_rep.apply_move(participant, move_usi)
+    assert svc_rep.get_snapshot().is_finished
+    with EmbeddedMcpServer(svc_rep, host="127.0.0.1", port=0) as server_rep:
+        async with (
+            streamable_http_client(server_rep.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            state_rep = _extract_payload(await session.call_tool("get_game_state", {}))
+            assert state_rep["match_summary"]["end_reason"] == "repetition"
+            assert state_rep["match_summary"]["winner_participant"] is None
+            assert state_rep["match_summary"]["move_count"] == 12
+            assert "必ず 1 通送信" in state_rep["next_action"]
+
+    # 詰み区分 (CHECKMATE) のシリアライズ確認
+    from dataclasses import replace
+
+    from shogi_mcp.domain import GameResult
+    from shogi_mcp.mcp_server.schemas import serialize_game_state
+
+    mate_snap = replace(
+        svc.get_snapshot(),
+        result=GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+    )
+    mate_payload = serialize_game_state(mate_snap)
+    assert mate_payload["match_summary"] is not None
+    assert mate_payload["match_summary"]["end_reason"] == "checkmate"
+    assert "必ず 1 通送信" in mate_payload["next_action"]
