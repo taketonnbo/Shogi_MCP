@@ -15,6 +15,7 @@ from shogi_mcp.audio.tts_backend import (
     hiragana_to_kokoro_ipa,
     japanese_to_kokoro_phonemes,
     resolve_tts_model_paths,
+    split_tts_sentences,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "japanese_to_kokoro_phonemes",
     "normalize_for_tts",
     "resolve_tts_model_paths",
+    "split_tts_sentences",
 ]
