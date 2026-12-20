@@ -27,6 +27,7 @@ flowchart TD
     MainWin --> Board["ShogiBoardWidget<br/>(QPainter レスポンシブ盤面)"]
     MainWin --> Captured["CapturedPiecesWidget<br/>(木目調駒台・HandPieceButton)"]
     MainWin --> Chat["ChatPanel<br/>(吹き出しチャット・丸形アイコン・未接続案内バー)"]
+    MainWin --> CutIn["CheckCutInOverlay<br/>(王手カットイン・和紙巻物型)"]
     MainWin --> Overlay["GameOverOverlay<br/>(終局リザルトオーバーレイ)"]
     MainWin --> AudioMgr["AudioManager<br/>(BGM/SE/Voice 3ch 音声再生基盤)"]
     MainWin --> AudioDlg["AudioSettingsDialog<br/>(音声・演出設定モーダル)"]
@@ -47,6 +48,8 @@ flowchart TD
     PersonaSel --> PersonaAssets["PersonaAssetLoader<br/>(立ち絵・丸形アイコンキャッシュ)"]
     ProfileDlg --> PersonaAssets
     Chat --> PersonaAssets
+    CutIn --> PersonaAssets
+    CutIn --> Theme
     CropDlg --> PersonaAssets
     PersonaAssets --> Theme
     CropDlg --> Theme
@@ -70,7 +73,7 @@ flowchart TD
 ```
 
 - **レイヤー境界保証**: `gui` 配下の全モジュールは `mcp_server` を一切インポートせず、内蔵 MCP サーバの稼働・AI エージェント接続状態（`running`, `agent_connected`, `connected_client_name`, `active_session_count`, `last_activity_at` 等）は `main.py` が構築する不変値オブジェクト `McpConnectionInfo` と、購読コールバックを注入する `McpConnectionSignalBridge` を経由して `ShogiMainWindow.update_mcp_connection_info()`（後方互換エイリアス `update_mcp_info()`）へ反映し、`HomeView`・対局ヘッダー `McpStatusBadge`・`ChatPanel` の未接続案内バー・`McpConnectionDialog` を一括同期更新する。
-- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`game_over_overlay.py`・`persona_assets.py`・`avatar_crop_dialog.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
+- **カラー定義の一元化**: `QPainter` を用いる `board_widget.py`・`piece_renderer.py`・`captured_widget.py`・`check_cutin_overlay.py`・`game_over_overlay.py`・`persona_assets.py`・`avatar_crop_dialog.py` を含め、`theme.py` 以外の GUI モジュールに Hex カラーコードを直書きせず、すべて QSS 動的プロパティまたは `token_color()` 経由で `THEME_TOKENS` を参照する。
 
 ---
 
@@ -171,12 +174,13 @@ sequenceDiagram
 
 ---
 
-## 6. 音声再生基盤・シーン連動・音声設定 UI（`audio_manager.py` / `audio_settings_dialog.py` / `main_window.py`）
+## 6. 音声再生基盤・シーン連動・王手カットイン演出・音声設定 UI（`audio_manager.py` / `audio_settings_dialog.py` / `check_cutin_overlay.py` / `main_window.py`）
 
 - `AudioManager(QObject)` は `PySide6.QtMultimedia`（`QMediaPlayer` + `QAudioOutput` + `QSoundEffect`）を用いて BGM・効果音（SE）・キャラボイス（Voice）の 3 チャンネルを統合管理する（`CN-AUD-001`〜`006`）。
 - **BGM チャンネル**: 同梱 5 曲（`bgm_home.ogg` / `bgm_match_normal.ogg` / `bgm_match_climax.ogg` / `bgm_result_win.ogg` / `bgm_result_lose.ogg`、-16 LUFS 正規化済み）のループ／ワンショット再生・`QTimer` フェード遷移・Voice 再生中のダッキング（既定 `duck_ratio=0.30`）を提供する。
 - **BGM シーン連動（`ShogiMainWindow._resolve_scene_bgm()`）**: ホーム画面は `home`（ループ）、対局画面は通常時 `match_normal`（ループ）、60 手以上（`CLIMAX_MOVE_THRESHOLD`）または王手中は `match_climax`（ループ）、終局時は人間勝利なら `result_win`・敗北／引き分けなら `result_lose`（ワンショット）へフェード切替する。
-- **SE チャンネル・イベント連動**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。`ShogiBoardWidget` は `piece_selected` / `invalid_action` シグナルを発火し、`ShogiMainWindow` が選択（`select`）・不正操作（`invalid`）・通常手（`move_normal`）・駒取り／持ち駒打ち（`move_capture`）・成り確定（`promote`）・王手（`check`）・対局開始（`game_start`）・終局（`game_over`、対局画面表示中のみ 1 対局 1 回のみ再生し、ホーム滞在中の終局は `show_game_view()` 復帰時に再生）・AI チャット受信（`chat_receive`、対局画面表示中のみかつ Voice 再生中はスキップ）へ連動させる。王手検出時は `SE_CHECK` 再生後に `_on_check_detected(snapshot)` フック（および `check_detected` シグナル）を呼び出し、王手カットイン演出と疎結合に連携できる。
+- **SE チャンネル・イベント連動**: 同梱 9 音（`se_*.wav`）を `QSoundEffect` でプリロードし低遅延再生する。`ShogiBoardWidget` は `piece_selected` / `invalid_action` シグナルを発火し、`ShogiMainWindow` が選択（`select`）・不正操作（`invalid`）・通常手（`move_normal`）・駒取り／持ち駒打ち（`move_capture`）・成り確定（`promote`）・王手（`check`）・対局開始（`game_start`）・終局（`game_over`、対局画面表示中のみ 1 対局 1 回のみ再生し、ホーム滞在中の終局は `show_game_view()` 復帰時に再生）・AI チャット受信（`chat_receive`、対局画面表示中のみかつ Voice 再生中はスキップ）へ連動させる。王手検出時は `SE_CHECK` 再生と 0ms 同期して `_on_check_detected(snapshot)` が `CheckCutInOverlay.show_check(...)` を呼び出し、`check_detected` シグナルを発行する。
+- **王手カットインオーバーレイ（`CheckCutInOverlay`）**: `game_view` の子ウィジェット（`GameOverOverlay` より背面）として配置し、`WA_TransparentForMouseEvents=True` / `WA_NoSystemBackground=True` / `NoFocus` を設定して操作を一切遮断しない（`CN-APP-003` / `CN-AUD-INV-001`）。`QVariantAnimation`（既定 1150ms）で登場（0.00〜0.18 秒: 帯縦展開・立ち絵スライドイン・文字ズームイン、`OutCubic`）→ タメ（0.18〜0.85 秒: 立ち絵・文字の逆方向微動ドリフト＋金箔シマー）→ 退場（0.85〜1.15 秒: フェードアウト後 `hide()`・`finished` シグナル発行）を描画する。連続王手時は `_stop_animation_silent()` で `finished` を誤発行せず即座にリスタートする。`PersonaAssetLoader.load_standing_pixmap()` を再利用し、立ち絵未設定・破損ファイル時は和風五角形駒モチーフへ安全にフォールバックする。終局時・ホーム復帰時・対局切替時・`cutin_enabled=False` 変更時は `dismiss()`、ウィンドウ終了時は `shutdown()`（イベントフィルタ解除含む）を呼び出して安全に停止する（`CN-AUD-INV-004`）。
 - **音声・演出設定ダイアログ & DI**: `AudioSettingsDialog` は親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()`）で表示し、変更を `settings_changed` シグナル経由で `AudioManager.apply_settings()` および両画面のクイックミュートボタン（`_pre_mute_flags` による個別ミュート状態復元対応）へ即時反映する。ファイル永続化（`AudioSettingsStore.save()`）は音量スライダー操作中のみ 150ms デバウンスし、スライダー解放・既定値リセット・ダイアログ終了・チェックボックス／クイックミュート変更・ウィンドウ終了時に `flush_pending_audio_save()` で確実に即時保存する。`ShogiMainWindow` の `audio_manager` / `audio_settings_store` 引数は省略可能 DI として提供し、既存テスト互換性を維持する。
 - **Voice チャンネル**: WAV バイト列を一時ファイル経由で再生・割り込み停止し、終了・エラー・`shutdown()` 時に一時ファイルを確実に削除してダッキングを解除する。
 - **サイレントフォールバック**: 音声デバイス不在・ヘッドレス環境（CI / `pytest-qt`）・アセット欠損時も例外を投げず安全にスキップし、対局進行・UI 操作をブロックしない（`CN-AUD-006`, `CN-AUD-INV-001`, `CN-AUD-INV-004`）。
