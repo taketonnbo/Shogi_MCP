@@ -30,6 +30,7 @@ from shogi_mcp.audio import (
     hiragana_to_kokoro_ipa,
     japanese_to_kokoro_phonemes,
     resolve_tts_model_paths,
+    split_tts_sentences,
 )
 from shogi_mcp.audio.tts_backend import (
     VOICE_MAX_GAIN,
@@ -408,3 +409,105 @@ def test_float_pcm_linear_region_and_shape_boundaries() -> None:
     out_single_loud = _decode_wav_float(_float_pcm_to_wav_bytes(np.array([2.0], dtype=np.float32)))
     assert out_single_loud.shape == (1,)
     assert abs(float(out_single_loud[0])) <= VOICE_PEAK_CEILING + 1e-4
+
+
+def test_split_tts_sentences_handles_japanese_boundaries() -> None:
+    assert split_tts_sentences("") == []
+    assert split_tts_sentences("。！？") == []
+    assert split_tts_sentences("こんにちは") == ["こんにちは"]
+    assert split_tts_sentences("お見事です！次の一手を考えます。よろしくお願いしますね？") == [
+        "お見事です！",
+        "次の一手を考えます。",
+        "よろしくお願いしますね？",
+    ]
+    # 連続終止符や閉じ括弧は直前の文に残す
+    assert split_tts_sentences("本当に！？「勝ちました！」お疲れさまです。") == [
+        "本当に！？",
+        "「勝ちました！」",
+        "お疲れさまです。",
+    ]
+    # 改行区切りにも対応し、記号のみの断片はスキップする
+    assert split_tts_sentences("一行目です\n…\n二行目です。") == [
+        "一行目です",
+        "二行目です。",
+    ]
+
+
+def test_kokoro_backend_warmup_and_session_options(tmp_path: Path) -> None:
+    model_file = tmp_path / KOKORO_MODEL_FILENAME
+    voices_file = tmp_path / KOKORO_VOICES_FILENAME
+    model_file.write_bytes(b"onnx-stub")
+    voices_file.write_bytes(b"npz-stub")
+    paths = TtsModelPaths(model_file, voices_file, source="test")
+
+    created_sessions: list[tuple[_FakeOrtSession, Any]] = []
+    fake_voices = _FakeVoices()
+
+    class _FakeOptLevel:
+        ORT_ENABLE_ALL = "ALL"
+
+    class _FakeExecMode:
+        ORT_SEQUENTIAL = "SEQ"
+
+    class _FakeSessionOptions:
+        def __init__(self) -> None:
+            self.graph_optimization_level: Any = None
+            self.execution_mode: Any = None
+            self.inter_op_num_threads = -1
+            self.intra_op_num_threads = -1
+            self.configs: dict[str, str] = {}
+
+        def add_session_config_entry(self, key: str, value: str) -> None:
+            self.configs[key] = value
+
+    class _FakeOrtWithOptions:
+        SessionOptions = _FakeSessionOptions
+        GraphOptimizationLevel = _FakeOptLevel
+        ExecutionMode = _FakeExecMode
+
+        @staticmethod
+        def InferenceSession(
+            path: str,
+            sess_options: Any = None,
+            providers: list[str] | None = None,
+        ) -> _FakeOrtSession:
+            sess = _FakeOrtSession(path, providers or [])
+            created_sessions.append((sess, sess_options))
+            return sess
+
+    def _fake_import(name: str) -> Any:
+        if name == "onnxruntime":
+            return _FakeOrtWithOptions
+        if name == "numpy":
+            return np
+        if name == "pyopenjtalk":
+            return _FakeOpenJTalk
+        raise ImportError(name)
+
+    # モデル欠損時は安全に False を返す
+    missing = KokoroOnnxTtsBackend(
+        model_paths=TtsModelPaths(tmp_path / "missing.onnx", tmp_path / "missing.bin", "test")
+    )
+    assert missing.warmup() is False
+
+    backend = KokoroOnnxTtsBackend(model_paths=paths)
+    with (
+        patch("shogi_mcp.audio.tts_backend.importlib.import_module", side_effect=_fake_import),
+        patch("numpy.load", return_value=fake_voices),
+    ):
+        assert backend.warmup() is True
+        # 二重呼び出しはセッション再生成・再推論を行わず即 True
+        assert backend.warmup() is True
+
+    assert len(created_sessions) == 1
+    sess, opts = created_sessions[0]
+    assert opts is not None
+    assert opts.graph_optimization_level == "ALL"
+    assert opts.execution_mode == "SEQ"
+    assert opts.inter_op_num_threads == 1
+    assert opts.intra_op_num_threads == 0
+    assert opts.configs["session.intra_op.allow_spinning"] == "0"
+    assert len(sess.calls) == 1
+
+    backend.close()
+    assert backend._warmed_up is False

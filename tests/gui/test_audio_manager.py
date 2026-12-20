@@ -140,6 +140,7 @@ class _FakeOutput:
 class _FakeVoicePlayer:
     def __init__(self, on_play_sync_stop: bool = False) -> None:
         self.sources: list[str] = []
+        self.source_devices: list[tuple[object, str]] = []
         self.stopped = 0
         self.played = 0
         self._on_play_sync_stop = on_play_sync_stop
@@ -147,6 +148,9 @@ class _FakeVoicePlayer:
 
     def setSource(self, url) -> None:  # type: ignore[no-untyped-def]
         self.sources.append(url.toString())
+
+    def setSourceDevice(self, device, url) -> None:  # type: ignore[no-untyped-def]
+        self.source_devices.append((device, url.toString()))
 
     def play(self) -> None:
         self.played += 1
@@ -196,15 +200,20 @@ def test_audio_manager_voice_lifecycle_and_temp_cleanup(qtbot: QtBot) -> None:
 
         assert manager.play_bgm(BGM_TRACK_HOME, fade_ms=0) is True
         assert manager.play_voice_bytes(b"RIFFdummywav") is True
-        tmp_path = manager._voice_temp_path
-        assert tmp_path is not None and tmp_path.is_file()
+        buf = manager._voice_buffer
+        assert buf is not None and buf.isOpen()
+        assert bytes(buf.data().data()) == b"RIFFdummywav"
+        assert fake_player.source_devices[-1] == (buf, "voice.wav")
         assert manager.is_ducking is True
         assert manager.current_bgm_output_volume == pytest.approx(0.2)
         assert events == ["started"]
 
-        # 自然終了時にも setSource(QUrl()) を呼び一時ファイルを削除する
+        # 自然終了時にも setSource(QUrl()) でデタッチしメモリバッファを解放する
+        # （Windows Qt 6 FFmpeg の setSourceDevice(None) ハングを回避）
         manager._on_voice_state_changed(QMediaPlayer.PlaybackState.StoppedState)
-        assert not tmp_path.exists()
+        assert not buf.isOpen()
+        assert manager._voice_buffer is None
+        assert manager._voice_bytes is None
         assert fake_player.sources[-1] == ""
         assert manager.is_ducking is False
         assert manager.current_bgm_output_volume == pytest.approx(0.8)
@@ -228,7 +237,8 @@ def test_audio_manager_voice_sync_stop_does_not_emit_started_after_finished(qtbo
         assert events == ["finished"]
         assert manager.is_voice_playing is False
         assert manager.is_ducking is False
-        assert manager._voice_temp_path is None
+        assert manager._voice_buffer is None
+        assert manager._voice_bytes is None
         manager.shutdown()
 
 
@@ -240,13 +250,14 @@ def test_audio_manager_apply_settings_stops_active_voice(qtbot: QtBot) -> None:
         manager._voice_output = _FakeOutput()  # type: ignore[assignment]
 
         assert manager.play_voice_bytes(b"RIFFdummywav") is True
-        tmp_path = manager._voice_temp_path
-        assert tmp_path is not None and tmp_path.is_file()
+        buf = manager._voice_buffer
+        assert buf is not None and buf.isOpen()
         stopped_before = fake_player.stopped
 
         manager.apply_settings(AudioSettings(voice_muted=True))
         assert manager.is_voice_playing is False
-        assert not tmp_path.exists()
+        assert not buf.isOpen()
+        assert manager._voice_buffer is None
         assert fake_player.stopped == stopped_before + 1
         assert fake_player.sources[-1] == ""
 
