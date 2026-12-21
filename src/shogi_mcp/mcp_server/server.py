@@ -241,7 +241,11 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "`send_chat_message` で 1 通送信してから待機ループを終了してください）。"
         ),
     )
-    def make_move(move_usi: str, comment: str = "", expression: str = "") -> dict[str, Any]:
+    def make_move(
+        move_usi: str,
+        comment: str = "",
+        expression: str | None = None,
+    ) -> dict[str, Any]:
         """USI 指し手を着手し、任意のコメントと表情（normal/smug/surprised/frustrated）を添える."""
         try:
             snapshot = service.apply_move(
@@ -281,7 +285,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "1 通送信してから待機ループを終了してください。"
         ),
     )
-    def resign(comment: str = "", expression: str = "") -> dict[str, Any]:
+    def resign(comment: str = "", expression: str | None = None) -> dict[str, Any]:
         """エージェントが投了し、任意のコメントと表情（normal/smug/surprised/frustrated）を添える."""
         try:
             snapshot = service.resign(
@@ -378,7 +382,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "（終局後の感想を 1 通送信したあとは待機ループを終了してください）。"
         ),
     )
-    def send_chat_message(message: str, expression: str = "") -> dict[str, Any]:
+    def send_chat_message(message: str, expression: str | None = None) -> dict[str, Any]:
         """人間へ対話メッセージを送信する（expression は 4 表情から任意指定可）."""
         try:
             chat_msg = service.send_chat(
