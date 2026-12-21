@@ -20,7 +20,11 @@ from shogi_mcp.application.events import (
     TurnWaitStatus,
     build_match_summary,
 )
-from shogi_mcp.application.persona import AgentPersona, get_default_persona
+from shogi_mcp.application.persona import (
+    AgentPersona,
+    get_default_persona,
+    infer_expression_from_context,
+)
 from shogi_mcp.domain import (
     ChatMessage,
     Game,
@@ -29,9 +33,12 @@ from shogi_mcp.domain import (
     Move,
     NotYourTurnError,
     Participant,
+    PersonaExpression,
+    PieceType,
     Turn,
     format_board_human,
     format_move_ja,
+    is_in_check,
     position_to_sfen,
 )
 from shogi_mcp.engine import (
@@ -81,6 +88,9 @@ class GameApplicationService:
         )
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
+        self._last_human_move_was_check = False
+        self._last_human_move_captured_major = False
+        self._last_human_move_promoted = False
         self._listeners: list[GameEventListener] = []
         self._event_queue: deque[GameEvent] = deque()
         self._dispatching = False
@@ -285,6 +295,9 @@ class GameApplicationService:
             self._game_id += 1
             self._revision += 1
             self._game = Game.new_game(human_turn=human_turn)
+            self._last_human_move_was_check = False
+            self._last_human_move_captured_major = False
+            self._last_human_move_promoted = False
             if clear_chat:
                 self._chat_messages.clear()
                 self._agent_seen_chat_index = 0
@@ -309,6 +322,7 @@ class GameApplicationService:
         move_or_usi: Move | str,
         *,
         comment: str | None = None,
+        expression: PersonaExpression | str | None = None,
     ) -> GameSnapshot:
         """指定参加者の指し手を検証・適用し、任意コメントを同時記録する.
 
@@ -328,18 +342,49 @@ class GameApplicationService:
                 )
 
             move = Move.from_usi(move_or_usi) if isinstance(move_or_usi, str) else move_or_usi
+            captured_before = self._game.position.board.get(move.to_square)
+            captured_major = captured_before is not None and captured_before.piece_type in (
+                PieceType.ROOK,
+                PieceType.BISHOP,
+            )
+
             self._game.make_move(move, participant=participant)
+            gave_check = is_in_check(self._game.position.board, self._game.position.turn)
 
             added_chat: ChatMessage | None = None
             if trimmed_comment:
+                resolved_expr: PersonaExpression | None = None
+                if participant is Participant.AGENT:
+                    resolved_expr = infer_expression_from_context(
+                        explicit_expression=expression,
+                        persona=self._agent_persona,
+                        result=self._game.result,
+                        human_turn=self._game.human_turn,
+                        move_number=self._game.position.move_number,
+                        is_agent_move=True,
+                        agent_gave_check=gave_check,
+                        human_last_move_was_check=self._last_human_move_was_check,
+                        human_last_move_captured_major=self._last_human_move_captured_major,
+                        human_last_move_promoted=self._last_human_move_promoted,
+                    )
                 added_chat = ChatMessage(
                     sender=participant,
                     text=trimmed_comment,
                     timestamp=datetime.now(UTC),
                     move_usi=move.to_usi(),
                     move_ja=format_move_ja(move, self._game.position),
+                    expression=resolved_expr,
                 )
                 self._chat_messages.append(added_chat)
+
+            if participant is Participant.HUMAN:
+                self._last_human_move_was_check = gave_check
+                self._last_human_move_captured_major = captured_major
+                self._last_human_move_promoted = move.promote
+            else:
+                self._last_human_move_was_check = False
+                self._last_human_move_captured_major = False
+                self._last_human_move_promoted = False
 
             self._revision += 1
             snapshot = self._build_snapshot_locked()
@@ -369,7 +414,13 @@ class GameApplicationService:
         self._drain_events()
         return snapshot
 
-    def resign(self, participant: Participant, *, comment: str | None = None) -> GameSnapshot:
+    def resign(
+        self,
+        participant: Participant,
+        *,
+        comment: str | None = None,
+        expression: PersonaExpression | str | None = None,
+    ) -> GameSnapshot:
         """指定参加者の投了を処理し、終局を確定する (CN-RULE-008, CN-RULE-INV-004)."""
         trimmed_comment = comment.strip() if comment is not None else ""
 
@@ -378,10 +429,20 @@ class GameApplicationService:
 
             added_chat: ChatMessage | None = None
             if trimmed_comment:
+                resolved_expr: PersonaExpression | None = None
+                if participant is Participant.AGENT:
+                    resolved_expr = infer_expression_from_context(
+                        explicit_expression=expression,
+                        persona=self._agent_persona,
+                        result=self._game.result,
+                        human_turn=self._game.human_turn,
+                        move_number=self._game.position.move_number,
+                    )
                 added_chat = ChatMessage(
                     sender=participant,
                     text=trimmed_comment,
                     timestamp=datetime.now(UTC),
+                    expression=resolved_expr,
                 )
                 self._chat_messages.append(added_chat)
 
@@ -405,7 +466,13 @@ class GameApplicationService:
         self._drain_events()
         return snapshot
 
-    def send_chat(self, participant: Participant, text: str) -> ChatMessage:
+    def send_chat(
+        self,
+        participant: Participant,
+        text: str,
+        *,
+        expression: PersonaExpression | str | None = None,
+    ) -> ChatMessage:
         """対話メッセージを送信する (CN-DOM-INV-005).
 
         対話履歴のみを更新し、局面・持ち駒・手番・手数・対局結果には一切触れない。
@@ -415,10 +482,24 @@ class GameApplicationService:
             raise ValueError("空の対話メッセージは送信できません。")
 
         with self._lock:
+            resolved_expr: PersonaExpression | None = None
+            if participant is Participant.AGENT:
+                resolved_expr = infer_expression_from_context(
+                    explicit_expression=expression,
+                    persona=self._agent_persona,
+                    result=self._game.result,
+                    human_turn=self._game.human_turn,
+                    move_number=self._game.position.move_number,
+                    is_agent_move=False,
+                    human_last_move_was_check=self._last_human_move_was_check,
+                    human_last_move_captured_major=self._last_human_move_captured_major,
+                    human_last_move_promoted=self._last_human_move_promoted,
+                )
             msg = ChatMessage(
                 sender=participant,
                 text=cleaned,
                 timestamp=datetime.now(UTC),
+                expression=resolved_expr,
             )
             self._chat_messages.append(msg)
             self._revision += 1

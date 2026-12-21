@@ -12,7 +12,10 @@ from shogi_mcp.application import (
     PERSONA_ID_DEFAULT,
     AgentPersona,
     AvatarCropRect,
+    resolve_persona_expression_asset_path,
+    resolve_persona_result_asset_path,
 )
+from shogi_mcp.domain import PersonaExpression, normalize_expression
 from shogi_mcp.gui.theme import token_color
 
 
@@ -219,13 +222,24 @@ class PersonaAssetLoader:
         persona: AgentPersona,
         diameter: int = 44,
         *,
+        expression: PersonaExpression | str | None = None,
         dpr: float = 2.0,
     ) -> QPixmap:
-        """指定キャラクターのアンチエイリアス丸形アイコン `QPixmap` を返す."""
-        path_candidate = persona.avatar_image_path or persona.standing_image_path
-        sig = _file_cache_signature(path_candidate)
-        if sig is not None and path_candidate is not None:
-            file_key: tuple[object, ...] = ("file", sig, diameter, dpr)
+        """指定キャラクター・表情のアンチエイリアス丸形アイコン `QPixmap` を返す."""
+        resolved_expr = normalize_expression(expression)
+        expr_key = resolved_expr.value if resolved_expr is not None else None
+
+        candidates: list[str] = []
+        expr_path = resolve_persona_expression_asset_path(persona, resolved_expr)
+        for p in (expr_path, persona.avatar_image_path, persona.standing_image_path):
+            if p and p not in candidates:
+                candidates.append(p)
+
+        for path_candidate in candidates:
+            sig = _file_cache_signature(path_candidate)
+            if sig is None:
+                continue
+            file_key: tuple[object, ...] = ("file", expr_key, sig, diameter, dpr)
             cached = self._avatar_cache.get(file_key)
             if cached is not None:
                 return cached
@@ -238,6 +252,7 @@ class PersonaAssetLoader:
         fallback_key: tuple[object, ...] = (
             "fallback",
             persona.persona_id,
+            expr_key,
             _fallback_glyph(persona),
             diameter,
             dpr,
@@ -249,6 +264,53 @@ class PersonaAssetLoader:
         pixmap = _draw_fallback_avatar(persona, diameter, dpr=dpr)
         self._avatar_cache[fallback_key] = pixmap
         return pixmap
+
+    def load_result_portrait_pixmap(
+        self,
+        persona: AgentPersona,
+        outcome: str | None,
+        size: QSize,
+        *,
+        dpr: float = 2.0,
+        fallback_on_missing: bool = True,
+    ) -> QPixmap:
+        """終局勝敗区分に応じたポートレート `QPixmap` を返す（未配置・破損時は通常立ち絵）."""
+        result_path = resolve_persona_result_asset_path(persona, outcome)
+        if result_path and result_path != persona.standing_image_path:
+            sig = _file_cache_signature(result_path)
+            if sig is not None:
+                key: tuple[object, ...] = (
+                    "result",
+                    persona.persona_id,
+                    outcome,
+                    sig,
+                    size.width(),
+                    size.height(),
+                    dpr,
+                )
+                cached = self._standing_cache.get(key)
+                if cached is not None:
+                    return cached
+                loaded = _load_pixmap_from_file(result_path)
+                if not loaded.isNull():
+                    target_w = max(1, int(round(size.width() * dpr)))
+                    target_h = max(1, int(round(size.height() * dpr)))
+                    scaled = loaded.scaled(
+                        target_w,
+                        target_h,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    scaled.setDevicePixelRatio(dpr)
+                    self._standing_cache[key] = scaled
+                    return scaled
+
+        return self.load_standing_pixmap(
+            persona,
+            size,
+            dpr=dpr,
+            fallback_on_missing=fallback_on_missing,
+        )
 
     def load_standing_pixmap(
         self,
