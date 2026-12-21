@@ -11,7 +11,14 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, GameResult, Turn
+from shogi_mcp.domain import (
+    DEFAULT_GAME_MODE,
+    GameMode,
+    GameResult,
+    PersonaExpression,
+    Turn,
+    normalize_expression,
+)
 
 PERSONA_ID_ALICE = "alice"
 PERSONA_ID_SEBASTIAN = "sebastian"
@@ -54,6 +61,16 @@ DEFAULT_VOICE_ID = VOICE_ID_JF_ALPHA
 DEFAULT_VOICE_SPEED = 1.0
 MIN_VOICE_SPEED = 0.6
 MAX_VOICE_SPEED = 1.6
+
+RESULT_OUTCOME_AGENT_WIN = "agent_win"
+RESULT_OUTCOME_HUMAN_WIN = "human_win"
+RESULT_OUTCOME_DRAW = "draw"
+
+VALID_RESULT_OUTCOMES: tuple[str, ...] = (
+    RESULT_OUTCOME_AGENT_WIN,
+    RESULT_OUTCOME_HUMAN_WIN,
+    RESULT_OUTCOME_DRAW,
+)
 
 
 def normalize_voice_id(value: object, default: str = DEFAULT_VOICE_ID) -> str:
@@ -187,7 +204,7 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
         profile_text=(
             "大正ロマンの香り漂う名門・白鷺家の令嬢。"
             "蝶よ花よと育てられたことで、高慢な態度と容赦ない指し筋が身についてしまった"
-            "世間知らずのお嬢様。和洋折衷の袴姿に扇子を携え、"
+            "世間知らずのお嬢様。和洋折衷の着物姿に扇子を携え、"
             "特にあなたのことを人一倍舐めている節がある。"
         ),
         instruction_prompt=(
@@ -205,6 +222,10 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
             "【優勢・王手】「王手ですわ。そろそろ観念して投了なさったら？ "
             "惨めな姿を見たくありませんもの。」"
             "【劣勢・敗北】「くっ……少し油断して差し上げただけですわ！ 次は本気で参りますのよ！」"
+            "表情指定 (`expression`) の使い分け方針: 対局開始時は `normal`、通常進行の 6〜7 割は"
+            " `normal` とし、相手の悪手へのからかい・優勢・王手・AI 勝利は `smug`、"
+            "相手の好手や予想外の一手は `surprised`、"
+            "劣勢・引き分け・AI 敗北・強がり時は `frustrated` を指定してください。"
             "盤面では容赦なく鋭い手を狙い、"
             "チャット応答は 1〜2 文程度のテンポの良さを保ってください。"
         ),
@@ -237,6 +258,10 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
             "【好手】「お見事でございます。その筋を正確に読んでおられるとは、私も襟を正す思いでございます。」"
             "【優勢・王手】「王手でございます。ここまでの攻めは筋が通っておりますので、お気をつけくださいませ。」"
             "【劣勢・敗北】「参りました。私の方が見通しを誤りましたね……見事な一局、ありがとうございました。」"
+            "表情指定 (`expression`) の使い分け方針: 対局開始時は `normal`、通常進行の 6〜7 割は"
+            " `normal` とし、優勢・王手・読み通り・AI 勝利は `smug`、"
+            "相手の好手への感服時は `surprised`、"
+            "悪手・緩手への直言や劣勢・AI 敗北時は `frustrated` を指定してください。"
             "チャット応答は落ち着きのある 1〜2 文程度のテンポを保ってください。"
         ),
         standing_filename="sebastian_standing.png",
@@ -267,6 +292,10 @@ _PRESET_SPECS: dict[str, _PresetSpec] = {
             "【好手】「……その手、きれい。……少し、見直した。」"
             "【優勢・王手】「……王手。まだ、諦めないで。」"
             "【劣勢・敗北】「……負け。……あなたとなら、もう一局、指したい……かも。」"
+            "表情指定 (`expression`) の使い分け方針: 対局開始時は `normal`、通常進行の 6〜7 割は"
+            " `normal` とし、優勢・王手・AI 勝利は `smug`、"
+            "相手の好手や予想外の一手は `surprised`、"
+            "悪手への心配・劣勢・AI 敗北時は `frustrated` を指定してください。"
             "そっけなく見えても相手の指し手を静かに見守る優しさを時折滲ませ、"
             "1〜2 文の短い言葉でテンポよく応答してください。"
         ),
@@ -535,3 +564,104 @@ def get_post_game_fallback_comment(
     if result.winner is human_turn:
         return comments.human_win
     return comments.agent_win
+
+
+def resolve_persona_expression_asset_path(
+    persona: AgentPersona,
+    expression: PersonaExpression | str | None,
+) -> str | None:
+    """キャラクターと表情種別に対応するアイコンアセットパスを安全に解決する.
+
+    プリセット 3 キャラは `{persona_id}_{expression}.png` を優先解決し、
+    差分ファイル欠損時およびカスタム・標準キャラでは既存の `avatar_image_path` へ
+    安全にフォールバックする。
+    """
+    if (not persona.is_custom) and persona.persona_id in PRESET_PERSONA_IDS:
+        resolved_expr = normalize_expression(expression) or PersonaExpression.NORMAL
+        candidate = resolve_persona_asset_path(f"{persona.persona_id}_{resolved_expr.value}.png")
+        if candidate.is_file():
+            return str(candidate)
+    return persona.avatar_image_path
+
+
+def resolve_persona_result_asset_path(
+    persona: AgentPersona,
+    outcome: str | None,
+) -> str | None:
+    """キャラクターと終局勝敗区分に対応するスチル画像パスを解決する.
+
+    専用スチル（`{persona_id}_result_{outcome}.png`）が未配置、または不正な勝敗区分・
+    カスタム／標準キャラの場合は `persona.standing_image_path` へ安全にフォールバックする。
+    """
+    if (
+        (not persona.is_custom)
+        and persona.persona_id in PRESET_PERSONA_IDS
+        and isinstance(outcome, str)
+        and outcome in VALID_RESULT_OUTCOMES
+    ):
+        candidate = resolve_persona_asset_path(f"{persona.persona_id}_result_{outcome}.png")
+        if candidate.is_file():
+            return str(candidate)
+    return persona.standing_image_path
+
+
+def infer_expression_from_context(
+    *,
+    explicit_expression: object = None,
+    persona: AgentPersona | None = None,
+    result: GameResult | None = None,
+    human_turn: Turn = Turn.SENTE,
+    move_number: int = 0,
+    is_agent_move: bool = False,
+    agent_gave_check: bool = False,
+    human_last_move_was_check: bool = False,
+    human_last_move_captured_major: bool = False,
+    human_last_move_promoted: bool = False,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+    coaching_has_pending_blunder: bool = False,
+    coaching_has_chance: bool = False,
+) -> PersonaExpression:
+    """案 C（ハイブリッド）優先順位で AI キャラクターの表情を決定する.
+
+    優先順位:
+    1. 明示 `explicit_expression`（有効な `PersonaExpression` なら最優先）
+    2. 終局時ルール
+       - 引き分け: アリスのみ `frustrated` / 他 `normal`
+       - 通常対局（対戦相手）: AI 勝利=`smug`, 人間勝利=`frustrated`
+       - コーチングモード（味方タッグ）: タッグ勝利=`smug`, タッグ敗北=`frustrated`
+    3. 対局開始時（未着手かつ AI 着手でない場合）は全キャラ `normal`
+    4. コーチング中かつ未終局時: 悪手警告保留=`surprised`, チャンス到来=`smug`
+    5. AI が王手した着手は `smug`
+    6. 直前の人間着手が王手 / 大駒取り / 成りのいずれかなら `surprised`
+    7. それ以外は `normal`
+    """
+    explicit = normalize_expression(explicit_expression)
+    if explicit is not None:
+        return explicit
+
+    if result is not None:
+        if result.winner is None:
+            if persona is not None and persona.persona_id == PERSONA_ID_ALICE:
+                return PersonaExpression.FRUSTRATED
+            return PersonaExpression.NORMAL
+        human_won = result.winner is human_turn
+        if game_mode is GameMode.COACHING:
+            return PersonaExpression.SMUG if human_won else PersonaExpression.FRUSTRATED
+        return PersonaExpression.FRUSTRATED if human_won else PersonaExpression.SMUG
+
+    if move_number <= 0 and not is_agent_move:
+        return PersonaExpression.NORMAL
+
+    if game_mode is GameMode.COACHING:
+        if coaching_has_pending_blunder:
+            return PersonaExpression.SURPRISED
+        if coaching_has_chance:
+            return PersonaExpression.SMUG
+
+    if is_agent_move and agent_gave_check:
+        return PersonaExpression.SMUG
+
+    if human_last_move_was_check or human_last_move_captured_major or human_last_move_promoted:
+        return PersonaExpression.SURPRISED
+
+    return PersonaExpression.NORMAL

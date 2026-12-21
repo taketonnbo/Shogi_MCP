@@ -29,6 +29,9 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     DEFAULT_STRENGTH_LEVEL,
+    RESULT_OUTCOME_AGENT_WIN,
+    RESULT_OUTCOME_DRAW,
+    RESULT_OUTCOME_HUMAN_WIN,
     AgentPersona,
     CoachingHighlightPoint,
     CoachingStats,
@@ -46,6 +49,25 @@ _CARD_MIN_WIDTH = 560
 _CARD_MAX_WIDTH = 820
 _MAX_REVIEW_HIGHLIGHTS = 3
 _HIGHLIGHT_SUMMARY_MAX_CHARS = 38
+
+
+def resolve_overlay_result_outcome(
+    result: GameResult,
+    *,
+    human_turn: Turn,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+) -> str:
+    """終局結果・人間担当手番・対局モードから勝敗区分（agent_win / human_win / draw）を判定する.
+
+    コーチングモード時は人間とキャラクターの味方タッグとして扱い、
+    タッグ勝利を `agent_win`（キャラクターの勝利スチル）、タッグ敗北を `human_win` として返す。
+    """
+    if result.winner is None:
+        return RESULT_OUTCOME_DRAW
+    human_won = result.winner is human_turn
+    if game_mode is GameMode.COACHING:
+        return RESULT_OUTCOME_AGENT_WIN if human_won else RESULT_OUTCOME_HUMAN_WIN
+    return RESULT_OUTCOME_HUMAN_WIN if human_won else RESULT_OUTCOME_AGENT_WIN
 
 
 def format_overlay_headline_ja(
@@ -199,6 +221,7 @@ class GameOverOverlay(QWidget):
 
         self._asset_loader = asset_loader if asset_loader is not None else PersonaAssetLoader()
         self._current_persona: AgentPersona = get_default_persona()
+        self._current_result_outcome: str | None = None
         self._current_game_mode: GameMode = DEFAULT_GAME_MODE
         self._current_bot_strength: StrengthLevel = DEFAULT_STRENGTH_LEVEL
         self._current_highlights: tuple[CoachingHighlightPoint, ...] = ()
@@ -576,6 +599,11 @@ class GameOverOverlay(QWidget):
         return self._current_review_text
 
     @property
+    def current_result_outcome(self) -> str | None:
+        """直近表示した終局勝敗区分（agent_win / human_win / draw）を返す."""
+        return self._current_result_outcome
+
+    @property
     def is_voice_playing(self) -> bool:
         """読み上げボタンが再生中表示であれば True を返す."""
         return self._is_voice_playing
@@ -590,18 +618,27 @@ class GameOverOverlay(QWidget):
         """現在保持している 3 局面振り返りハイライト一覧を返す."""
         return self._current_highlights
 
-    def _apply_persona(self, persona: AgentPersona) -> None:
+    def _apply_persona(self, persona: AgentPersona, *, outcome: str | None = None) -> None:
         self._current_persona = persona
+        self._current_result_outcome = outcome
         self.persona_name_label.setText(persona.display_name)
         subtitle = persona.subtitle.strip()
         self.persona_subtitle_label.setText(subtitle)
         self.persona_subtitle_label.setVisible(bool(subtitle))
 
-        pixmap = self._asset_loader.load_standing_pixmap(
-            persona,
-            _PORTRAIT_IMAGE_SIZE,
-            fallback_on_missing=False,
-        )
+        if outcome is not None:
+            pixmap = self._asset_loader.load_result_portrait_pixmap(
+                persona,
+                outcome,
+                _PORTRAIT_IMAGE_SIZE,
+                fallback_on_missing=False,
+            )
+        else:
+            pixmap = self._asset_loader.load_standing_pixmap(
+                persona,
+                _PORTRAIT_IMAGE_SIZE,
+                fallback_on_missing=False,
+            )
         if pixmap.isNull():
             pixmap = _draw_overlay_fallback_portrait(persona, _PORTRAIT_IMAGE_SIZE)
         self.portrait_label.setPixmap(pixmap)
@@ -716,9 +753,14 @@ class GameOverOverlay(QWidget):
         coaching_stats: CoachingStats | None = None,
         review_highlights: Sequence[CoachingHighlightPoint] = (),
     ) -> None:
-        """勝敗見出し・終局理由・総手数・立ち絵・コーチング振り返りを設定して前面表示する."""
+        """勝敗見出し・終局理由・総手数・勝敗別ポートレート・コーチング振り返りを設定して前面表示する."""
         resolved_persona = persona if persona is not None else get_default_persona()
-        self._apply_persona(resolved_persona)
+        outcome = resolve_overlay_result_outcome(
+            result,
+            human_turn=human_turn,
+            game_mode=game_mode,
+        )
+        self._apply_persona(resolved_persona, outcome=outcome)
         self._current_game_mode = game_mode
         self._current_bot_strength = bot_strength_level
         is_coaching = game_mode is GameMode.COACHING

@@ -101,6 +101,26 @@ def _build_coach_roleplay_prefix(
     )
 
 
+_EXPRESSION_DIRECTIVE = (
+    "【表情指定ガイド (`expression` 任意引数: 'normal' / 'smug' / 'surprised' / 'frustrated')】"
+    "対局開始時は全員 `normal`、通常進行の 6〜7 割は `normal` とし連発を抑えてください。"
+    "場面別基準: `smug`（AI 王手・優勢・読み通り・AI 勝利）、"
+    "`surprised`（人間の好手・予想外の手・大駒取り／成り）、"
+    "`frustrated`（劣勢・AI 敗北・直言・強がり・心配）。"
+    "人間の悪手へのキャラ別差分: アリス=`smug` / セバスチャン=`frustrated` / かなで=`frustrated`。"
+    "省略・不正値時は盤面・勝敗ルールへ自動フォールバックされます。"
+)
+
+_COACHING_EXPRESSION_DIRECTIVE = (
+    "【表情指定ガイド (`expression` 任意引数: 'normal' / 'smug' / 'surprised' / 'frustrated')】"
+    "対局開始時は全員 `normal`、通常進行の 6〜7 割は `normal` とし連発を抑えてください。"
+    "味方コーチとしての場面別基準: `smug`（チャンス到来・好手・タッグ勝利・頼もしい助言）、"
+    "`surprised`（ちょっと待った！警告・BOT の鋭い手・大駒取り／成り・王手）、"
+    "`frustrated`（ピンチ・劣勢・タッグ敗北・悔しさや心配）。"
+    "省略・不正値時はタッグ勝敗およびコーチング局面ルールへ自動フォールバックされます。"
+)
+
+
 def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
     persona = snapshot.agent_persona
@@ -117,6 +137,7 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
             "【キャラクター厳守・味方コーチ専任】"
             "通常の AI 口調は使わず、`send_chat_message` の本文は必ず次の設定になりきって"
             f"作成してください。{coach_prompt} "
+            f"{_COACHING_EXPRESSION_DIRECTIVE} "
             f"【次に実行すべき操作】{base_action}"
         )
     return (
@@ -124,6 +145,7 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
         "通常の AI 口調は使わず、`send_chat_message` や `make_move` / `resign` の "
         "`comment` は必ず次のキャラクター設定・口調になりきって作成してください: "
         f"{persona.instruction_prompt} "
+        f"{_EXPRESSION_DIRECTIVE} "
         f"【次に実行すべき操作】{base_action}"
     )
 
@@ -379,13 +401,14 @@ def serialize_captured(captured: CapturedPieces) -> dict[str, int]:
     return {pt.value: count for pt, count in captured.to_dict().items()}
 
 
-def serialize_chat_message(message: ChatMessage) -> dict[str, str]:
+def serialize_chat_message(message: ChatMessage) -> dict[str, str | None]:
     """対話メッセージまたはシステム操作記録を構造化辞書へ変換する."""
-    data: dict[str, str] = {
+    data: dict[str, str | None] = {
         "sender": message.sender.value,
         "sender_ja": message.sender.display_ja,
         "text": message.text,
         "timestamp": message.timestamp.isoformat(),
+        "expression": message.expression.value if message.expression is not None else None,
     }
     if message.system_kind is not None:
         data["system_kind"] = message.system_kind
@@ -617,7 +640,7 @@ def serialize_game_state(
         }
 
     if chat_limit <= 0:
-        recent_chat: list[dict[str, str]] = []
+        recent_chat: list[dict[str, str | None]] = []
     else:
         recent_chat = [serialize_chat_message(m) for m in snapshot.chat_messages[-chat_limit:]]
 

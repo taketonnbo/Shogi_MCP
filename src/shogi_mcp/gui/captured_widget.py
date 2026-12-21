@@ -254,16 +254,24 @@ class CapturedPiecesWidget(QFrame):
         """持ち駒パネルの見出しを更新する."""
         self._title_label.setText(title)
 
-    def set_persona_avatar(self, pixmap: QPixmap | None, *, tooltip: str = "") -> None:
+    def set_persona_avatar(
+        self,
+        pixmap: QPixmap | None,
+        *,
+        tooltip: str = "",
+        expression: str | None = None,
+    ) -> None:
         """相手駒台ヘッダー左横のミニ丸形アイコンを設定する（None で非表示）."""
         if pixmap is None or pixmap.isNull():
             self.persona_avatar_button.setIcon(QIcon())
             self.persona_avatar_button.setToolTip("")
+            self.persona_avatar_button.setProperty("expression", "")
             self.persona_avatar_button.setVisible(False)
             return
         self.persona_avatar_button.setIcon(QIcon(pixmap))
         self.persona_avatar_button.setToolTip(tooltip)
         self.persona_avatar_button.setAccessibleName(tooltip)
+        self.persona_avatar_button.setProperty("expression", expression or "")
         self.persona_avatar_button.setVisible(True)
 
     def update_captured(

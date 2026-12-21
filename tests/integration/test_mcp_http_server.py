@@ -1020,3 +1020,207 @@ async def test_mcp_http_post_game_summary_and_required_comment_guidance() -> Non
     assert mate_payload["match_summary"] is not None
     assert mate_payload["match_summary"]["end_reason"] == "checkmate"
     assert "必ず 1 通送信" in mate_payload["next_action"]
+
+
+async def test_mcp_tools_expression_argument_fallback_and_serialization() -> None:
+    """MCP ツールの任意 expression 指定・省略／不正値フォールバック・ガイド出力を検証 (#165)."""
+    from shogi_mcp.domain import PersonaExpression
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            init_res = await session.initialize()
+            assert init_res.instructions is not None
+            assert "expression" in init_res.instructions
+            assert "normal" in init_res.instructions
+
+            # 1. ツール定義・スキーマに任意 expression 引数と許可 4 値が明記されていること
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            for tool_name in ("make_move", "resign", "send_chat_message"):
+                tool = tools[tool_name]
+                desc = tool.description or ""
+                for val in ("normal", "smug", "surprised", "frustrated"):
+                    assert val in desc, f"{tool_name} の説明に {val} がありません"
+                props = (tool.input_schema or {}).get("properties", {})
+                assert "expression" in props
+                required = (tool.input_schema or {}).get("required", [])
+                assert "expression" not in required
+
+            # 2. _with_persona_directive にキャラ別・場面別表情ガイドが含まれること
+            state0 = _extract_payload(await session.call_tool("get_game_state", {}))
+            for token in (
+                "表情指定ガイド",
+                "対局開始時は全員 `normal`",
+                "6〜7 割",
+                "アリス=`smug`",
+                "セバスチャン=`frustrated`",
+                "かなで=`frustrated`",
+            ):
+                assert token in state0["next_action"]
+
+            # 3. send_chat_message: 省略・不正値はエラーにせず normal へフォールバック、有効値は反映
+            omit_chat = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "さあ始めますわ。"})
+            )
+            assert omit_chat["accepted"] is True
+            assert omit_chat["message"]["expression"] == "normal"
+
+            bad_chat = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message",
+                    {"message": "不正表情テストですわ。", "expression": "angry_invalid"},
+                )
+            )
+            assert bad_chat["accepted"] is True
+            assert bad_chat["message"]["expression"] == "normal"
+
+            null_chat = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message",
+                    {"message": "null 表情テストですわ。", "expression": None},
+                )
+            )
+            assert null_chat["accepted"] is True
+            assert null_chat["message"]["expression"] == "normal"
+
+            smug_chat = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message",
+                    {"message": "ふふっ、余裕ですわ。", "expression": " SMUG "},
+                )
+            )
+            assert smug_chat["accepted"] is True
+            assert smug_chat["message"]["expression"] == "smug"
+            assert svc.get_chat_messages()[-1].expression is PersonaExpression.SMUG
+
+            # 4. 人間メッセージは expression=None でシリアライズされること
+            svc.send_chat(Participant.HUMAN, "よろしくお願いします！")
+            msgs = _extract_payload(await session.call_tool("get_chat_messages", {"limit": 10}))
+            assert msgs["messages"][-1]["sender"] == "human"
+            assert msgs["messages"][-1]["expression"] is None
+
+            # 5. make_move: 有効 expression 指定 / 不正値フォールバック（大駒取り+成り後=surprised）
+            svc.apply_move(Participant.HUMAN, "7g7f")
+            mv_explicit = _extract_payload(
+                await session.call_tool(
+                    "make_move",
+                    {
+                        "move_usi": "3c3d",
+                        "comment": "角道を開けますわよ。",
+                        "expression": "surprised",
+                    },
+                )
+            )
+            assert mv_explicit["accepted"] is True
+            assert mv_explicit["game_state"]["recent_chat"][-1]["expression"] == "surprised"
+            assert svc.get_chat_messages()[-1].expression is PersonaExpression.SURPRISED
+
+            # 非合法手に expression を付けても拒否・状態およびチャット履歴不変を維持すること
+            svc.apply_move(Participant.HUMAN, "8h2b+")
+            before_illegal_chat_count = len(svc.get_chat_messages())
+            illegal_mv = _extract_payload(
+                await session.call_tool(
+                    "make_move",
+                    {"move_usi": "1a2b", "comment": "非合法", "expression": "smug"},
+                )
+            )
+            assert illegal_mv["accepted"] is False
+            assert len(svc.get_chat_messages()) == before_illegal_chat_count
+
+            # 不正 expression でも合法手着手は受理され、大駒取り＋成り後の案 C で surprised になる
+            mv_fallback = _extract_payload(
+                await session.call_tool(
+                    "make_move",
+                    {
+                        "move_usi": "3a2b",
+                        "comment": "……っ、やりますわね。",
+                        "expression": "not_a_valid_expr",
+                    },
+                )
+            )
+            assert mv_fallback["accepted"] is True
+            assert mv_fallback["game_state"]["recent_chat"][-1]["expression"] == "surprised"
+
+            # make_move に JSON null (None) を渡してもエラーにならず正常受理されること
+            svc.apply_move(Participant.HUMAN, "2g2f")
+            mv_null = _extract_payload(
+                await session.call_tool(
+                    "make_move",
+                    {
+                        "move_usi": "8c8d",
+                        "comment": "次へ進みますわ。",
+                        "expression": None,
+                    },
+                )
+            )
+            assert mv_null["accepted"] is True
+            assert mv_null["game_state"]["recent_chat"][-1]["expression"] == "normal"
+
+            # 6. resign: 明示 expression 指定が優先され、省略・不正時は frustrated へフォールバック
+            resign_res = _extract_payload(
+                await session.call_tool(
+                    "resign",
+                    {"comment": "次は本気ですわ！", "expression": "smug"},
+                )
+            )
+            assert resign_res["accepted"] is True
+            assert resign_res["game_state"]["recent_chat"][-1]["expression"] == "smug"
+            assert svc.get_chat_messages()[-1].expression is PersonaExpression.SMUG
+
+    # 別サービスで resign の expression 省略時フォールバック（frustrated）を確認
+    svc2 = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    with EmbeddedMcpServer(svc2, host="127.0.0.1", port=0) as server2:
+        async with (
+            streamable_http_client(server2.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session2,
+        ):
+            await session2.initialize()
+            resign_fb = _extract_payload(
+                await session2.call_tool(
+                    "resign",
+                    {"comment": "くっ……参りましたわ。", "expression": None},
+                )
+            )
+            assert resign_fb["accepted"] is True
+            assert resign_fb["game_state"]["recent_chat"][-1]["expression"] == "frustrated"
+
+
+@pytest.mark.anyio
+async def test_mcp_coaching_mode_expression_directive_and_tag_fallback() -> None:
+    """コーチングモードで味方コーチ向け表情ガイドが付与され、省略時終局表情がタッグ勝敗に一致する."""
+    from shogi_mcp.application import PERSONA_ID_ALICE, get_preset_persona
+    from shogi_mcp.domain import GameMode, Participant
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        initial_persona=alice,
+        auto_start_bot=False,
+    )
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            state0 = _extract_payload(await session.call_tool("get_game_state", {}))
+            next_action = state0["next_action"]
+            assert "表情指定ガイド" in next_action
+            assert "味方コーチとしての場面別基準" in next_action
+            assert "タッグ勝利" in next_action
+            assert "タッグ敗北" in next_action
+            assert "人間の悪手へのキャラ別差分" not in next_action
+
+            # コーチング終局（人間投了 = タッグ敗北）時は expression 省略で frustrated になること
+            svc.resign(Participant.HUMAN)
+            chat_lose = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "悔しいですわ…"})
+            )
+            assert chat_lose["accepted"] is True
+            assert chat_lose["message"]["expression"] == "frustrated"

@@ -38,6 +38,7 @@ from shogi_mcp.gui.bridge import (
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
 from shogi_mcp.gui.chat_panel import (
     COACHING_QUICK_QUESTIONS,
+    ChatAvatarSize,
     ChatBubbleCard,
     ChatFontSize,
     ChatInputEdit,
@@ -129,6 +130,7 @@ __all__ = [
     "SE_PROMOTE",
     "SE_SELECT",
     "CapturedPiecesWidget",
+    "ChatAvatarSize",
     "ChatBubbleCard",
     "ChatFontSize",
     "ChatInputEdit",

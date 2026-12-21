@@ -294,10 +294,30 @@ def build_app_stylesheet() -> str:
         border-radius: 8px;
     }}
 
-    QFrame[panelRole="fontSizeSegment"] {{
+    QFrame[panelRole="fontSizeSegment"],
+    QFrame[panelRole="avatarSizeSegment"] {{
         background-color: {t["surface-subtle"]};
         border: 1px solid {t["border-default"]};
         border-radius: 8px;
+    }}
+
+    QFrame[panelRole="chatDisplayPopover"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["modal-border"]};
+        border-radius: 12px;
+    }}
+
+    QLabel[labelRole="popoverSectionTitle"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="popoverValueHint"] {{
+        color: {t["text-secondary"]};
+        font-size: 11px;
+        background-color: transparent;
     }}
 
     QFrame[panelRole="strengthSegment"] {{
@@ -902,36 +922,80 @@ def build_app_stylesheet() -> str:
         border-color: {t["border-default"]};
     }}
 
-    QPushButton[btnRole="fontSizeOption"] {{
+    QPushButton[btnRole="displaySettings"] {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+        padding: 4px 9px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="displaySettings"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="displaySettings"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="displaySettings"][open="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="displaySettings"][open="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="displaySettings"][open="true"]:pressed {{
+        background-color: {t["status-connected-border"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="displaySettings"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="fontSizeOption"],
+    QPushButton[btnRole="avatarSizeOption"] {{
         background-color: transparent;
         color: {t["text-secondary"]};
         border: none;
         border-radius: 6px;
-        padding: 2px 7px;
+        padding: 3px 9px;
         font-size: 11px;
         font-weight: bold;
     }}
-    QPushButton[btnRole="fontSizeOption"]:hover {{
+    QPushButton[btnRole="fontSizeOption"]:hover,
+    QPushButton[btnRole="avatarSizeOption"]:hover {{
         background-color: {t["accent-secondary-hover"]};
         color: {t["text-primary"]};
     }}
-    QPushButton[btnRole="fontSizeOption"]:pressed {{
+    QPushButton[btnRole="fontSizeOption"]:pressed,
+    QPushButton[btnRole="avatarSizeOption"]:pressed {{
         background-color: {t["accent-secondary-pressed"]};
         color: {t["text-primary"]};
     }}
-    QPushButton[btnRole="fontSizeOption"][selected="true"] {{
+    QPushButton[btnRole="fontSizeOption"][selected="true"],
+    QPushButton[btnRole="avatarSizeOption"][selected="true"] {{
         background-color: {t["accent-primary"]};
         color: {t["text-on-accent"]};
     }}
-    QPushButton[btnRole="fontSizeOption"][selected="true"]:hover {{
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:hover,
+    QPushButton[btnRole="avatarSizeOption"][selected="true"]:hover {{
         background-color: {t["accent-primary-hover"]};
         color: {t["text-on-accent"]};
     }}
-    QPushButton[btnRole="fontSizeOption"][selected="true"]:pressed {{
+    QPushButton[btnRole="fontSizeOption"][selected="true"]:pressed,
+    QPushButton[btnRole="avatarSizeOption"][selected="true"]:pressed {{
         background-color: {t["accent-primary-pressed"]};
         color: {t["text-on-accent"]};
     }}
-    QPushButton[btnRole="fontSizeOption"]:disabled {{
+    QPushButton[btnRole="fontSizeOption"]:disabled,
+    QPushButton[btnRole="avatarSizeOption"]:disabled {{
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
     }}
@@ -1137,8 +1201,17 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="personaAvatar"] {{
         background-color: transparent;
         border: 2px solid {t["persona-avatar-ring"]};
-        border-radius: 18px;
+        border-radius: 28px;
         padding: 0px;
+    }}
+    QPushButton[btnRole="personaAvatar"][avatarSize="small"] {{
+        border-radius: 20px;
+    }}
+    QPushButton[btnRole="personaAvatar"][avatarSize="medium"] {{
+        border-radius: 28px;
+    }}
+    QPushButton[btnRole="personaAvatar"][avatarSize="large"] {{
+        border-radius: 38px;
     }}
     QPushButton[btnRole="personaAvatar"]:hover {{
         background-color: {t["accent-primary-soft"]};

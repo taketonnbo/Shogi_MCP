@@ -11,8 +11,17 @@ from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtWidgets import QApplication
 
 from shogi_mcp.domain import ChatMessage, Participant
-from shogi_mcp.gui import ChatFontSize, ChatInputEdit, ChatPanel, build_app_stylesheet
-from shogi_mcp.gui.chat_panel import CHAT_FONT_SIZE_SETTINGS_KEY
+from shogi_mcp.gui import (
+    ChatAvatarSize,
+    ChatFontSize,
+    ChatInputEdit,
+    ChatPanel,
+    build_app_stylesheet,
+)
+from shogi_mcp.gui.chat_panel import (
+    CHAT_AVATAR_SIZE_SETTINGS_KEY,
+    CHAT_FONT_SIZE_SETTINGS_KEY,
+)
 
 
 def _make_settings(tmp_path: Path, name: str = "chat_settings.ini") -> QSettings:
@@ -49,11 +58,22 @@ def test_chat_panel_default_font_size_is_medium_15px(qtbot: Any, tmp_path: Path)
     assert panel.font_size is ChatFontSize.MEDIUM
     assert panel.font_size.body_px == 15
     assert panel.font_size.meta_px == 12
+    assert panel.avatar_size is ChatAvatarSize.MEDIUM
+    assert panel.avatar_size.image_px == 52
+    assert panel.avatar_size.button_px == 56
+    assert panel.display_settings_button.property("btnRole") == "displaySettings"
+    assert panel.display_popover.property("panelRole") == "chatDisplayPopover"
     assert panel.font_size_segment.property("panelRole") == "fontSizeSegment"
+    assert panel.avatar_size_segment.property("panelRole") == "avatarSizeSegment"
 
     for option, btn in panel.font_size_buttons.items():
         expected = "true" if option is ChatFontSize.MEDIUM else "false"
         assert btn.property("btnRole") == "fontSizeOption"
+        assert btn.property("selected") == expected
+
+    for avatar_opt, btn in panel.avatar_size_buttons.items():
+        expected = "true" if avatar_opt is ChatAvatarSize.MEDIUM else "false"
+        assert btn.property("btnRole") == "avatarSizeOption"
         assert btn.property("selected") == expected
 
     assert panel.input_edit.font().pixelSize() == 15
@@ -179,12 +199,26 @@ def test_theme_stylesheet_defines_font_size_segment_five_states() -> None:
     """テーマ QSS に文字サイズセグメントと 5 状態分離が定義されていること."""
     qss = build_app_stylesheet()
     assert 'QFrame[panelRole="fontSizeSegment"]' in qss
+    assert 'QFrame[panelRole="avatarSizeSegment"]' in qss
+    assert 'QFrame[panelRole="chatDisplayPopover"]' in qss
+    assert 'QPushButton[btnRole="displaySettings"]' in qss
+    assert 'QPushButton[btnRole="displaySettings"]:hover' in qss
+    assert 'QPushButton[btnRole="displaySettings"]:pressed' in qss
+    assert 'QPushButton[btnRole="displaySettings"][open="true"]' in qss
+    assert 'QPushButton[btnRole="displaySettings"][open="true"]:hover' in qss
+    assert 'QPushButton[btnRole="displaySettings"]:disabled' in qss
     assert 'QPushButton[btnRole="fontSizeOption"]' in qss
     assert 'QPushButton[btnRole="fontSizeOption"]:hover' in qss
     assert 'QPushButton[btnRole="fontSizeOption"]:pressed' in qss
     assert 'QPushButton[btnRole="fontSizeOption"][selected="true"]' in qss
     assert 'QPushButton[btnRole="fontSizeOption"][selected="true"]:hover' in qss
     assert 'QPushButton[btnRole="fontSizeOption"]:disabled' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"]' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"]:hover' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"]:pressed' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"][selected="true"]' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"][selected="true"]:hover' in qss
+    assert 'QPushButton[btnRole="avatarSizeOption"]:disabled' in qss
 
 
 def test_chat_composer_multiline_enter_submit_shift_enter_newline_and_ime_guard(
@@ -347,3 +381,388 @@ def test_chat_bubble_move_tag_prefers_japanese_notation_and_falls_back_to_usi(
     assert panel.bubbles[0].move_tag_label.text() == "指し手: △3四歩(3三)"
     assert panel.bubbles[1].move_tag_label is not None
     assert panel.bubbles[1].move_tag_label.text() == "指し手: 7g7f"
+
+
+def test_chat_display_popover_toggle_labels_and_avatar_size_switching(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """表示ポップアップ開閉・「アイコン」表記・3段階アイコンサイズ即時切替を検証する (#163)."""
+    from shogi_mcp.application import PERSONA_ID_ALICE, get_preset_persona
+
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        app.setStyleSheet(build_app_stylesheet())
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    panel = ChatPanel(settings=_make_settings(tmp_path, "avatar_sizes.ini"), initial_persona=alice)
+    qtbot.addWidget(panel)
+    panel.resize(420, 600)
+    panel.show()
+
+    # 表示ボタンおよびポップアップ内に「アイコン」表記があり、「顔」表記が一切ないこと
+    assert "表示" in panel.display_settings_button.text()
+    assert "アイコン:中" in panel.display_settings_button.text()
+    assert "文字:中" in panel.display_settings_button.text()
+    assert "アイコン" in panel.display_settings_button.toolTip()
+    assert "顔" not in panel.display_settings_button.text()
+    assert "顔" not in panel.display_settings_button.toolTip()
+    assert "アイコン" in panel.avatar_size_title_label.text()
+    assert "顔" not in panel.avatar_size_title_label.text()
+    assert "文字" in panel.font_size_title_label.text()
+
+    # ポップアップ開閉トグルと open プロパティ連動
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
+    qtbot.mouseClick(panel.display_settings_button, Qt.MouseButton.LeftButton)
+    assert panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "true"
+
+    qtbot.mouseClick(panel.display_settings_button, Qt.MouseButton.LeftButton)
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
+    # 再度開いてアイコンサイズを 3 段階（小 36px / 中 52px / 大 72px）へ切替
+    qtbot.mouseClick(panel.display_settings_button, Qt.MouseButton.LeftButton)
+    assert panel.display_popover.isVisible()
+
+    emitted: list[str] = []
+    panel.avatar_size_changed.connect(emitted.append)
+
+    panel.append_message(_sample_message(sender=Participant.AGENT, text="最初の発言ですわ。"))
+    assert len(panel.agent_avatar_buttons) == 1
+    assert panel.agent_avatar_buttons[0].width() == 56
+    assert panel.agent_avatar_buttons[0].height() == 56
+    assert panel.agent_avatar_buttons[0].iconSize().width() == 52
+    assert panel.agent_avatar_buttons[0].property("avatarSize") == "medium"
+
+    for target, expected_img, expected_btn in (
+        (ChatAvatarSize.SMALL, 36, 40),
+        (ChatAvatarSize.LARGE, 72, 76),
+        (ChatAvatarSize.MEDIUM, 52, 56),
+    ):
+        qtbot.mouseClick(panel.avatar_size_buttons[target], Qt.MouseButton.LeftButton)
+        assert panel.avatar_size is target
+        assert emitted[-1] == target.value
+        assert f"アイコン:{target.label}" in panel.display_settings_button.text()
+        for opt, btn in panel.avatar_size_buttons.items():
+            assert btn.property("selected") == ("true" if opt is target else "false")
+
+        # 既存吹き出しアイコンのサイズ・iconSize・avatarSize プロパティが即時更新されること
+        avatar_btn = panel.agent_avatar_buttons[0]
+        assert avatar_btn.width() == expected_btn
+        assert avatar_btn.height() == expected_btn
+        assert avatar_btn.iconSize().width() == expected_img
+        assert avatar_btn.iconSize().height() == expected_img
+        assert avatar_btn.property("avatarSize") == target.value
+        assert not avatar_btn.icon().isNull()
+
+        # ヘッダー左上の丸形アイコンは省スペースのため 26px 固定であること
+        assert panel.header_persona_button.iconSize().width() == 26
+        assert panel.header_persona_button.iconSize().height() == 26
+
+    assert emitted == ["small", "large", "medium"]
+
+    # 同一サイズ再クリックでは再発火しない
+    qtbot.mouseClick(panel.avatar_size_buttons[ChatAvatarSize.MEDIUM], Qt.MouseButton.LeftButton)
+    assert emitted == ["small", "large", "medium"]
+
+    # 大 (72px) へ切り替えたあとに新規追記した吹き出しへも 72/76px が適用されること
+    qtbot.mouseClick(panel.avatar_size_buttons[ChatAvatarSize.LARGE], Qt.MouseButton.LeftButton)
+    panel.append_message(_sample_message(sender=Participant.AGENT, text="大アイコンの新規発言。"))
+    newest_btn = panel.agent_avatar_buttons[-1]
+    assert newest_btn.width() == 76
+    assert newest_btn.height() == 76
+    assert newest_btn.iconSize().width() == 72
+    assert newest_btn.property("avatarSize") == "large"
+
+    panel.close_display_popover()
+    assert not panel.display_popover.isVisible()
+
+    # WA_NoMouseReplay・アンカー外クリック抑止・hideEvent 自動クローズを検証
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    assert panel.display_popover.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+    panel.open_display_popover()
+    assert panel.display_popover.isVisible()
+    anchor_center_global = panel.display_settings_button.mapToGlobal(
+        panel.display_settings_button.rect().center()
+    )
+    outside_local = panel.display_popover.mapFromGlobal(anchor_center_global)
+    press_ev = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(outside_local),
+        QPointF(anchor_center_global),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    panel.display_popover.mousePressEvent(press_ev)
+    QApplication.processEvents()
+    # イベントループを跨いだ後のリプレイ呼び出しでも再オープンしないこと
+    panel._toggle_display_popover()
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
+    # 親パネル hideEvent 時に開いているポップアップも自動クローズされること
+    panel.open_display_popover()
+    assert panel.display_popover.isVisible()
+    panel.hide()
+    QApplication.processEvents()
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
+
+def test_chat_avatar_size_persistence_and_invalid_fallback(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """選択したアイコンサイズが QSettings で永続化・復元され、不正値時は MEDIUM になること."""
+    settings_path = tmp_path / "avatar_persisted.ini"
+
+    panel1 = ChatPanel(settings=QSettings(str(settings_path), QSettings.Format.IniFormat))
+    qtbot.addWidget(panel1)
+    panel1.open_display_popover()
+    qtbot.mouseClick(panel1.avatar_size_buttons[ChatAvatarSize.LARGE], Qt.MouseButton.LeftButton)
+    assert panel1.avatar_size is ChatAvatarSize.LARGE
+    panel1.close_display_popover()
+
+    panel2 = ChatPanel(settings=QSettings(str(settings_path), QSettings.Format.IniFormat))
+    qtbot.addWidget(panel2)
+    assert panel2.avatar_size is ChatAvatarSize.LARGE
+    assert panel2.avatar_size_buttons[ChatAvatarSize.LARGE].property("selected") == "true"
+    assert panel2.avatar_size_buttons[ChatAvatarSize.MEDIUM].property("selected") == "false"
+    panel2.append_message(_sample_message(sender=Participant.AGENT, text="復元テスト"))
+    assert panel2.agent_avatar_buttons[0].width() == 76
+    assert panel2.agent_avatar_buttons[0].iconSize().width() == 72
+
+    # 不正値フォールバック
+    bad_settings = _make_settings(tmp_path, "avatar_invalid.ini")
+    bad_settings.setValue(CHAT_AVATAR_SIZE_SETTINGS_KEY, "huge_unknown")
+    bad_settings.sync()
+    panel3 = ChatPanel(settings=_make_settings(tmp_path, "avatar_invalid.ini"))
+    qtbot.addWidget(panel3)
+    assert panel3.avatar_size is ChatAvatarSize.MEDIUM
+    assert panel3.avatar_size_buttons[ChatAvatarSize.MEDIUM].property("selected") == "true"
+
+    assert ChatAvatarSize.from_value(None) is ChatAvatarSize.MEDIUM
+    assert ChatAvatarSize.from_value(999) is ChatAvatarSize.MEDIUM
+    assert ChatAvatarSize.from_value(" SMALL ") is ChatAvatarSize.SMALL
+    assert ChatAvatarSize.from_value(ChatAvatarSize.LARGE) is ChatAvatarSize.LARGE
+
+
+def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """狭小画面（960px 相当・300px チャット幅）＋大アイコン (72px) でも見切れ・横溢れがないこと."""
+    from shogi_mcp.application import (
+        PERSONA_ID_SEBASTIAN,
+        GameApplicationService,
+        get_preset_persona,
+    )
+    from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    # ShogiMainWindow が生成する ChatPanel の QSettings を tmp_path INI へ隔離し実環境を汚染しない
+    isolated_ini = tmp_path / "window_narrow.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
+
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        app.setStyleSheet(build_app_stylesheet())
+
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    service = GameApplicationService(initial_persona=sebastian)
+    window = ShogiMainWindow(service)
+    qtbot.addWidget(window)
+    window.resize(960, 700)
+    window.show_game_view()
+    window.show()
+    QApplication.processEvents()
+
+    panel = window.chat_panel
+    panel.set_avatar_size(ChatAvatarSize.LARGE)
+    panel.append_message(
+        _sample_message(
+            sender=Participant.AGENT,
+            text="失礼を承知で申し上げますが、その一手は急ぎすぎでございます。守りの要が空いておりますよ。",
+            move_usi="3c3d",
+            move_ja="△3四歩(3三)",
+        )
+    )
+    QApplication.processEvents()
+
+    assert panel.minimumSizeHint().width() <= panel.width()
+    assert panel.header_persona_button.text() != ""
+    assert panel.display_settings_button.isVisible()
+    # AI 行（アイコン 76px + 余白 + バブル最大幅）がビューポート幅を超過しないこと
+    viewport_w = panel._scroll.viewport().width()
+    assert panel.bubbles[-1].maximumWidth() + ChatAvatarSize.LARGE.button_px <= viewport_w
+
+    # さらに狭い 300px パネル単体でも破綻せず、表示ボタンがコンパクト表記へ縮退すること
+    narrow = ChatPanel(
+        settings=_make_settings(tmp_path, "narrow.ini"),
+        initial_persona=sebastian,
+    )
+    narrow.setStyleSheet(build_app_stylesheet())
+    qtbot.addWidget(narrow)
+    narrow.resize(300, 500)
+    narrow.show()
+    narrow.set_avatar_size(ChatAvatarSize.LARGE)
+    narrow.append_message(_sample_message(sender=Participant.AGENT, text="狭小幅の折り返し確認"))
+    QApplication.processEvents()
+    assert narrow.minimumSizeHint().width() <= 300
+    assert narrow.display_settings_button.text() == "表示 ▾"
+    assert narrow.bubbles[0].maximumWidth() + ChatAvatarSize.LARGE.button_px <= (
+        narrow._scroll.viewport().width()
+    )
+
+
+def test_chat_panel_preserves_past_bubble_expressions_and_syncs_latest_to_header_and_komadai(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """過去発言の表情固定保持・サイズ/キャラ変更時の維持・ヘッダー＆相手駒台最新表情連動を検証."""
+    from shogi_mcp.application import (
+        PERSONA_ID_ALICE,
+        PERSONA_ID_KANADE,
+        GameApplicationService,
+        get_preset_persona,
+    )
+    from shogi_mcp.domain import PersonaExpression, Turn
+    from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    isolated_ini = tmp_path / "expr_sync.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    panel = ChatPanel(settings=_make_settings(tmp_path, "expr_panel.ini"), initial_persona=alice)
+    qtbot.addWidget(panel)
+    panel.show()
+
+    latest_events: list[str] = []
+    panel.latest_expression_changed.connect(latest_events.append)
+
+    def _latest(target: ChatPanel) -> PersonaExpression:
+        return target.latest_agent_expression
+
+    # 未発言時は normal
+    assert _latest(panel) is PersonaExpression.NORMAL
+    assert panel.header_persona_button.property("expression") == "normal"
+
+    # 4 表情を連続受信: 各吹き出しが自身の表情を固定保持し、ヘッダーのみ最新表情へ追従
+    sequence = [
+        (PersonaExpression.NORMAL, "さあ始めますわ。"),
+        (PersonaExpression.SMUG, "ふふっ、王手ですわ。"),
+        (PersonaExpression.SURPRISED, "……っ、その手は予想外ですわね。"),
+        (PersonaExpression.FRUSTRATED, "くっ……次は本気ですわよ！"),
+    ]
+    for expr, text in sequence:
+        panel.append_message(
+            ChatMessage(
+                sender=Participant.AGENT,
+                text=text,
+                timestamp=datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC),
+                expression=expr,
+            )
+        )
+        assert panel.latest_agent_expression is expr
+        assert panel.header_persona_button.property("expression") == expr.value
+
+    assert latest_events == ["smug", "surprised", "frustrated"]
+    assert panel.agent_avatar_expressions == (
+        PersonaExpression.NORMAL,
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    )
+    assert [btn.property("expression") for btn in panel.agent_avatar_buttons] == [
+        "normal",
+        "smug",
+        "surprised",
+        "frustrated",
+    ]
+
+    # 異なる表情の吹き出しアイコンは実際に異なる画像ピクセルを描画していること
+    img_normal = panel.agent_avatar_buttons[0].icon().pixmap(52, 52).toImage()
+    img_smug = panel.agent_avatar_buttons[1].icon().pixmap(52, 52).toImage()
+    img_surprised = panel.agent_avatar_buttons[2].icon().pixmap(52, 52).toImage()
+    assert img_normal != img_smug
+    assert img_smug != img_surprised
+
+    # アイコンサイズを小 (36px) / 大 (72px) へ変更しても各吹き出しの表情は固定維持されること
+    for target_size in (ChatAvatarSize.SMALL, ChatAvatarSize.LARGE, ChatAvatarSize.MEDIUM):
+        panel.set_avatar_size(target_size)
+        assert panel.agent_avatar_expressions == (
+            PersonaExpression.NORMAL,
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        )
+        assert [btn.property("expression") for btn in panel.agent_avatar_buttons] == [
+            "normal",
+            "smug",
+            "surprised",
+            "frustrated",
+        ]
+        assert all(
+            btn.iconSize().width() == target_size.image_px for btn in panel.agent_avatar_buttons
+        )
+
+    # キャラ切替しても各吹き出しの表情は保持され、ヘッダーは最新表情 (frustrated) を維持
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    panel.set_persona(kanade)
+    assert panel.agent_avatar_expressions == (
+        PersonaExpression.NORMAL,
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    )
+    assert _latest(panel) is PersonaExpression.FRUSTRATED
+    assert panel.header_persona_button.property("expression") == "frustrated"
+
+    # 履歴クリア（新規対局相当）でヘッダー最新表情が normal へ戻ること
+    panel.set_messages(())
+    assert _latest(panel) is PersonaExpression.NORMAL
+    assert panel.header_persona_button.property("expression") == "normal"
+
+    # ShogiMainWindow 統合: 相手駒台 (20px) が最新 AI 表情へ同期し新規対局で normal へ戻る
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    win.show_game_view()
+    win.show()
+    QApplication.processEvents()
+
+    assert win.agent_captured_widget.persona_avatar_button.property("expression") == "normal"
+    assert win.agent_captured_widget.persona_avatar_button.iconSize().width() == 20
+
+    svc.send_chat(Participant.AGENT, "ふふっ、お見通しですわ。", expression="smug")
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "smug",
+        timeout=3000,
+    )
+    assert _latest(win.chat_panel) is PersonaExpression.SMUG
+    assert win.chat_panel.header_persona_button.property("expression") == "smug"
+
+    # 新規対局開始でヘッダー・相手駒台ともに normal へ戻る
+    svc.start_new_game(human_turn=Turn.SENTE, force=True)
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "normal",
+        timeout=3000,
+    )
+    assert _latest(win.chat_panel) is PersonaExpression.NORMAL

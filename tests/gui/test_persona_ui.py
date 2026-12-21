@@ -690,3 +690,137 @@ def test_fullname_personas_layout_cards_profile_chat_captured_and_cutin(qtbot: A
         assert overlay.has_standing_portrait is True
         assert overlay._resolve_subtitle_text() == f"{full_name}の王手"
         overlay.shutdown()
+
+
+def test_persona_asset_loader_expression_cache_and_result_portrait_fallback(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """PersonaAssetLoader の表情キャッシュ分離・破損安全復帰・終局スチルフォールバックを検証."""
+    from PySide6.QtCore import QSize
+
+    from shogi_mcp.application import RESULT_OUTCOME_AGENT_WIN, RESULT_OUTCOME_HUMAN_WIN
+    from shogi_mcp.domain import PersonaExpression
+
+    loader = PersonaAssetLoader()
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+
+    # 1. 同梱 4 表情が別々の QPixmap としてキャッシュ・解決されること
+    pix_normal = loader.load_avatar_pixmap(alice, diameter=52, expression=PersonaExpression.NORMAL)
+    pix_smug = loader.load_avatar_pixmap(alice, diameter=52, expression=PersonaExpression.SMUG)
+    pix_surprised = loader.load_avatar_pixmap(
+        alice, diameter=52, expression=PersonaExpression.SURPRISED
+    )
+    pix_frustrated = loader.load_avatar_pixmap(
+        alice, diameter=52, expression=PersonaExpression.FRUSTRATED
+    )
+    for pix in (pix_normal, pix_smug, pix_surprised, pix_frustrated):
+        assert not pix.isNull()
+        assert pix.width() == 104  # 52 * dpr(2.0)
+
+    # キャッシュヒット時は同一オブジェクト、異なる表情は異なるオブジェクト
+    assert loader.load_avatar_pixmap(alice, diameter=52, expression="smug") is pix_smug
+    assert pix_normal is not pix_smug
+    assert pix_smug is not pix_surprised
+    assert pix_surprised is not pix_frustrated
+
+    # 2. 表情画像破損時は通常アバターへ安全フォールバック、スチル配置時は専用スチル優先
+    fake_dir = tmp_path / "fake_personas"
+    fake_dir.mkdir()
+    standing_img = QImage(120, 160, QImage.Format.Format_ARGB32)
+    standing_img.fill(QColor(20, 180, 40))  # 緑: 通常立ち絵
+    assert standing_img.save(str(fake_dir / "alice_standing.png"))
+
+    avatar_img = QImage(128, 128, QImage.Format.Format_ARGB32)
+    avatar_img.fill(QColor(40, 80, 220))  # 青: 通常アバター
+    assert avatar_img.save(str(fake_dir / "alice_avatar.png"))
+    assert avatar_img.save(str(fake_dir / "alice_normal.png"))
+
+    # smug は破損ファイル
+    (fake_dir / "alice_smug.png").write_bytes(b"corrupted-not-png")
+
+    # agent_win スチルのみ赤画像で配置、human_win スチルは破損ファイル
+    win_img = QImage(120, 160, QImage.Format.Format_ARGB32)
+    win_img.fill(QColor(220, 40, 40))  # 赤: 勝利スチル
+    assert win_img.save(str(fake_dir / "alice_result_agent_win.png"))
+    (fake_dir / "alice_result_human_win.png").write_bytes(b"corrupted-still")
+
+    monkeypatch.setattr(
+        "shogi_mcp.application.persona.resolve_persona_assets_dir", lambda: fake_dir
+    )
+    fake_alice = get_preset_persona(PERSONA_ID_ALICE)
+    loader2 = PersonaAssetLoader()
+
+    # 破損 smug は青の通常アバターへフォールバックすること
+    fb_smug = loader2.load_avatar_pixmap(
+        fake_alice, diameter=40, expression=PersonaExpression.SMUG, dpr=1.0
+    )
+    assert not fb_smug.isNull()
+    c_smug = fb_smug.toImage().pixelColor(20, 20)
+    assert c_smug.blue() > 180 and c_smug.red() < 80
+
+    # agent_win は赤スチル、破損 human_win は緑の通常立ち絵へフォールバックすること
+    win_pix = loader2.load_result_portrait_pixmap(
+        fake_alice, RESULT_OUTCOME_AGENT_WIN, QSize(120, 160), dpr=1.0
+    )
+    c_win = win_pix.toImage().pixelColor(60, 80)
+    assert c_win.red() > 180 and c_win.green() < 80
+
+    lose_pix = loader2.load_result_portrait_pixmap(
+        fake_alice, RESULT_OUTCOME_HUMAN_WIN, QSize(120, 160), dpr=1.0
+    )
+    c_lose = lose_pix.toImage().pixelColor(60, 80)
+    assert c_lose.green() > 150 and c_lose.red() < 80
+
+
+def test_custom_and_default_personas_handle_expression_messages_without_crash(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """カスタム・標準キャラで表情付きメッセージを受信してもフォールバック表示され破綻しないこと."""
+    from datetime import UTC, datetime
+
+    from PySide6.QtCore import QSettings
+
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.domain import ChatMessage, Participant, PersonaExpression
+    from shogi_mcp.gui import PersonaProfileDialog
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    isolated_ini = tmp_path / "custom_expr.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
+
+    custom_p = build_custom_persona(
+        CustomPersonaConfig(display_name="カスタム師匠", profile_text="自由設定テスト")
+    )
+    default_p = get_default_persona()
+
+    for persona in (custom_p, default_p):
+        svc = GameApplicationService(initial_persona=persona)
+        win = ShogiMainWindow(svc)
+        qtbot.addWidget(win)
+        win.show_game_view()
+        win.show()
+
+        for expr in PersonaExpression:
+            win.chat_panel.append_message(
+                ChatMessage(
+                    sender=Participant.AGENT,
+                    text=f"{expr.value} テスト発言",
+                    timestamp=datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC),
+                    expression=expr,
+                )
+            )
+            assert not win.chat_panel.agent_avatar_buttons[-1].icon().isNull()
+            assert not win.chat_panel.header_persona_button.icon().isNull()
+            assert not win.agent_captured_widget.persona_avatar_button.icon().isNull()
+
+        # プロフィールモーダルは常に通常立ち絵で固定表示されること
+        profile_dlg = PersonaProfileDialog(persona)
+        qtbot.addWidget(profile_dlg)
+        assert not profile_dlg.standing_label.pixmap().isNull()

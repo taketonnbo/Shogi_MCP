@@ -11,7 +11,7 @@ from mcp.server.mcpserver import MCPServer
 
 from shogi_mcp import __version__
 from shogi_mcp.application import EngineAnalysisResult, GameApplicationService, StrengthLevel
-from shogi_mcp.domain import Participant, ShogiError
+from shogi_mcp.domain import Participant, ShogiError, normalize_expression
 from shogi_mcp.mcp_server.schemas import (
     build_game_state_next_action,
     serialize_agent_persona,
@@ -99,9 +99,14 @@ _SERVER_INSTRUCTIONS = (
     "【キャラクター対話ロールプレイ指針】"
     "`get_game_state` の `agent_persona` や `wait_for_turn` の `game_state.agent_persona` が "
     "`null` でない場合は、"
-    "`send_chat_message` や（通常対局時の）`make_move` の `comment` で `agent_persona.name` "
-    "および `agent_persona.roleplay_instruction` に従い、そのキャラクターの性格・口調になりきって"
-    "自然なテンポで人間と対話してください（コーチングモードでは味方のコーチ立場へ読み替えること）。"
+    "`send_chat_message` や（通常対局時の）`make_move` / `resign` の `comment` で "
+    "`agent_persona.name` および `agent_persona.roleplay_instruction` に従い、"
+    "そのキャラクターの性格・口調になりきって自然なテンポで人間と対話してください"
+    "（コーチングモードでは味方のコーチ立場へ読み替えること）。"
+    'あわせて任意引数 `expression`（許可値: `"normal"` / `"smug"` / `"surprised"` / '
+    '`"frustrated"`、省略可）でセリフの感情に合う表情を指定できます'
+    '（対局開始時は全員 `"normal"`、通常進行の 6〜7 割は `"normal"` とし、省略・不正値時は'
+    "局面・勝敗に応じたフォールバック表情が自動選択されます）。"
     "`agent_persona` が `null` の場合はキャラクター指定なしとして自然な口調で対話してください。"
     "ただし、いかなるキャラクター設定であっても将棋ルール厳守・コーチ専任規約・段階ヒントの"
     "ネタバレ防止および `wait_for_turn` 待機継続プロトコルを最優先とします。"
@@ -265,7 +270,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         description=(
             "通常対局モードのエージェント手番で USI 形式の指し手"
             "（例: '7g7f', '8h2b+', 'P*5e'）を着手します。"
-            "任意の対話コメントを添えられます（`agent_persona` が設定されている場合は通常の AI "
+            "任意の対話コメント `comment` と任意の表情指定 `expression`（省略可、許可値: "
+            "'normal' / 'smug' / 'surprised' / 'frustrated'、空文字・不正値時は盤面ルールへ"
+            "フォールバック）を添えられます（`agent_persona` が設定されている場合は通常の AI "
             "口調を使わず、必ず `agent_persona.roleplay_instruction` の口調・性格になりきって "
             "`comment` を作成してください）。"
             "コーチングモード（`game_mode == 'coaching'`）ではエージェントは味方のコーチ専任の"
@@ -279,12 +286,18 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "`send_chat_message` で 1 通送信してから待機ループを終了してください）。"
         ),
     )
-    def make_move(move_usi: str, comment: str = "") -> dict[str, Any]:
+    def make_move(
+        move_usi: str,
+        comment: str = "",
+        expression: str | None = None,
+    ) -> dict[str, Any]:
+        """USI 指し手を着手し、任意のコメントと表情（normal/smug/surprised/frustrated）を添える."""
         try:
             snapshot = service.apply_move(
                 Participant.AGENT,
                 move_usi,
                 comment=comment or None,
+                expression=normalize_expression(expression),
             )
             applied_usi = (
                 snapshot.last_move.to_usi() if snapshot.last_move is not None else move_usi.strip()
@@ -308,6 +321,9 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         name="resign",
         description=(
             "通常対局モードでエージェントが投了し、エージェントの負けとして終局を確定します。"
+            "任意のコメント `comment` と任意の表情指定 `expression`（省略可、許可値: "
+            "'normal' / 'smug' / 'surprised' / 'frustrated'、空文字・不正値時は勝敗ルールへ"
+            "フォールバック）を添えられます。"
             "コーチングモード（`game_mode == 'coaching'`）ではエージェントは味方のコーチ専任の"
             "ため使用禁止です（呼んでも盤面・対局結果は一切変更されず "
             "`coaching_mode_resign_not_allowed` エラーで安全拒否されます）。"
@@ -317,9 +333,14 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "1 通送信してから待機ループを終了してください。"
         ),
     )
-    def resign(comment: str = "") -> dict[str, Any]:
+    def resign(comment: str = "", expression: str | None = None) -> dict[str, Any]:
+        """エージェントが投了し、任意のコメントと表情（normal/smug/surprised/frustrated）を添える."""
         try:
-            snapshot = service.resign(Participant.AGENT, comment=comment or None)
+            snapshot = service.resign(
+                Participant.AGENT,
+                comment=comment or None,
+                expression=normalize_expression(expression),
+            )
             return {
                 "accepted": True,
                 "game_state": serialize_game_state(snapshot),
@@ -411,6 +432,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "コーチングモードでは味方のコーチとして実況・ヒント・警告解説・質問回答・終局総評を"
             "伝える主要ツールです。"
             "盤面・持ち駒・手番・手数・対局結果には一切影響しません。"
+            "任意の表情指定 `expression`（省略可、許可値: 'normal' / 'smug' / 'surprised' / "
+            "'frustrated'、空文字・不正値時は局面・勝敗ルールへフォールバック）を指定できます。"
             "`agent_persona` が設定されている場合は通常の AI 口調を絶対に使わず、必ず "
             "`agent_persona.roleplay_instruction` のキャラクター性格・一人称・口調になりきって "
             "`message` を作成してください。"
@@ -419,9 +442,14 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "（終局後の感想・総評を 1 通送信したあとは待機ループを終了してください）。"
         ),
     )
-    def send_chat_message(message: str) -> dict[str, Any]:
+    def send_chat_message(message: str, expression: str | None = None) -> dict[str, Any]:
+        """人間へ対話メッセージを送信する（expression は 4 表情から任意指定可）."""
         try:
-            chat_msg = service.send_chat(Participant.AGENT, message)
+            chat_msg = service.send_chat(
+                Participant.AGENT,
+                message,
+                expression=normalize_expression(expression),
+            )
             snapshot = service.get_snapshot()
             if snapshot.is_finished:
                 next_action = (

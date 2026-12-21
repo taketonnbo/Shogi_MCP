@@ -47,12 +47,14 @@ from shogi_mcp.domain import (
     GameResult,
     Move,
     Participant,
+    PersonaExpression,
     PieceType,
     Position,
     ShogiError,
     Turn,
     format_move_ja,
     is_in_check,
+    normalize_expression,
     reconstruct_position_at,
 )
 from shogi_mcp.gui.audio_manager import (
@@ -520,6 +522,7 @@ class ShogiMainWindow(QMainWindow):
         )
         self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.chat_panel.persona_icon_clicked.connect(self.open_persona_profile_dialog)
+        self.chat_panel.latest_expression_changed.connect(self._on_agent_expression_changed)
         self.agent_captured_widget.persona_icon_clicked.connect(self.open_persona_profile_dialog)
         self.blunder_banner.undo_requested.connect(
             self._coaching_controller.on_blunder_undo_clicked
@@ -1457,10 +1460,7 @@ class ShogiMainWindow(QMainWindow):
             self.agent_captured_widget.setToolTip(bot_title)
         else:
             if persona_changed or mode_changed:
-                self.agent_captured_widget.set_persona_avatar(
-                    self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
-                    tooltip=f"{persona.display_name} のプロフィールを表示",
-                )
+                self._sync_agent_captured_avatar(persona, self.chat_panel.latest_agent_expression)
             if persona_changed or turn_changed or mode_changed:
                 short_name = (
                     persona.display_name
@@ -1478,6 +1478,30 @@ class ShogiMainWindow(QMainWindow):
         self._last_synced_agent_turn = resolved_turn
         self._last_synced_game_mode = resolved_mode
         self._last_synced_bot_strength = resolved_strength
+
+    def _sync_agent_captured_avatar(
+        self,
+        persona: AgentPersona,
+        expression: PersonaExpression,
+    ) -> None:
+        """相手駒台のミニ丸形アイコン（20px 固定）を最新 AI 表情へ同期更新する."""
+        self.agent_captured_widget.set_persona_avatar(
+            self._persona_asset_loader.load_avatar_pixmap(
+                persona,
+                diameter=20,
+                expression=expression,
+            ),
+            tooltip=f"{persona.display_name} のプロフィールを表示",
+            expression=expression.value,
+        )
+
+    def _on_agent_expression_changed(self, expression_value: str) -> None:
+        """チャット最新 AI 表情の変化を相手駒台ミニアイコンへ同期する."""
+        if self._last_synced_game_mode is GameMode.COACHING:
+            return
+        persona = self._last_synced_persona or self._service.get_persona()
+        resolved = normalize_expression(expression_value) or PersonaExpression.NORMAL
+        self._sync_agent_captured_avatar(persona, resolved)
 
     def _on_persona_settings_changed(
         self,
@@ -1820,6 +1844,8 @@ class ShogiMainWindow(QMainWindow):
 
         # 対局切替時・初回または未同期分がある場合はチャット一覧を同期
         prev_messages = self.chat_panel.messages
+        if game_changed:
+            self.chat_panel.reset_latest_expression()
         if game_changed or len(prev_messages) != len(snapshot.chat_messages):
             self.chat_panel.set_messages(snapshot.chat_messages)
             if not game_changed and len(snapshot.chat_messages) > len(prev_messages):
