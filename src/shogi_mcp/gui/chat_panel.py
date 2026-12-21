@@ -4,21 +4,24 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
     QFont,
     QFontMetrics,
+    QHideEvent,
     QIcon,
     QInputMethodEvent,
     QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPixmap,
     QResizeEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -37,8 +40,51 @@ from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
 
 CHAT_FONT_SIZE_SETTINGS_KEY = "chat/font_size"
+CHAT_AVATAR_SIZE_SETTINGS_KEY = "chat/avatar_size"
 _SETTINGS_ORGANIZATION = "Shogi_MCP"
 _SETTINGS_APPLICATION = "Shogi_MCP"
+
+
+class ChatAvatarSize(StrEnum):
+    """対話チャット吹き出し横アイコンの 3 段階サイズプリセット（案 A）."""
+
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+
+    @property
+    def label(self) -> str:
+        """UI ボタン表示用の短縮日本語ラベルを返す."""
+        return _AVATAR_SIZE_SPECS[self][0]
+
+    @property
+    def image_px(self) -> int:
+        """丸形アイコン画像の表示直径（px）を返す."""
+        return _AVATAR_SIZE_SPECS[self][1]
+
+    @property
+    def button_px(self) -> int:
+        """丸形アイコンボタンの外形サイズ（px）を返す."""
+        return _AVATAR_SIZE_SPECS[self][2]
+
+    @classmethod
+    def from_value(cls, value: object) -> ChatAvatarSize:
+        """保存値からプリセットを復元し、不正値・未保存時は MEDIUM へフォールバックする."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return cls.MEDIUM
+
+
+_AVATAR_SIZE_SPECS: dict[ChatAvatarSize, tuple[str, int, int]] = {
+    ChatAvatarSize.SMALL: ("小", 36, 40),
+    ChatAvatarSize.MEDIUM: ("中", 52, 56),
+    ChatAvatarSize.LARGE: ("大", 72, 76),
+}
 
 
 class ChatFontSize(StrEnum):
@@ -317,6 +363,48 @@ class ChatBubbleCard(QFrame):
         return self._role
 
 
+class _ChatDisplayPopover(QFrame):
+    """チャット表示設定（アイコンサイズ・文字サイズ）を格納する軽量ポップアップカード."""
+
+    closed = Signal()
+
+    def __init__(self, anchor_button: QPushButton, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self._anchor_button = anchor_button
+        self._closed_by_anchor_click = False
+        self.setProperty("panelRole", "chatDisplayPopover")
+
+    @property
+    def closed_by_anchor_click(self) -> bool:
+        """直近のクローズがアンカーボタン上クリック由来なら True を返す."""
+        return self._closed_by_anchor_click
+
+    def consume_anchor_click_flag(self) -> bool:
+        """アンカークリック抑止フラグを消費して返す."""
+        flagged = self._closed_by_anchor_click
+        self._closed_by_anchor_click = False
+        return flagged
+
+    def _reset_anchor_click_flag(self) -> None:
+        self._closed_by_anchor_click = False
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """ポップアップ外かつアンカーボタン上のクリックによる再オープン連鎖を抑止する."""
+        local_pos = event.position().toPoint()
+        if not self.rect().contains(local_pos):
+            global_pos = event.globalPosition().toPoint()
+            anchor_local = self._anchor_button.mapFromGlobal(global_pos)
+            if self._anchor_button.rect().contains(anchor_local):
+                self._closed_by_anchor_click = True
+                QTimer.singleShot(0, self, self._reset_anchor_click_flag)
+        super().mousePressEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """ポップアップが閉じた際に親パネルへ通知する."""
+        super().hideEvent(event)
+        self.closed.emit()
+
+
 class ChatPanel(QFrame):
     """人間と AI エージェントの対話履歴を吹き出し形式で表示し、送信を受け付けるパネル.
 
@@ -330,6 +418,7 @@ class ChatPanel(QFrame):
     message_submitted = Signal(str)
     open_mcp_settings_requested = Signal()
     font_size_changed = Signal(str)
+    avatar_size_changed = Signal(str)
     persona_icon_clicked = Signal()
 
     def __init__(
@@ -364,6 +453,9 @@ class ChatPanel(QFrame):
         self._font_size = ChatFontSize.from_value(
             self._settings.value(CHAT_FONT_SIZE_SETTINGS_KEY, ChatFontSize.MEDIUM.value)
         )
+        self._avatar_size = ChatAvatarSize.from_value(
+            self._settings.value(CHAT_AVATAR_SIZE_SETTINGS_KEY, ChatAvatarSize.MEDIUM.value)
+        )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -373,7 +465,7 @@ class ChatPanel(QFrame):
         header_row.setContentsMargins(2, 0, 2, 0)
         header_row.setSpacing(6)
 
-        # ヘッダー左上: クリック可能な現在キャラ丸形アイコン＋キャラクター名（0件時でも閲覧可能）
+        # ヘッダー左上: クリック可能な現在キャラ丸形アイコン（26px固定）＋キャラクター名
         self.header_persona_button = QPushButton("", self)
         self.header_persona_button.setProperty("btnRole", "personaHeaderChip")
         self.header_persona_button.setIconSize(QSize(26, 26))
@@ -386,8 +478,78 @@ class ChatPanel(QFrame):
         self.header_persona_button.clicked.connect(self.persona_icon_clicked.emit)
         header_row.addWidget(self.header_persona_button, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        # ヘッダー右上の文字サイズ切替セグメント（小・中・大・特大）
-        self.font_size_segment = QFrame(self)
+        # ヘッダー右上: 「表示」ポップアップボタン（案 3：アイコンサイズ＋文字サイズ集約）
+        self.display_settings_button = QPushButton("", self)
+        self.display_settings_button.setProperty("btnRole", "displaySettings")
+        self.display_settings_button.setProperty("open", "false")
+        self.display_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.display_settings_button.clicked.connect(self._toggle_display_popover)
+        header_row.addWidget(self.display_settings_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(header_row)
+
+        # 表示設定ポップアップカード（アイコンサイズ 3 段階＋文字サイズ 4 段階）
+        self.display_popover = _ChatDisplayPopover(self.display_settings_button, self)
+        self.display_popover.closed.connect(self._on_display_popover_closed)
+        popover_layout = QVBoxLayout(self.display_popover)
+        popover_layout.setContentsMargins(12, 10, 12, 12)
+        popover_layout.setSpacing(10)
+
+        # 1) アイコンサイズセクション
+        avatar_section = QVBoxLayout()
+        avatar_section.setContentsMargins(0, 0, 0, 0)
+        avatar_section.setSpacing(5)
+        avatar_title_row = QHBoxLayout()
+        avatar_title_row.setContentsMargins(0, 0, 0, 0)
+        avatar_title_row.setSpacing(6)
+        self.avatar_size_title_label = QLabel("アイコンサイズ", self.display_popover)
+        self.avatar_size_title_label.setProperty("labelRole", "popoverSectionTitle")
+        avatar_title_row.addWidget(self.avatar_size_title_label)
+        avatar_title_row.addStretch(1)
+        self.avatar_size_value_label = QLabel("", self.display_popover)
+        self.avatar_size_value_label.setProperty("labelRole", "popoverValueHint")
+        avatar_title_row.addWidget(self.avatar_size_value_label)
+        avatar_section.addLayout(avatar_title_row)
+
+        self.avatar_size_segment = QFrame(self.display_popover)
+        self.avatar_size_segment.setProperty("panelRole", "avatarSizeSegment")
+        avatar_seg_layout = QHBoxLayout(self.avatar_size_segment)
+        avatar_seg_layout.setContentsMargins(3, 2, 3, 2)
+        avatar_seg_layout.setSpacing(2)
+        self.avatar_size_buttons: dict[ChatAvatarSize, QPushButton] = {}
+        for avatar_option in ChatAvatarSize:
+            btn = QPushButton(avatar_option.label, self.avatar_size_segment)
+            btn.setProperty("btnRole", "avatarSizeOption")
+            btn.setProperty(
+                "selected",
+                "true" if avatar_option is self._avatar_size else "false",
+            )
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"アイコンサイズ: {avatar_option.label} ({avatar_option.image_px}px)")
+            btn.clicked.connect(
+                lambda _checked=False, target=avatar_option: self.set_avatar_size(target)
+            )
+            avatar_seg_layout.addWidget(btn)
+            self.avatar_size_buttons[avatar_option] = btn
+        avatar_section.addWidget(self.avatar_size_segment)
+        popover_layout.addLayout(avatar_section)
+
+        # 2) 文字サイズセクション
+        font_section = QVBoxLayout()
+        font_section.setContentsMargins(0, 0, 0, 0)
+        font_section.setSpacing(5)
+        font_title_row = QHBoxLayout()
+        font_title_row.setContentsMargins(0, 0, 0, 0)
+        font_title_row.setSpacing(6)
+        self.font_size_title_label = QLabel("文字サイズ", self.display_popover)
+        self.font_size_title_label.setProperty("labelRole", "popoverSectionTitle")
+        font_title_row.addWidget(self.font_size_title_label)
+        font_title_row.addStretch(1)
+        self.font_size_value_label = QLabel("", self.display_popover)
+        self.font_size_value_label.setProperty("labelRole", "popoverValueHint")
+        font_title_row.addWidget(self.font_size_value_label)
+        font_section.addLayout(font_title_row)
+
+        self.font_size_segment = QFrame(self.display_popover)
         self.font_size_segment.setProperty("panelRole", "fontSizeSegment")
         segment_layout = QHBoxLayout(self.font_size_segment)
         segment_layout.setContentsMargins(3, 2, 3, 2)
@@ -404,8 +566,8 @@ class ChatPanel(QFrame):
             )
             segment_layout.addWidget(btn)
             self.font_size_buttons[size_option] = btn
-        header_row.addWidget(self.font_size_segment, 0, Qt.AlignmentFlag.AlignVCenter)
-        root.addLayout(header_row)
+        font_section.addWidget(self.font_size_segment)
+        popover_layout.addLayout(font_section)
 
         # AI エージェント未接続時（running=True, agent_connected=False）のみ表示する案内バー
         self.disconnected_guide_bar = QFrame(self)
@@ -498,9 +660,65 @@ class ChatPanel(QFrame):
         composer_layout.addLayout(action_row)
         root.addWidget(self.composer_frame)
 
+        self._update_display_settings_labels()
         self._apply_font_size_to_widgets()
         self.set_persona(self._persona)
         self.update_mcp_connection_info(mcp_info)
+
+    def _update_display_settings_labels(self) -> None:
+        """表示設定ボタンとポップアップ内の現在サイズ表記をパネル幅に応じて更新する."""
+        avatar_lbl = self._avatar_size.label
+        font_lbl = self._font_size.label
+        panel_w = self.width() if self.width() > 0 else self.minimumWidth()
+        btn_text = f"表示 アイコン:{avatar_lbl}/文字:{font_lbl} ▾" if panel_w >= 350 else "表示 ▾"
+        self.display_settings_button.setText(btn_text)
+        tooltip = (
+            f"表示設定（アイコン: {avatar_lbl} {self._avatar_size.image_px}px / "
+            f"文字: {font_lbl} {self._font_size.body_px}px）"
+        )
+        self.display_settings_button.setToolTip(tooltip)
+        self.display_settings_button.setAccessibleName(tooltip)
+        self.avatar_size_value_label.setText(f"{avatar_lbl} ({self._avatar_size.image_px}px)")
+        self.font_size_value_label.setText(f"{font_lbl} ({self._font_size.body_px}px)")
+        self._update_header_persona_text()
+
+    def _toggle_display_popover(self) -> None:
+        """表示設定ポップアップを開閉する."""
+        if self.display_popover.consume_anchor_click_flag():
+            return
+        if self.display_popover.isVisible():
+            self.display_popover.hide()
+            return
+        self.open_display_popover()
+
+    def open_display_popover(self) -> None:
+        """表示設定ポップアップを表示ボタン直下へ配置して開く."""
+        self.display_popover.adjustSize()
+        pop_size = self.display_popover.sizeHint()
+        btn = self.display_settings_button
+        anchor = btn.mapToGlobal(QPoint(btn.width() - pop_size.width(), btn.height() + 4))
+        screen = QApplication.screenAt(btn.mapToGlobal(QPoint(0, 0)))
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 4, min(anchor.x(), avail.right() - pop_size.width() - 4))
+            y = max(avail.top() + 4, min(anchor.y(), avail.bottom() - pop_size.height() - 4))
+            anchor = QPoint(x, y)
+        self.display_popover.move(anchor)
+        self.display_settings_button.setProperty("open", "true")
+        _repolish(self.display_settings_button)
+        self.display_popover.show()
+
+    def close_display_popover(self) -> None:
+        """表示設定ポップアップを閉じる."""
+        if self.display_popover.isVisible():
+            self.display_popover.hide()
+
+    def _on_display_popover_closed(self) -> None:
+        """ポップアップ終了時に表示ボタンの開閉状態を同期する."""
+        self.display_settings_button.setProperty("open", "false")
+        _repolish(self.display_settings_button)
 
     @property
     def persona(self) -> AgentPersona:
@@ -523,7 +741,10 @@ class ChatPanel(QFrame):
         self.header_persona_button.setAccessibleName(tooltip)
         self._update_header_persona_text()
 
-        bubble_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=32)
+        bubble_pix = self._asset_loader.load_avatar_pixmap(
+            persona,
+            diameter=self._avatar_size.image_px,
+        )
         bubble_icon = QIcon(bubble_pix)
         for avatar_btn in self._agent_avatar_buttons:
             avatar_btn.setIcon(bubble_icon)
@@ -534,6 +755,44 @@ class ChatPanel(QFrame):
             bubble.set_agent_display_name(persona.display_name)
 
         self.input_edit.setPlaceholderText(f"{persona.display_name}へメッセージを入力...")
+
+    @property
+    def avatar_size(self) -> ChatAvatarSize:
+        """現在選択中の吹き出し横アイコンサイズプリセットを返す."""
+        return self._avatar_size
+
+    def set_avatar_size(self, size: ChatAvatarSize) -> None:
+        """吹き出し横アイコンサイズを切り替え、既存・新規吹き出しへ即時反映し永続化する."""
+        changed = size is not self._avatar_size
+        self._avatar_size = size
+        self._settings.setValue(CHAT_AVATAR_SIZE_SETTINGS_KEY, size.value)
+        self._settings.sync()
+        for option, btn in self.avatar_size_buttons.items():
+            btn.setProperty("selected", "true" if option is size else "false")
+            _repolish(btn)
+        self._update_display_settings_labels()
+        self._apply_avatar_size_to_widgets()
+        if changed:
+            self.avatar_size_changed.emit(size.value)
+
+    def _apply_avatar_size_to_widgets(self) -> None:
+        """現在のアイコンサイズを既存 AI 吹き出しアイコンとバブル最大幅へ適用する."""
+        img_px = self._avatar_size.image_px
+        btn_px = self._avatar_size.button_px
+        bubble_pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=img_px)
+        bubble_icon = QIcon(bubble_pix)
+        for avatar_btn in self._agent_avatar_buttons:
+            avatar_btn.setFixedSize(btn_px, btn_px)
+            avatar_btn.setIconSize(QSize(img_px, img_px))
+            avatar_btn.setIcon(bubble_icon)
+            avatar_btn.setProperty("avatarSize", self._avatar_size.value)
+            _repolish(avatar_btn)
+        max_w = self._max_bubble_width()
+        for bubble in self._bubbles:
+            bubble.setMaximumWidth(max_w)
+        self._list_layout.activate()
+        self._list_container.adjustSize()
+        self.updateGeometry()
 
     @property
     def font_size(self) -> ChatFontSize:
@@ -549,6 +808,7 @@ class ChatPanel(QFrame):
         for option, btn in self.font_size_buttons.items():
             btn.setProperty("selected", "true" if option is size else "false")
             _repolish(btn)
+        self._update_display_settings_labels()
         self._apply_font_size_to_widgets()
         if changed:
             self.font_size_changed.emit(size.value)
@@ -652,9 +912,9 @@ class ChatPanel(QFrame):
     def _update_header_persona_text(self) -> None:
         """ヘッダーの利用可能幅に合わせてキャラクター名を動的に省略表示する."""
         panel_w = self.width() if self.width() > 0 else max(300, self.minimumWidth())
-        seg_w = max(self.font_size_segment.sizeHint().width(), self.font_size_segment.width())
-        # 左右マージン(28) + アイコン・チップ内余白(46) + セグメント間余白(10)
-        available_text_w = max(36, panel_w - seg_w - 84)
+        ctrl_w = self.display_settings_button.sizeHint().width()
+        # 左右マージン(28) + アイコン・チップ内余白(46) + ボタン間余白(10)
+        available_text_w = max(36, panel_w - ctrl_w - 84)
         fm = QFontMetrics(self.header_persona_button.font())
         elided = fm.elidedText(
             self._persona.display_name,
@@ -664,9 +924,14 @@ class ChatPanel(QFrame):
         self.header_persona_button.setText(elided)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """パネル幅変更時にヘッダーキャラ名の省略幅を再計算する."""
+        """パネル幅変更時に表示ボタンの簡潔表記とヘッダーキャラ名の省略幅を再計算する."""
         super().resizeEvent(event)
-        self._update_header_persona_text()
+        self._update_display_settings_labels()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """パネル非表示時に表示設定ポップアップも閉じる."""
+        self.close_display_popover()
+        super().hideEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """チャット領域リサイズ時に吹き出しの最大幅を追従更新する."""
@@ -677,13 +942,16 @@ class ChatPanel(QFrame):
         return super().eventFilter(watched, event)
 
     def _create_bubble_avatar_button(self, parent: QWidget) -> QPushButton:
-        """AI 発言吹き出しの左横に配置する小さめ丸形アイコンボタンを生成する."""
+        """AI 発言吹き出しの左横に配置する丸形アイコンボタンを生成する."""
+        img_px = self._avatar_size.image_px
+        btn_px = self._avatar_size.button_px
         btn = QPushButton("", parent)
         btn.setProperty("btnRole", "personaAvatar")
-        btn.setFixedSize(36, 36)
-        btn.setIconSize(QSize(32, 32))
+        btn.setProperty("avatarSize", self._avatar_size.value)
+        btn.setFixedSize(btn_px, btn_px)
+        btn.setIconSize(QSize(img_px, img_px))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=32)
+        pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=img_px)
         btn.setIcon(QIcon(pix))
         tooltip = f"{self._persona.display_name} のプロフィールを表示"
         btn.setToolTip(tooltip)
@@ -695,7 +963,10 @@ class ChatPanel(QFrame):
         viewport_w = self._scroll.viewport().width()
         if viewport_w <= 0:
             viewport_w = max(280, self.width() - 32)
-        return max(160, int((viewport_w - 44) * 0.84))
+        # AI 行の占有幅: アバターボタン + 行 spacing(8) + 右余白(20) + コンテナ左右余白(8)
+        avatar_allowance = self._avatar_size.button_px + 36
+        available_for_agent = max(120, viewport_w - avatar_allowance)
+        return min(available_for_agent, max(120, int(viewport_w * 0.84)))
 
     def _scroll_to_bottom(self) -> None:
         if not self._pending_scroll_to_bottom:

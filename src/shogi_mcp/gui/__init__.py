@@ -32,7 +32,13 @@ from shogi_mcp.gui.bridge import (
     McpConnectionSignalBridge,
 )
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
-from shogi_mcp.gui.chat_panel import ChatBubbleCard, ChatFontSize, ChatInputEdit, ChatPanel
+from shogi_mcp.gui.chat_panel import (
+    ChatAvatarSize,
+    ChatBubbleCard,
+    ChatFontSize,
+    ChatInputEdit,
+    ChatPanel,
+)
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
 from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
 from shogi_mcp.gui.home_view import HomeView
@@ -91,6 +97,7 @@ __all__ = [
     "SE_PROMOTE",
     "SE_SELECT",
     "CapturedPiecesWidget",
+    "ChatAvatarSize",
     "ChatBubbleCard",
     "ChatFontSize",
     "ChatInputEdit",
