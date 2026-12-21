@@ -42,7 +42,7 @@ def test_preset_personas_match_confirmed_profiles_and_separate_instructions() ->
     assert alice.profile_text == (
         "大正ロマンの香り漂う名門・白鷺家の令嬢。"
         "蝶よ花よと育てられたことで、高慢な態度と容赦ない指し筋が身についてしまった"
-        "世間知らずのお嬢様。和洋折衷の袴姿に扇子を携え、"
+        "世間知らずのお嬢様。和洋折衷の着物姿に扇子を携え、"
         "特にあなたのことを人一倍舐めている節がある。"
     )
     assert alice.has_roleplay_instruction
@@ -138,6 +138,17 @@ def test_bundled_preset_assets_exist_and_meipass_resolution(
         assert avatar.is_file(), f"丸形アイコンが存在しません: {avatar}"
         assert standing.stat().st_size > 1024
         assert avatar.stat().st_size > 1024
+
+    # 3 キャラ × 4 表情（計 12 枚）の PNG アセットが実在し、三面図・ボツ案が混入していないこと
+    assets_dir = resolve_persona_assets_dir()
+    for pid in (PERSONA_ID_ALICE, PERSONA_ID_SEBASTIAN, PERSONA_ID_KANADE):
+        for expr in ("normal", "smug", "surprised", "frustrated"):
+            expr_path = assets_dir / f"{pid}_{expr}.png"
+            assert expr_path.is_file(), f"表情差分アセットが存在しません: {expr_path}"
+            assert expr_path.stat().st_size > 1024
+    assert list(assets_dir.glob("*turnaround*")) == []
+    assert list(assets_dir.glob("*concept*")) == []
+    assert list(assets_dir.glob("*.jpg")) == []
 
     # PyInstaller 冷凍実行 (_MEIPASS) 時のパス解決を検証
     fake_meipass = tmp_path / "meipass_bundle"

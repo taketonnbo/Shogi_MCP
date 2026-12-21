@@ -257,8 +257,24 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "sebastian_avatar.png",
         "kanade_standing.png",
         "kanade_avatar.png",
+        "alice_normal.png",
+        "alice_smug.png",
+        "alice_surprised.png",
+        "alice_frustrated.png",
+        "sebastian_normal.png",
+        "sebastian_smug.png",
+        "sebastian_surprised.png",
+        "sebastian_frustrated.png",
+        "kanade_normal.png",
+        "kanade_smug.png",
+        "kanade_surprised.png",
+        "kanade_frustrated.png",
     ):
         assert (personas_dir / fname).is_file(), f"同梱アセットが欠落しています: {fname}"
+    # 三面図・ボツ案・JPEG 原本は配布物ディレクトリへ混入させないこと
+    assert list(personas_dir.glob("*turnaround*")) == []
+    assert list(personas_dir.glob("*concept*")) == []
+    assert list(personas_dir.glob("*.jpg")) == []
 
     audio_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "audio"
     for fname in REQUIRED_BGM_FILENAMES:
