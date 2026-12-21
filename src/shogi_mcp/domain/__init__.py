@@ -36,10 +36,12 @@ from shogi_mcp.domain.types import (
     GameEndReason,
     GameResult,
     Participant,
+    PersonaExpression,
     Piece,
     PieceType,
     Square,
     Turn,
+    normalize_expression,
 )
 
 __all__ = [
@@ -58,6 +60,7 @@ __all__ = [
     "Move",
     "NotYourTurnError",
     "Participant",
+    "PersonaExpression",
     "Piece",
     "PieceConservationError",
     "PieceType",
@@ -77,6 +80,7 @@ __all__ = [
     "is_checkmate",
     "is_in_check",
     "is_square_attacked",
+    "normalize_expression",
     "position_to_sfen",
     "sfen_to_position",
     "validate_move",

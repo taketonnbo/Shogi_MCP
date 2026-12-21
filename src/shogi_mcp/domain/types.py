@@ -285,6 +285,27 @@ class GameResult:
         return f"{self.winner.display_ja}の勝ち（{self.reason.display_ja}）"
 
 
+class PersonaExpression(StrEnum):
+    """AI キャラクターの表情差分種別（最小 4 種）."""
+
+    NORMAL = "normal"
+    SMUG = "smug"
+    SURPRISED = "surprised"
+    FRUSTRATED = "frustrated"
+
+
+def normalize_expression(value: object) -> PersonaExpression | None:
+    """任意の入力値を `PersonaExpression` へ正規化し、未指定・不正値は `None` を返す."""
+    if isinstance(value, PersonaExpression):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        for member in PersonaExpression:
+            if member.value == normalized:
+                return member
+    return None
+
+
 @dataclass(frozen=True)
 class ChatMessage:
     """対局中の対話メッセージ (CN-DOM-INV-005)."""
@@ -294,3 +315,4 @@ class ChatMessage:
     timestamp: datetime
     move_usi: str | None = None
     move_ja: str | None = None
+    expression: PersonaExpression | None = None
