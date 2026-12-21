@@ -1034,7 +1034,10 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
             streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
             ClientSession(read_stream, write_stream) as session,
         ):
-            await session.initialize()
+            init_res = await session.initialize()
+            assert init_res.instructions is not None
+            assert "expression" in init_res.instructions
+            assert "normal" in init_res.instructions
 
             # 1. ツール定義・スキーマに任意 expression 引数と許可 4 値が明記されていること
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -1076,6 +1079,15 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
             assert bad_chat["accepted"] is True
             assert bad_chat["message"]["expression"] == "normal"
 
+            null_chat = _extract_payload(
+                await session.call_tool(
+                    "send_chat_message",
+                    {"message": "null 表情テストですわ。", "expression": None},
+                )
+            )
+            assert null_chat["accepted"] is True
+            assert null_chat["message"]["expression"] == "normal"
+
             smug_chat = _extract_payload(
                 await session.call_tool(
                     "send_chat_message",
@@ -1108,8 +1120,9 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
             assert mv_explicit["game_state"]["recent_chat"][-1]["expression"] == "surprised"
             assert svc.get_chat_messages()[-1].expression is PersonaExpression.SURPRISED
 
-            # 非合法手に expression を付けても拒否・状態不変の不変条件を維持すること
+            # 非合法手に expression を付けても拒否・状態およびチャット履歴不変を維持すること
             svc.apply_move(Participant.HUMAN, "8h2b+")
+            before_illegal_chat_count = len(svc.get_chat_messages())
             illegal_mv = _extract_payload(
                 await session.call_tool(
                     "make_move",
@@ -1117,6 +1130,7 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
                 )
             )
             assert illegal_mv["accepted"] is False
+            assert len(svc.get_chat_messages()) == before_illegal_chat_count
 
             # 不正 expression でも合法手着手は受理され、大駒取り＋成り後の案 C で surprised になる
             mv_fallback = _extract_payload(
@@ -1131,6 +1145,21 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
             )
             assert mv_fallback["accepted"] is True
             assert mv_fallback["game_state"]["recent_chat"][-1]["expression"] == "surprised"
+
+            # make_move に JSON null (None) を渡してもエラーにならず正常受理されること
+            svc.apply_move(Participant.HUMAN, "2g2f")
+            mv_null = _extract_payload(
+                await session.call_tool(
+                    "make_move",
+                    {
+                        "move_usi": "8c8d",
+                        "comment": "次へ進みますわ。",
+                        "expression": None,
+                    },
+                )
+            )
+            assert mv_null["accepted"] is True
+            assert mv_null["game_state"]["recent_chat"][-1]["expression"] == "normal"
 
             # 6. resign: 明示 expression 指定が優先され、省略・不正時は frustrated へフォールバック
             resign_res = _extract_payload(
@@ -1152,7 +1181,10 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
         ):
             await session2.initialize()
             resign_fb = _extract_payload(
-                await session2.call_tool("resign", {"comment": "くっ……参りましたわ。"})
+                await session2.call_tool(
+                    "resign",
+                    {"comment": "くっ……参りましたわ。", "expression": None},
+                )
             )
             assert resign_fb["accepted"] is True
             assert resign_fb["game_state"]["recent_chat"][-1]["expression"] == "frustrated"
