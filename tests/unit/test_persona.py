@@ -139,13 +139,19 @@ def test_bundled_preset_assets_exist_and_meipass_resolution(
         assert standing.stat().st_size > 1024
         assert avatar.stat().st_size > 1024
 
-    # 3 キャラ × 4 表情（計 12 枚）の PNG アセットが実在し、三面図・ボツ案が混入していないこと
+    # 3 キャラ × 4 表情（計 12 枚）の PNG アセットが実在し、期待ファイル集合と一致すること
     assets_dir = resolve_persona_assets_dir()
+    expected_files: set[str] = set()
     for pid in (PERSONA_ID_ALICE, PERSONA_ID_SEBASTIAN, PERSONA_ID_KANADE):
+        expected_files.add(f"{pid}_standing.png")
+        expected_files.add(f"{pid}_avatar.png")
         for expr in ("normal", "smug", "surprised", "frustrated"):
             expr_path = assets_dir / f"{pid}_{expr}.png"
+            expected_files.add(expr_path.name)
             assert expr_path.is_file(), f"表情差分アセットが存在しません: {expr_path}"
             assert expr_path.stat().st_size > 1024
+    actual_files = {p.name for p in assets_dir.iterdir() if p.is_file()}
+    assert actual_files == expected_files
     assert list(assets_dir.glob("*turnaround*")) == []
     assert list(assets_dir.glob("*concept*")) == []
     assert list(assets_dir.glob("*.jpg")) == []
@@ -463,3 +469,235 @@ def test_post_game_fallback_comments_cover_all_personas_and_outcomes() -> None:
 
     # persona=None や result=None でも安全にフォールバックすること
     assert get_post_game_fallback_comment(None, None, human_turn=Turn.SENTE).strip()
+
+
+def test_persona_expression_normalization_and_asset_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PersonaExpression 正規化・表情アセット解決・終局スチル解決と欠損フォールバック検証."""
+    from shogi_mcp.application import (
+        RESULT_OUTCOME_AGENT_WIN,
+        RESULT_OUTCOME_DRAW,
+        RESULT_OUTCOME_HUMAN_WIN,
+        resolve_persona_expression_asset_path,
+        resolve_persona_result_asset_path,
+    )
+    from shogi_mcp.domain import PersonaExpression, normalize_expression
+
+    # 1. 正規化
+    assert normalize_expression(PersonaExpression.SMUG) is PersonaExpression.SMUG
+    assert normalize_expression("  SURPRISED ") is PersonaExpression.SURPRISED
+    assert normalize_expression("normal") is PersonaExpression.NORMAL
+    assert normalize_expression("frustrated") is PersonaExpression.FRUSTRATED
+    for invalid in (None, "", "   ", "happy", 123, True):
+        assert normalize_expression(invalid) is None
+
+    # 2. 実同梱アセットの 3 キャラ × 4 表情解決
+    for preset in list_preset_personas():
+        assert "expression" in preset.instruction_prompt
+        for expr in PersonaExpression:
+            resolved = resolve_persona_expression_asset_path(preset, expr)
+            assert resolved is not None
+            assert Path(resolved).name == f"{preset.persona_id}_{expr.value}.png"
+            assert Path(resolved).is_file()
+
+        # 終局専用スチルは未配置なので通常立ち絵へフォールバックすること
+        for outcome in (RESULT_OUTCOME_AGENT_WIN, RESULT_OUTCOME_HUMAN_WIN, RESULT_OUTCOME_DRAW):
+            assert resolve_persona_result_asset_path(preset, outcome) == preset.standing_image_path
+
+    # カスタム・標準キャラは既存 avatar_image_path / standing_image_path へフォールバック
+    default_p = get_default_persona()
+    assert resolve_persona_expression_asset_path(default_p, PersonaExpression.SMUG) is None
+    assert resolve_persona_result_asset_path(default_p, RESULT_OUTCOME_AGENT_WIN) is None
+
+    custom = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="カスタム",
+            standing_image_path=str(tmp_path / "custom_standing.png"),
+            avatar_image_path=str(tmp_path / "custom_avatar.png"),
+        )
+    )
+    assert (
+        resolve_persona_expression_asset_path(custom, PersonaExpression.FRUSTRATED)
+        == custom.avatar_image_path
+    )
+    assert (
+        resolve_persona_result_asset_path(custom, RESULT_OUTCOME_HUMAN_WIN)
+        == custom.standing_image_path
+    )
+
+    # 3. 専用ディレクトリ差し替えで「表情欠損フォールバック」と「終局スチル配置時優先」を検証
+    fake_dir = tmp_path / "personas"
+    fake_dir.mkdir()
+    (fake_dir / "alice_standing.png").write_bytes(b"standing")
+    (fake_dir / "alice_avatar.png").write_bytes(b"avatar")
+    (fake_dir / "alice_normal.png").write_bytes(b"normal")
+    (fake_dir / "alice_result_agent_win.png").write_bytes(b"win-still")
+    monkeypatch.setattr(
+        "shogi_mcp.application.persona.resolve_persona_assets_dir", lambda: fake_dir
+    )
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    # smug 欠損時は avatar_image_path へフォールバック
+    assert resolve_persona_expression_asset_path(alice, PersonaExpression.SMUG) == str(
+        (fake_dir / "alice_avatar.png").resolve()
+    )
+    # agent_win スチル配置時は専用スチル、未配置の human_win・不正 outcome は立ち絵へフォールバック
+    assert resolve_persona_result_asset_path(alice, RESULT_OUTCOME_AGENT_WIN) == str(
+        (fake_dir / "alice_result_agent_win.png").resolve()
+    )
+    assert resolve_persona_result_asset_path(alice, RESULT_OUTCOME_HUMAN_WIN) == str(
+        (fake_dir / "alice_standing.png").resolve()
+    )
+    assert resolve_persona_result_asset_path(alice, "invalid_outcome") == str(
+        (fake_dir / "alice_standing.png").resolve()
+    )
+
+
+def test_infer_expression_from_context_plan_c_priority_rules() -> None:
+    """案 C（ハイブリッド）優先順位・対局開始全員 normal・終局キャラ別ルールを網羅検証."""
+    from shogi_mcp.application import infer_expression_from_context
+    from shogi_mcp.domain import GameEndReason, GameResult, PersonaExpression, Turn
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+
+    # 1. 明示指定は終局・王手・対局開始よりも常に最優先
+    assert (
+        infer_expression_from_context(
+            explicit_expression="surprised",
+            persona=alice,
+            result=GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+            human_turn=Turn.SENTE,
+        )
+        is PersonaExpression.SURPRISED
+    )
+
+    # 2. 対局開始時（未着手）は明示なし・不正値ともに全キャラ normal
+    for p in (alice, sebastian, kanade):
+        assert (
+            infer_expression_from_context(explicit_expression="", persona=p, move_number=0)
+            is PersonaExpression.NORMAL
+        )
+        assert (
+            infer_expression_from_context(
+                explicit_expression="unknown_value", persona=p, move_number=0
+            )
+            is PersonaExpression.NORMAL
+        )
+
+    # 3. 終局時ルール（AI 勝利=smug, 人間勝利=frustrated, 引き分け=アリスのみ frustrated）
+    agent_win = GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE)
+    human_win = GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION)
+    draw = GameResult(winner=None, reason=GameEndReason.REPETITION)
+    for p in (alice, sebastian, kanade):
+        assert (
+            infer_expression_from_context(persona=p, result=agent_win, human_turn=Turn.SENTE)
+            is PersonaExpression.SMUG
+        )
+        assert (
+            infer_expression_from_context(persona=p, result=human_win, human_turn=Turn.SENTE)
+            is PersonaExpression.FRUSTRATED
+        )
+    assert (
+        infer_expression_from_context(persona=alice, result=draw, human_turn=Turn.SENTE)
+        is PersonaExpression.FRUSTRATED
+    )
+    assert (
+        infer_expression_from_context(persona=sebastian, result=draw, human_turn=Turn.SENTE)
+        is PersonaExpression.NORMAL
+    )
+    assert (
+        infer_expression_from_context(persona=kanade, result=draw, human_turn=Turn.SENTE)
+        is PersonaExpression.NORMAL
+    )
+
+    # 4. AI が王手した着手は smug（直前人間手のイベントより優先）
+    assert (
+        infer_expression_from_context(
+            persona=alice,
+            move_number=10,
+            is_agent_move=True,
+            agent_gave_check=True,
+            human_last_move_promoted=True,
+        )
+        is PersonaExpression.SMUG
+    )
+
+    # 5. 直前の人間着手が王手 / 大駒取り / 成り のいずれかなら surprised
+    assert (
+        infer_expression_from_context(
+            persona=kanade,
+            move_number=12,
+            human_last_move_was_check=True,
+        )
+        is PersonaExpression.SURPRISED
+    )
+    assert (
+        infer_expression_from_context(
+            persona=kanade,
+            move_number=12,
+            human_last_move_captured_major=True,
+        )
+        is PersonaExpression.SURPRISED
+    )
+    assert (
+        infer_expression_from_context(
+            persona=kanade,
+            move_number=12,
+            human_last_move_promoted=True,
+        )
+        is PersonaExpression.SURPRISED
+    )
+
+    # 6. それ以外の通常局面は normal
+    assert (
+        infer_expression_from_context(persona=sebastian, move_number=8, is_agent_move=True)
+        is PersonaExpression.NORMAL
+    )
+
+
+def test_application_service_expression_integration_and_fallbacks() -> None:
+    """GameApplicationService の send_chat / apply_move / resign での案 C 表情決定を検証."""
+    from shogi_mcp.application import GameApplicationService
+    from shogi_mcp.domain import Participant, PersonaExpression, Turn
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+
+    # 1. 対局開始時の AI チャット（未指定・不正値）は normal、明示指定は優先
+    opening_msg = svc.send_chat(Participant.AGENT, "さあ、始めますわよ。")
+    assert opening_msg.expression is PersonaExpression.NORMAL
+    invalid_msg = svc.send_chat(Participant.AGENT, "準備はよろしくて？", expression="invalid")
+    assert invalid_msg.expression is PersonaExpression.NORMAL
+    explicit_msg = svc.send_chat(Participant.AGENT, "ふふっ。", expression="smug")
+    assert explicit_msg.expression is PersonaExpression.SMUG
+
+    # 人間チャットは expression=None
+    human_msg = svc.send_chat(Participant.HUMAN, "よろしくお願いします！")
+    assert human_msg.expression is None
+
+    # 2. 角交換（大駒取り＋成り）の直後：AI 着手コメント未指定なら surprised へフォールバック
+    svc.apply_move(Participant.HUMAN, "7g7f")
+    svc.apply_move(Participant.AGENT, "3c3d", comment="角道を開けますわ。")
+    assert svc.get_chat_messages()[-1].expression is PersonaExpression.NORMAL
+
+    # 人間が 8h2b+（角取り＋成り）を実行
+    svc.apply_move(Participant.HUMAN, "8h2b+")
+    snap = svc.apply_move(Participant.AGENT, "3a2b", comment="……っ、やりますわね。")
+    assert snap.chat_messages[-1].expression is PersonaExpression.SURPRISED
+
+    # AI 着手後は直前人間手のイベントがクリアされ、通常チャットは normal に戻る
+    after_msg = svc.send_chat(Participant.AGENT, "落ち着いて指しますわ。")
+    assert after_msg.expression is PersonaExpression.NORMAL
+
+    # 3. AI 投了時のコメント未指定は frustrated、明示指定時は優先
+    resign_snap = svc.resign(Participant.AGENT, comment="くっ……参りましたわ。")
+    assert resign_snap.chat_messages[-1].expression is PersonaExpression.FRUSTRATED
+
+    # 4. 新規対局開始で直前人間手フラグがリセットされ対局開始は normal へ戻る
+    svc.start_new_game(human_turn=Turn.SENTE, force=True)
+    restarted_msg = svc.send_chat(Participant.AGENT, "もう一局ですわね。")
+    assert restarted_msg.expression is PersonaExpression.NORMAL
