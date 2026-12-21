@@ -624,3 +624,145 @@ def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
     assert narrow.bubbles[0].maximumWidth() + ChatAvatarSize.LARGE.button_px <= (
         narrow._scroll.viewport().width()
     )
+
+
+def test_chat_panel_preserves_past_bubble_expressions_and_syncs_latest_to_header_and_komadai(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """過去発言の表情固定保持・サイズ/キャラ変更時の維持・ヘッダー＆相手駒台最新表情連動を検証."""
+    from shogi_mcp.application import (
+        PERSONA_ID_ALICE,
+        PERSONA_ID_KANADE,
+        GameApplicationService,
+        get_preset_persona,
+    )
+    from shogi_mcp.domain import PersonaExpression, Turn
+    from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    isolated_ini = tmp_path / "expr_sync.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    panel = ChatPanel(settings=_make_settings(tmp_path, "expr_panel.ini"), initial_persona=alice)
+    qtbot.addWidget(panel)
+    panel.show()
+
+    latest_events: list[str] = []
+    panel.latest_expression_changed.connect(latest_events.append)
+
+    def _latest(target: ChatPanel) -> PersonaExpression:
+        return target.latest_agent_expression
+
+    # 未発言時は normal
+    assert _latest(panel) is PersonaExpression.NORMAL
+    assert panel.header_persona_button.property("expression") == "normal"
+
+    # 4 表情を連続受信: 各吹き出しが自身の表情を固定保持し、ヘッダーのみ最新表情へ追従
+    sequence = [
+        (PersonaExpression.NORMAL, "さあ始めますわ。"),
+        (PersonaExpression.SMUG, "ふふっ、王手ですわ。"),
+        (PersonaExpression.SURPRISED, "……っ、その手は予想外ですわね。"),
+        (PersonaExpression.FRUSTRATED, "くっ……次は本気ですわよ！"),
+    ]
+    for expr, text in sequence:
+        panel.append_message(
+            ChatMessage(
+                sender=Participant.AGENT,
+                text=text,
+                timestamp=datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC),
+                expression=expr,
+            )
+        )
+        assert panel.latest_agent_expression is expr
+        assert panel.header_persona_button.property("expression") == expr.value
+
+    assert latest_events == ["smug", "surprised", "frustrated"]
+    assert panel.agent_avatar_expressions == (
+        PersonaExpression.NORMAL,
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    )
+    assert [btn.property("expression") for btn in panel.agent_avatar_buttons] == [
+        "normal",
+        "smug",
+        "surprised",
+        "frustrated",
+    ]
+
+    # 異なる表情の吹き出しアイコンは実際に異なる画像ピクセルを描画していること
+    img_normal = panel.agent_avatar_buttons[0].icon().pixmap(52, 52).toImage()
+    img_smug = panel.agent_avatar_buttons[1].icon().pixmap(52, 52).toImage()
+    img_surprised = panel.agent_avatar_buttons[2].icon().pixmap(52, 52).toImage()
+    assert img_normal != img_smug
+    assert img_smug != img_surprised
+
+    # アイコンサイズを小 (36px) / 大 (72px) へ変更しても各吹き出しの表情は固定維持されること
+    for target_size in (ChatAvatarSize.SMALL, ChatAvatarSize.LARGE, ChatAvatarSize.MEDIUM):
+        panel.set_avatar_size(target_size)
+        assert panel.agent_avatar_expressions == (
+            PersonaExpression.NORMAL,
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        )
+        assert [btn.property("expression") for btn in panel.agent_avatar_buttons] == [
+            "normal",
+            "smug",
+            "surprised",
+            "frustrated",
+        ]
+        assert all(
+            btn.iconSize().width() == target_size.image_px for btn in panel.agent_avatar_buttons
+        )
+
+    # キャラ切替しても各吹き出しの表情は保持され、ヘッダーは最新表情 (frustrated) を維持
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    panel.set_persona(kanade)
+    assert panel.agent_avatar_expressions == (
+        PersonaExpression.NORMAL,
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    )
+    assert _latest(panel) is PersonaExpression.FRUSTRATED
+    assert panel.header_persona_button.property("expression") == "frustrated"
+
+    # 履歴クリア（新規対局相当）でヘッダー最新表情が normal へ戻ること
+    panel.set_messages(())
+    assert _latest(panel) is PersonaExpression.NORMAL
+    assert panel.header_persona_button.property("expression") == "normal"
+
+    # ShogiMainWindow 統合: 相手駒台 (20px) が最新 AI 表情へ同期し新規対局で normal へ戻る
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    win.show_game_view()
+    win.show()
+    QApplication.processEvents()
+
+    assert win.agent_captured_widget.persona_avatar_button.property("expression") == "normal"
+    assert win.agent_captured_widget.persona_avatar_button.iconSize().width() == 20
+
+    svc.send_chat(Participant.AGENT, "ふふっ、お見通しですわ。", expression="smug")
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "smug",
+        timeout=3000,
+    )
+    assert _latest(win.chat_panel) is PersonaExpression.SMUG
+    assert win.chat_panel.header_persona_button.property("expression") == "smug"
+
+    # 新規対局開始でヘッダー・相手駒台ともに normal へ戻る
+    svc.start_new_game(human_turn=Turn.SENTE, force=True)
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "normal",
+        timeout=3000,
+    )
+    assert _latest(win.chat_panel) is PersonaExpression.NORMAL

@@ -771,3 +771,56 @@ def test_persona_asset_loader_expression_cache_and_result_portrait_fallback(
     )
     c_lose = lose_pix.toImage().pixelColor(60, 80)
     assert c_lose.green() > 150 and c_lose.red() < 80
+
+
+def test_custom_and_default_personas_handle_expression_messages_without_crash(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """カスタム・標準キャラで表情付きメッセージを受信してもフォールバック表示され破綻しないこと."""
+    from datetime import UTC, datetime
+
+    from PySide6.QtCore import QSettings
+
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.domain import ChatMessage, Participant, PersonaExpression
+    from shogi_mcp.gui import PersonaProfileDialog
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    isolated_ini = tmp_path / "custom_expr.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
+
+    custom_p = build_custom_persona(
+        CustomPersonaConfig(display_name="カスタム師匠", profile_text="自由設定テスト")
+    )
+    default_p = get_default_persona()
+
+    for persona in (custom_p, default_p):
+        svc = GameApplicationService(initial_persona=persona)
+        win = ShogiMainWindow(svc)
+        qtbot.addWidget(win)
+        win.show_game_view()
+        win.show()
+
+        for expr in PersonaExpression:
+            win.chat_panel.append_message(
+                ChatMessage(
+                    sender=Participant.AGENT,
+                    text=f"{expr.value} テスト発言",
+                    timestamp=datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC),
+                    expression=expr,
+                )
+            )
+            assert not win.chat_panel.agent_avatar_buttons[-1].icon().isNull()
+            assert not win.chat_panel.header_persona_button.icon().isNull()
+            assert not win.agent_captured_widget.persona_avatar_button.icon().isNull()
+
+        # プロフィールモーダルは常に通常立ち絵で固定表示されること
+        profile_dlg = PersonaProfileDialog(persona)
+        qtbot.addWidget(profile_dlg)
+        assert not profile_dlg.standing_label.pixmap().isNull()
