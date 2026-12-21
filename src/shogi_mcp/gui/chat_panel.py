@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from shogi_mcp.application import AgentPersona, get_default_persona
-from shogi_mcp.domain import ChatMessage, Participant
+from shogi_mcp.domain import ChatMessage, Participant, PersonaExpression, normalize_expression
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
@@ -415,6 +415,7 @@ class ChatPanel(QFrame):
     open_mcp_settings_requested = Signal()
     font_size_changed = Signal(str)
     avatar_size_changed = Signal(str)
+    latest_expression_changed = Signal(str)
     persona_icon_clicked = Signal()
 
     def __init__(
@@ -432,7 +433,8 @@ class ChatPanel(QFrame):
         self._messages: list[ChatMessage] = []
         self._bubbles: list[ChatBubbleCard] = []
         self._bubble_rows: list[QWidget] = []
-        self._agent_avatar_buttons: list[QPushButton] = []
+        self._agent_avatar_entries: list[tuple[QPushButton, PersonaExpression]] = []
+        self._latest_agent_expression: PersonaExpression = PersonaExpression.NORMAL
         self._mcp_info: McpConnectionInfo | None = None
         self._persona: AgentPersona = (
             initial_persona if initial_persona is not None else get_default_persona()
@@ -724,26 +726,59 @@ class ChatPanel(QFrame):
     @property
     def agent_avatar_buttons(self) -> tuple[QPushButton, ...]:
         """各 AI 吹き出し左横に配置されたクリック可能丸形アイコンボタン一覧を返す."""
-        return tuple(self._agent_avatar_buttons)
+        return tuple(btn for btn, _expr in self._agent_avatar_entries)
+
+    @property
+    def agent_avatar_expressions(self) -> tuple[PersonaExpression, ...]:
+        """各 AI 吹き出し左横アイコンに固定保持されている表情一覧を返す."""
+        return tuple(expr for _btn, expr in self._agent_avatar_entries)
+
+    @property
+    def latest_agent_expression(self) -> PersonaExpression:
+        """最新の AI 発言表情を返す（未発言時・新規対局時は NORMAL）."""
+        return self._latest_agent_expression
+
+    def reset_latest_expression(self) -> None:
+        """ヘッダーおよび最新 AI 表情を既定（NORMAL）へ戻す."""
+        self._set_latest_agent_expression(PersonaExpression.NORMAL)
+
+    def _set_latest_agent_expression(self, expression: PersonaExpression) -> None:
+        changed = expression is not self._latest_agent_expression
+        self._latest_agent_expression = expression
+        header_pix = self._asset_loader.load_avatar_pixmap(
+            self._persona,
+            diameter=26,
+            expression=expression,
+        )
+        self.header_persona_button.setIcon(QIcon(header_pix))
+        self.header_persona_button.setProperty("expression", expression.value)
+        if changed:
+            self.latest_expression_changed.emit(expression.value)
 
     def set_persona(self, persona: AgentPersona) -> None:
         """チャットヘッダー・全 AI 発言吹き出し・プレースホルダーのキャラクター表示を同期する."""
         self._persona = persona
         tooltip = f"{persona.display_name} のプロフィールを表示"
 
-        header_pix = self._asset_loader.load_avatar_pixmap(persona, diameter=26)
+        header_pix = self._asset_loader.load_avatar_pixmap(
+            persona,
+            diameter=26,
+            expression=self._latest_agent_expression,
+        )
         self.header_persona_button.setIcon(QIcon(header_pix))
+        self.header_persona_button.setProperty("expression", self._latest_agent_expression.value)
         self.header_persona_button.setToolTip(tooltip)
         self.header_persona_button.setAccessibleName(tooltip)
         self._update_header_persona_text()
 
-        bubble_pix = self._asset_loader.load_avatar_pixmap(
-            persona,
-            diameter=self._avatar_size.image_px,
-        )
-        bubble_icon = QIcon(bubble_pix)
-        for avatar_btn in self._agent_avatar_buttons:
-            avatar_btn.setIcon(bubble_icon)
+        img_px = self._avatar_size.image_px
+        for avatar_btn, msg_expr in self._agent_avatar_entries:
+            bubble_pix = self._asset_loader.load_avatar_pixmap(
+                persona,
+                diameter=img_px,
+                expression=msg_expr,
+            )
+            avatar_btn.setIcon(QIcon(bubble_pix))
             avatar_btn.setToolTip(tooltip)
             avatar_btn.setAccessibleName(tooltip)
 
@@ -772,15 +807,18 @@ class ChatPanel(QFrame):
             self.avatar_size_changed.emit(size.value)
 
     def _apply_avatar_size_to_widgets(self) -> None:
-        """現在のアイコンサイズを既存 AI 吹き出しアイコンとバブル最大幅へ適用する."""
+        """現在のアイコンサイズを既存 AI 吹き出しアイコン（各表情維持）とバブル最大幅へ適用する."""
         img_px = self._avatar_size.image_px
         btn_px = self._avatar_size.button_px
-        bubble_pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=img_px)
-        bubble_icon = QIcon(bubble_pix)
-        for avatar_btn in self._agent_avatar_buttons:
+        for avatar_btn, msg_expr in self._agent_avatar_entries:
+            bubble_pix = self._asset_loader.load_avatar_pixmap(
+                self._persona,
+                diameter=img_px,
+                expression=msg_expr,
+            )
             avatar_btn.setFixedSize(btn_px, btn_px)
             avatar_btn.setIconSize(QSize(img_px, img_px))
-            avatar_btn.setIcon(bubble_icon)
+            avatar_btn.setIcon(QIcon(bubble_pix))
             avatar_btn.setProperty("avatarSize", self._avatar_size.value)
             _repolish(avatar_btn)
         max_w = self._max_bubble_width()
@@ -861,6 +899,8 @@ class ChatPanel(QFrame):
         self._messages = []
         for msg in messages:
             self.append_message(msg)
+        if not self._agent_avatar_entries:
+            self._set_latest_agent_expression(PersonaExpression.NORMAL)
         self._empty_label.setVisible(len(self._messages) == 0)
 
     def append_message(self, message: ChatMessage) -> None:
@@ -890,11 +930,13 @@ class ChatPanel(QFrame):
             row_widget.setProperty("bubbleAlign", "left")
             row_layout.setContentsMargins(0, 0, 20, 0)
             row_layout.setSpacing(8)
-            avatar_btn = self._create_bubble_avatar_button(row_widget)
+            msg_expr = normalize_expression(message.expression) or PersonaExpression.NORMAL
+            avatar_btn = self._create_bubble_avatar_button(row_widget, expression=msg_expr)
             row_layout.addWidget(avatar_btn, 0, Qt.AlignmentFlag.AlignTop)
             row_layout.addWidget(bubble)
             row_layout.addStretch(1)
-            self._agent_avatar_buttons.append(avatar_btn)
+            self._agent_avatar_entries.append((avatar_btn, msg_expr))
+            self._set_latest_agent_expression(msg_expr)
 
         self._bubbles.append(bubble)
         self._bubble_rows.append(row_widget)
@@ -937,17 +979,27 @@ class ChatPanel(QFrame):
                 bubble.setMaximumWidth(max_w)
         return super().eventFilter(watched, event)
 
-    def _create_bubble_avatar_button(self, parent: QWidget) -> QPushButton:
+    def _create_bubble_avatar_button(
+        self,
+        parent: QWidget,
+        *,
+        expression: PersonaExpression = PersonaExpression.NORMAL,
+    ) -> QPushButton:
         """AI 発言吹き出しの左横に配置する丸形アイコンボタンを生成する."""
         img_px = self._avatar_size.image_px
         btn_px = self._avatar_size.button_px
         btn = QPushButton("", parent)
         btn.setProperty("btnRole", "personaAvatar")
         btn.setProperty("avatarSize", self._avatar_size.value)
+        btn.setProperty("expression", expression.value)
         btn.setFixedSize(btn_px, btn_px)
         btn.setIconSize(QSize(img_px, img_px))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        pix = self._asset_loader.load_avatar_pixmap(self._persona, diameter=img_px)
+        pix = self._asset_loader.load_avatar_pixmap(
+            self._persona,
+            diameter=img_px,
+            expression=expression,
+        )
         btn.setIcon(QIcon(pix))
         tooltip = f"{self._persona.display_name} のプロフィールを表示"
         btn.setToolTip(tooltip)
@@ -983,7 +1035,7 @@ class ChatPanel(QFrame):
     def _clear_cards(self) -> None:
         self._bubbles.clear()
         self._bubble_rows.clear()
-        self._agent_avatar_buttons.clear()
+        self._agent_avatar_entries.clear()
         # _empty_label と末尾 stretch 以外の行ウィジェットを破棄
         for idx in range(self._list_layout.count() - 1, -1, -1):
             item = self._list_layout.itemAt(idx)
