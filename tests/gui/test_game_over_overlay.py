@@ -12,14 +12,26 @@ from shogi_mcp.application import (
     PERSONA_ID_ALICE,
     PERSONA_ID_KANADE,
     PERSONA_ID_SEBASTIAN,
+    CoachingHighlightPoint,
+    CoachingStats,
     CustomPersonaConfig,
+    HighlightKind,
+    StrengthLevel,
     build_custom_persona,
+    get_coaching_post_game_fallback_comment,
     get_default_persona,
+    get_post_game_fallback_comment,
     get_preset_persona,
 )
-from shogi_mcp.domain import GameEndReason, GameResult, Turn
-from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
-from shogi_mcp.gui.theme import build_app_stylesheet
+from shogi_mcp.domain import GameEndReason, GameMode, GameResult, Turn
+from shogi_mcp.gui.game_over_overlay import (
+    GameOverOverlay,
+    format_coaching_overlay_headlines_ja,
+    format_next_level_button_text,
+    format_overlay_headline_ja,
+    next_bot_strength_level,
+)
+from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet
 
 
 def _make_overlay(
@@ -336,3 +348,239 @@ def test_game_over_overlay_result_portrait_swap_and_standing_fallback(
     img_lose = overlay2.portrait_label.pixmap().toImage()
     c_lose = img_lose.pixelColor(img_lose.width() // 2, img_lose.height() // 2)
     assert c_lose.green() > 140 and c_lose.red() < 80
+
+
+def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: Any) -> None:
+    """コーチング終局 UI のタッグ見出し・成長サマリ・3局面カード・4操作ボタンを検証する."""
+    parent, overlay = _make_overlay(qtbot, width=1020, height=720)
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    win_res = GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE)
+    stats = CoachingStats(
+        hint_count=3,
+        blunder_warnings_count=2,
+        blunder_avoided_count=1,
+        undo_count=1,
+        proxy_move_count=1,
+        chance_count=1,
+    )
+    highlights = (
+        CoachingHighlightPoint(
+            move_index=12,
+            kind=HighlightKind.BLUNDER_AVOIDED,
+            summary_ja="ちょっと待った！で評価低下を回避しました。",
+            move_usi="7g7f",
+            move_ja="▲7六歩(7七)",
+            score_swing_cp=520,
+        ),
+        CoachingHighlightPoint(
+            move_index=24,
+            kind=HighlightKind.CHANCE,
+            summary_ja="相手の大悪手から一気に優位を広げました。",
+            move_usi="8h2b+",
+            move_ja="▲2二角成(8八)",
+            score_swing_cp=480,
+        ),
+        CoachingHighlightPoint(
+            move_index=45,
+            kind=HighlightKind.TURNING_POINT,
+            summary_ja="攻めの拠点を作って形勢を決定づけました。",
+            move_usi="5e5d",
+            move_ja="▲5四歩(5五)",
+            score_swing_cp=350,
+        ),
+        CoachingHighlightPoint(
+            move_index=60,
+            kind=HighlightKind.GREAT_MOVE,
+            summary_ja="4 件目は最大 3 件制限で表示されないことを確認します。",
+            score_swing_cp=200,
+        ),
+    )
+
+    preview_hits: list[int] = []
+    low_hits: list[int] = []
+    next_hits: list[int] = []
+    dismiss_hits: list[int] = []
+    home_hits: list[int] = []
+    overlay.highlight_preview_requested.connect(preview_hits.append)
+    overlay.rematch_low_support_requested.connect(lambda: low_hits.append(1))
+    overlay.rematch_next_level_requested.connect(lambda: next_hits.append(1))
+    overlay.dismiss_requested.connect(lambda: dismiss_hits.append(1))
+    overlay.home_requested.connect(lambda: home_hits.append(1))
+
+    # 応答待ち状態でコーチング終局表示
+    overlay.set_review_waiting()
+    overlay.show_result(
+        win_res,
+        human_turn=Turn.SENTE,
+        move_count=67,
+        persona=alice,
+        game_mode=GameMode.COACHING,
+        bot_strength_level=StrengthLevel.UME,
+        coaching_stats=stats,
+        review_highlights=highlights,
+    )
+
+    assert overlay.isVisible()
+    assert overlay.is_coaching_mode is True
+    assert overlay.badge_label.text() == "コーチング終局"
+    assert "勝利！ 梅 BOT を撃破しました" in overlay.headline_label.text()
+    assert (
+        "あなた ＋ アリス・白鷺 のタッグ勝利（67手で詰み）"
+        in overlay.coaching_tag_subtitle_label.text()
+    )
+    assert overlay.coaching_summary_section.isVisible()
+    assert overlay.hint_stat_value_label.text() == "3回"
+    assert overlay.blunder_stat_value_label.text() == "2回"
+    assert overlay.proxy_stat_value_label.text() == "1回"
+    assert not overlay.meta_card.isVisible()
+    assert not overlay.normal_actions_container.isVisible()
+    assert overlay.coaching_actions_container.isVisible()
+
+    # 「MCP 感想」バッジ不在・応答待ち中も 4 操作ボタンは常時有効
+    all_texts = [lbl.text() for lbl in overlay.findChildren(QLabel)]
+    assert all("MCP 感想" not in text for text in all_texts)
+    assert overlay.rematch_low_support_button.isEnabled()
+    assert overlay.rematch_next_level_button.isEnabled()
+    assert overlay.coaching_dismiss_button.isEnabled()
+    assert overlay.coaching_home_button.isEnabled()
+    assert overlay.rematch_next_level_button.text() == "次は「竹 BOT（中級）」に挑戦 →"
+
+    # 3 局面リスト（最大 3 件へトリム）とクリックシグナル発火
+    assert len(overlay.highlight_buttons) == 3
+    assert not overlay.highlights_empty_label.isVisible()
+    qtbot.mouseClick(overlay.highlight_buttons[1], Qt.MouseButton.LeftButton)
+    assert preview_hits == [24]
+
+    # プレビュー一時非表示 -> 復帰でローディング状態・総評が保持されること
+    overlay.hide_for_preview()
+    assert not overlay.isVisible()
+    assert not overlay._loading_timer.isActive()
+    overlay.reopen_from_preview()
+    assert overlay.isVisible()
+    assert overlay.is_review_waiting is True
+    assert overlay._loading_timer.isActive()
+
+    # 狭小幅 (700x600) でも見切れず、長文になりやすい次レベル挑戦ボタンへ十分な幅配分があること
+    parent.resize(700, 600)
+    qtbot.wait(20)
+    assert overlay.card.width() <= parent.width()
+    assert overlay.card.minimumSizeHint().width() <= parent.width()
+    assert overlay.rematch_next_level_button.width() > overlay.rematch_low_support_button.width()
+    assert overlay.rematch_next_level_button.toolTip().strip()
+
+    # 0 件時は空カードを出さず控えめな案内を表示する
+    overlay.show_result(
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION),
+        human_turn=Turn.SENTE,
+        move_count=30,
+        persona=get_preset_persona(PERSONA_ID_SEBASTIAN),
+        game_mode=GameMode.COACHING,
+        bot_strength_level=StrengthLevel.TAKE,
+        coaching_stats=CoachingStats(),
+        review_highlights=(),
+    )
+    assert overlay.highlight_buttons == []
+    assert overlay.highlights_empty_label.isVisible()
+    assert "敗北… 竹 BOT に惜敗しました" in overlay.headline_label.text()
+    assert overlay.rematch_next_level_button.text() == "次は「松 BOT（上級）」に挑戦 →"
+
+    # 松 BOT 時は「もう一度「松 BOT（上級）」に挑戦 →」へ自然切替、引き分け表現も確認
+    overlay.show_result(
+        GameResult(winner=None, reason=GameEndReason.REPETITION),
+        human_turn=Turn.SENTE,
+        move_count=88,
+        persona=get_preset_persona(PERSONA_ID_KANADE),
+        game_mode=GameMode.COACHING,
+        bot_strength_level=StrengthLevel.MATSU,
+        coaching_stats=CoachingStats(),
+        review_highlights=(),
+    )
+    assert "引き分け（松 BOT と熱戦）" in overlay.headline_label.text()
+    assert "如月 かなで" in overlay.coaching_tag_subtitle_label.text()
+    assert overlay.rematch_next_level_button.text() == "もう一度「松 BOT（上級）」に挑戦 →"
+    assert "松 BOT" in overlay.rematch_next_level_button.toolTip()
+
+    # 4 操作ボタンのシグナル発火確認
+    qtbot.mouseClick(overlay.rematch_low_support_button, Qt.MouseButton.LeftButton)
+    assert len(low_hits) == 1
+    overlay.reopen_from_preview()
+    qtbot.mouseClick(overlay.rematch_next_level_button, Qt.MouseButton.LeftButton)
+    assert len(next_hits) == 1
+    overlay.reopen_from_preview()
+    qtbot.mouseClick(overlay.coaching_dismiss_button, Qt.MouseButton.LeftButton)
+    assert len(dismiss_hits) == 1
+    overlay.reopen_from_preview()
+    qtbot.mouseClick(overlay.coaching_home_button, Qt.MouseButton.LeftButton)
+    assert len(home_hits) == 1
+
+    # 通常対局モードへ戻すと既存 UI が完全復元されること
+    overlay.show_result(win_res, human_turn=Turn.SENTE, move_count=41, persona=alice)
+    assert overlay.is_coaching_mode is False
+    assert overlay.badge_label.text() == "終局"
+    assert overlay.meta_card.isVisible()
+    assert overlay.normal_actions_container.isVisible()
+    assert not overlay.coaching_summary_section.isVisible()
+    assert not overlay.coaching_highlights_section.isVisible()
+    assert not overlay.coaching_actions_container.isVisible()
+
+
+def test_coaching_overlay_helpers_and_tag_fallback_comments() -> None:
+    """次レベル遷移・タッグ見出し・全キャラ別タッグ定型総評および QSS セレクタを検証する."""
+    assert next_bot_strength_level(StrengthLevel.UME) is StrengthLevel.TAKE
+    assert next_bot_strength_level(StrengthLevel.TAKE) is StrengthLevel.MATSU
+    assert next_bot_strength_level(StrengthLevel.MATSU) is StrengthLevel.MATSU
+    assert "竹 BOT" in format_next_level_button_text(StrengthLevel.UME)
+    assert "松 BOT" in format_next_level_button_text(StrengthLevel.TAKE)
+    assert "もう一度" in format_next_level_button_text(StrengthLevel.MATSU)
+
+    win = GameResult(winner=Turn.SENTE, reason=GameEndReason.CHECKMATE)
+    lose = GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION)
+    draw = GameResult(winner=None, reason=GameEndReason.REPETITION)
+
+    headline, sub = format_coaching_overlay_headlines_ja(
+        win,
+        human_turn=Turn.SENTE,
+        move_count=51,
+        coach_name="アリス・白鷺",
+        bot_strength_level=StrengthLevel.UME,
+    )
+    assert headline == "勝利！ 梅 BOT を撃破しました"
+    assert sub == "あなた ＋ アリス・白鷺 のタッグ勝利（51手で詰み）"
+
+    personas = [
+        get_preset_persona(PERSONA_ID_ALICE),
+        get_preset_persona(PERSONA_ID_SEBASTIAN),
+        get_preset_persona(PERSONA_ID_KANADE),
+        build_custom_persona(CustomPersonaConfig(display_name="カスタム師匠")),
+        get_default_persona(),
+        None,
+    ]
+    for persona in personas:
+        for res in (win, lose, draw):
+            coach_text = get_coaching_post_game_fallback_comment(
+                persona, res, human_turn=Turn.SENTE
+            )
+            via_dispatcher = get_post_game_fallback_comment(
+                persona, res, human_turn=Turn.SENTE, game_mode=GameMode.COACHING
+            )
+            normal_text = get_post_game_fallback_comment(
+                persona, res, human_turn=Turn.SENTE, game_mode=GameMode.NORMAL
+            )
+            assert coach_text.strip()
+            assert via_dispatcher == coach_text
+            assert coach_text != normal_text
+
+    # 新設 QSS セレクタとコントラスト基準確認
+    qss = build_app_stylesheet()
+    for selector in (
+        'QLabel[labelRole="overlayTagSubtitle"]',
+        'QFrame[panelRole="overlayStatsCard"]',
+        'QPushButton[btnRole="reviewHighlightCard"]',
+        'QPushButton[btnRole="reviewHighlightCard"]:hover',
+        'QPushButton[btnRole="reviewHighlightCard"]:disabled',
+        'QFrame[panelRole="previewReturnBar"]',
+        'QLabel[labelRole="previewReturnTitle"]',
+    ):
+        assert selector in qss, f"Missing QSS selector: {selector}"
+    assert "accent-primary-soft" in THEME_TOKENS
+    assert "status-connected-text" in THEME_TOKENS

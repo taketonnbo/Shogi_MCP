@@ -125,6 +125,43 @@ def is_square_attacked(board: Board, target: Square, by_turn: Turn) -> bool:
     return False
 
 
+def list_piece_attack_squares(
+    board: Board,
+    from_sq: Square,
+    *,
+    include_friendly_occupied: bool = True,
+) -> tuple[Square, ...]:
+    """指定マス `from_sq` にある駒の利きマス一覧を決定論的順序で返す（空きマス時は空タプル）.
+
+    既定では自駒が占有しているマス（紐がついているマス）も含めて返却する。
+    """
+    piece = board.get(from_sq)
+    if piece is None:
+        return ()
+    targets = list(
+        _iter_piece_targets(
+            board,
+            from_sq,
+            piece,
+            include_friendly_occupied=include_friendly_occupied,
+        )
+    )
+    targets.sort()
+    return tuple(targets)
+
+
+def list_attackers(board: Board, target: Square, by_turn: Turn) -> tuple[Square, ...]:
+    """指定マスへ利いている `by_turn` 側の全駒位置を決定論的順序で返す（自駒占有マス含む）."""
+    attackers: list[Square] = []
+    for sq, piece in board.iter_pieces(by_turn):
+        for reach in _iter_piece_targets(board, sq, piece, include_friendly_occupied=True):
+            if reach == target:
+                attackers.append(sq)
+                break
+    attackers.sort()
+    return tuple(attackers)
+
+
 def is_in_check(board: Board, owner: Turn) -> bool:
     """`owner` の玉に王手がかかっている場合 True を返す."""
     king_sq = board.find_king(owner)

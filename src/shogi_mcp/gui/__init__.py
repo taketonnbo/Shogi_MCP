@@ -24,7 +24,11 @@ from shogi_mcp.gui.audio_manager import (
 )
 from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.avatar_crop_dialog import AvatarCropCanvas, AvatarCropDialog
-from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
+from shogi_mcp.gui.board_widget import (
+    PromotionChooser,
+    ShogiBoardWidget,
+    compute_move_trail_squares,
+)
 from shogi_mcp.gui.bridge import (
     ConnectionInfoListener,
     ConnectionInfoSubscriber,
@@ -33,15 +37,33 @@ from shogi_mcp.gui.bridge import (
 )
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget, HandPieceButton
 from shogi_mcp.gui.chat_panel import (
+    COACHING_QUICK_QUESTIONS,
     ChatAvatarSize,
     ChatBubbleCard,
     ChatFontSize,
     ChatInputEdit,
     ChatPanel,
+    ChatSystemLogRow,
 )
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
-from shogi_mcp.gui.game_over_overlay import GameOverOverlay, format_overlay_headline_ja
-from shogi_mcp.gui.home_view import HomeView
+from shogi_mcp.gui.coaching_controller import CoachingUiController, resolve_coaching_turn_status
+from shogi_mcp.gui.coaching_widgets import (
+    BlunderBannerWidget,
+    BotOpponentBar,
+    ChanceBannerWidget,
+    CoachingActionBar,
+    PreviewReturnBar,
+    SupportFrequencySelectorWidget,
+)
+from shogi_mcp.gui.game_over_overlay import (
+    GameOverOverlay,
+    format_coaching_overlay_headlines_ja,
+    format_next_level_button_text,
+    format_overlay_headline_ja,
+    format_review_highlight_label_ja,
+    next_bot_strength_level,
+)
+from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
     NewGameChooser,
@@ -71,7 +93,12 @@ from shogi_mcp.gui.persona_selector_widget import (
 from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
-from shogi_mcp.gui.theme import THEME_TOKENS, build_app_stylesheet, token_color
+from shogi_mcp.gui.theme import (
+    THEME_TOKENS,
+    build_app_stylesheet,
+    overlay_role_tokens,
+    token_color,
+)
 from shogi_mcp.gui.voice_controller import VoiceController
 
 __all__ = [
@@ -85,6 +112,12 @@ __all__ = [
     "BGM_TRACK_MATCH_NORMAL",
     "BGM_TRACK_RESULT_LOSE",
     "BGM_TRACK_RESULT_WIN",
+    "BlunderBannerWidget",
+    "BotOpponentBar",
+    "COACHING_QUICK_QUESTIONS",
+    "ChanceBannerWidget",
+    "CoachingActionBar",
+    "CoachingUiController",
     "DEFAULT_DUCK_RATIO",
     "SE_CHAT_RECEIVE",
     "SE_CHECK",
@@ -102,6 +135,7 @@ __all__ = [
     "ChatFontSize",
     "ChatInputEdit",
     "ChatPanel",
+    "ChatSystemLogRow",
     "CheckCutInOverlay",
     "ConfirmCallback",
     "ConnectionBadgeState",
@@ -111,6 +145,7 @@ __all__ = [
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
+    "HomeStartConfig",
     "HomeView",
     "ImageFilePicker",
     "McpConnectionDialog",
@@ -123,22 +158,31 @@ __all__ = [
     "PersonaAssetLoader",
     "PersonaProfileDialog",
     "PersonaSelectorWidget",
+    "PreviewReturnBar",
     "PromotionChooser",
     "PromotionDialog",
     "ShogiBoardWidget",
     "ShogiMainWindow",
     "StrengthSelectorWidget",
+    "SupportFrequencySelectorWidget",
     "THEME_TOKENS",
     "VoiceController",
     "build_app_stylesheet",
     "build_piece_polygon",
     "compute_crop_source_rect",
+    "compute_move_trail_squares",
     "draw_shogi_piece",
+    "format_coaching_overlay_headlines_ja",
     "format_game_result_ja",
+    "format_next_level_button_text",
     "format_overlay_headline_ja",
+    "format_review_highlight_label_ja",
     "has_audio_output_device",
+    "next_bot_strength_level",
+    "overlay_role_tokens",
     "qimage_to_png_bytes",
     "render_circular_avatar_image",
     "resolve_audio_assets_dir",
+    "resolve_coaching_turn_status",
     "token_color",
 ]

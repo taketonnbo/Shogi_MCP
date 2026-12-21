@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from shogi_mcp import __version__
 from shogi_mcp.application import (
     AudioSettingsStore,
+    CoachingSettingsStore,
     EngineSettingsStore,
     GameApplicationService,
     PersonaSettingsStore,
@@ -127,9 +128,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     initial_persona = persona_store.resolve_active_persona()
     engine_store = EngineSettingsStore()
     initial_strength_level = engine_store.resolve_strength_level()
+    coaching_store = CoachingSettingsStore()
     service = GameApplicationService(
         initial_persona=initial_persona,
         initial_strength_level=initial_strength_level,
+        coaching_settings_store=coaching_store,
     )
     try:
         mcp_server = EmbeddedMcpServer(
