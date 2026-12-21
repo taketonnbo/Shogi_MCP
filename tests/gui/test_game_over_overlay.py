@@ -12,6 +12,9 @@ from shogi_mcp.application import (
     PERSONA_ID_ALICE,
     PERSONA_ID_KANADE,
     PERSONA_ID_SEBASTIAN,
+    RESULT_OUTCOME_AGENT_WIN,
+    RESULT_OUTCOME_DRAW,
+    RESULT_OUTCOME_HUMAN_WIN,
     CoachingHighlightPoint,
     CoachingStats,
     CustomPersonaConfig,
@@ -422,6 +425,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
 
     assert overlay.isVisible()
     assert overlay.is_coaching_mode is True
+    assert overlay.current_result_outcome == RESULT_OUTCOME_AGENT_WIN
     assert overlay.badge_label.text() == "コーチング終局"
     assert "勝利！ 梅 BOT を撃破しました" in overlay.headline_label.text()
     assert (
@@ -481,6 +485,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     )
     assert overlay.highlight_buttons == []
     assert overlay.highlights_empty_label.isVisible()
+    assert overlay.current_result_outcome == RESULT_OUTCOME_HUMAN_WIN
     assert "敗北… 竹 BOT に惜敗しました" in overlay.headline_label.text()
     assert overlay.rematch_next_level_button.text() == "次は「松 BOT（上級）」に挑戦 →"
 
@@ -496,6 +501,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
         review_highlights=(),
     )
     assert "引き分け（松 BOT と熱戦）" in overlay.headline_label.text()
+    assert overlay.current_result_outcome == RESULT_OUTCOME_DRAW
     assert "如月 かなで" in overlay.coaching_tag_subtitle_label.text()
     assert overlay.rematch_next_level_button.text() == "もう一度「松 BOT（上級）」に挑戦 →"
     assert "松 BOT" in overlay.rematch_next_level_button.toolTip()

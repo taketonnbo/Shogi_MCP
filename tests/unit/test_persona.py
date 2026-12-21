@@ -658,6 +658,90 @@ def test_infer_expression_from_context_plan_c_priority_rules() -> None:
         is PersonaExpression.NORMAL
     )
 
+    # 7. コーチングモード（味方タッグ）の終局・イベント連動ルール
+    from shogi_mcp.domain import GameMode
+
+    # タッグ勝利（human_turn 勝ち）= smug, タッグ敗北（BOT 勝ち）= frustrated
+    for p in (alice, sebastian, kanade):
+        assert (
+            infer_expression_from_context(
+                persona=p,
+                result=human_win,
+                human_turn=Turn.SENTE,
+                game_mode=GameMode.COACHING,
+            )
+            is PersonaExpression.SMUG
+        )
+        assert (
+            infer_expression_from_context(
+                persona=p,
+                result=agent_win,
+                human_turn=Turn.SENTE,
+                game_mode=GameMode.COACHING,
+            )
+            is PersonaExpression.FRUSTRATED
+        )
+    assert (
+        infer_expression_from_context(
+            persona=alice,
+            result=draw,
+            human_turn=Turn.SENTE,
+            game_mode=GameMode.COACHING,
+        )
+        is PersonaExpression.FRUSTRATED
+    )
+    assert (
+        infer_expression_from_context(
+            persona=kanade,
+            result=draw,
+            human_turn=Turn.SENTE,
+            game_mode=GameMode.COACHING,
+        )
+        is PersonaExpression.NORMAL
+    )
+    # 対局開始時は警告・チャンスフラグに関わらず normal
+    assert (
+        infer_expression_from_context(
+            persona=alice,
+            move_number=0,
+            game_mode=GameMode.COACHING,
+            coaching_has_pending_blunder=True,
+            coaching_has_chance=True,
+        )
+        is PersonaExpression.NORMAL
+    )
+    # 未終局時: ちょっと待った！保留=surprised（チャンスより優先）, チャンス到来=smug
+    assert (
+        infer_expression_from_context(
+            persona=alice,
+            move_number=10,
+            game_mode=GameMode.COACHING,
+            coaching_has_pending_blunder=True,
+            coaching_has_chance=True,
+        )
+        is PersonaExpression.SURPRISED
+    )
+    assert (
+        infer_expression_from_context(
+            persona=alice,
+            move_number=10,
+            game_mode=GameMode.COACHING,
+            coaching_has_chance=True,
+        )
+        is PersonaExpression.SMUG
+    )
+    # 明示指定はコーチング終局ルールより最優先
+    assert (
+        infer_expression_from_context(
+            explicit_expression="surprised",
+            persona=kanade,
+            result=human_win,
+            human_turn=Turn.SENTE,
+            game_mode=GameMode.COACHING,
+        )
+        is PersonaExpression.SURPRISED
+    )
+
 
 def test_application_service_expression_integration_and_fallbacks() -> None:
     """GameApplicationService の send_chat / apply_move / resign での案 C 表情決定を検証."""

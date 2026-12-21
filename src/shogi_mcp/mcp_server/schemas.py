@@ -111,6 +111,15 @@ _EXPRESSION_DIRECTIVE = (
     "省略・不正値時は盤面・勝敗ルールへ自動フォールバックされます。"
 )
 
+_COACHING_EXPRESSION_DIRECTIVE = (
+    "【表情指定ガイド (`expression` 任意引数: 'normal' / 'smug' / 'surprised' / 'frustrated')】"
+    "対局開始時は全員 `normal`、通常進行の 6〜7 割は `normal` とし連発を抑えてください。"
+    "味方コーチとしての場面別基準: `smug`（チャンス到来・好手・タッグ勝利・頼もしい助言）、"
+    "`surprised`（ちょっと待った！警告・BOT の鋭い手・大駒取り／成り・王手）、"
+    "`frustrated`（ピンチ・劣勢・タッグ敗北・悔しさや心配）。"
+    "省略・不正値時はタッグ勝敗およびコーチング局面ルールへ自動フォールバックされます。"
+)
+
 
 def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
@@ -128,6 +137,7 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
             "【キャラクター厳守・味方コーチ専任】"
             "通常の AI 口調は使わず、`send_chat_message` の本文は必ず次の設定になりきって"
             f"作成してください。{coach_prompt} "
+            f"{_COACHING_EXPRESSION_DIRECTIVE} "
             f"【次に実行すべき操作】{base_action}"
         )
     return (

@@ -617,17 +617,23 @@ def infer_expression_from_context(
     human_last_move_was_check: bool = False,
     human_last_move_captured_major: bool = False,
     human_last_move_promoted: bool = False,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+    coaching_has_pending_blunder: bool = False,
+    coaching_has_chance: bool = False,
 ) -> PersonaExpression:
     """案 C（ハイブリッド）優先順位で AI キャラクターの表情を決定する.
 
     優先順位:
     1. 明示 `explicit_expression`（有効な `PersonaExpression` なら最優先）
-    2. 終局時ルール（AI 勝利=`smug`, 人間勝利=`frustrated`,
-       引き分け=アリスのみ `frustrated` / 他 `normal`）
+    2. 終局時ルール
+       - 引き分け: アリスのみ `frustrated` / 他 `normal`
+       - 通常対局（対戦相手）: AI 勝利=`smug`, 人間勝利=`frustrated`
+       - コーチングモード（味方タッグ）: タッグ勝利=`smug`, タッグ敗北=`frustrated`
     3. 対局開始時（未着手かつ AI 着手でない場合）は全キャラ `normal`
-    4. AI が王手した着手は `smug`
-    5. 直前の人間着手が王手 / 大駒取り / 成りのいずれかなら `surprised`
-    6. それ以外は `normal`
+    4. コーチング中かつ未終局時: 悪手警告保留=`surprised`, チャンス到来=`smug`
+    5. AI が王手した着手は `smug`
+    6. 直前の人間着手が王手 / 大駒取り / 成りのいずれかなら `surprised`
+    7. それ以外は `normal`
     """
     explicit = normalize_expression(explicit_expression)
     if explicit is not None:
@@ -638,12 +644,19 @@ def infer_expression_from_context(
             if persona is not None and persona.persona_id == PERSONA_ID_ALICE:
                 return PersonaExpression.FRUSTRATED
             return PersonaExpression.NORMAL
-        if result.winner is human_turn:
-            return PersonaExpression.FRUSTRATED
-        return PersonaExpression.SMUG
+        human_won = result.winner is human_turn
+        if game_mode is GameMode.COACHING:
+            return PersonaExpression.SMUG if human_won else PersonaExpression.FRUSTRATED
+        return PersonaExpression.FRUSTRATED if human_won else PersonaExpression.SMUG
 
     if move_number <= 0 and not is_agent_move:
         return PersonaExpression.NORMAL
+
+    if game_mode is GameMode.COACHING:
+        if coaching_has_pending_blunder:
+            return PersonaExpression.SURPRISED
+        if coaching_has_chance:
+            return PersonaExpression.SMUG
 
     if is_agent_move and agent_gave_check:
         return PersonaExpression.SMUG

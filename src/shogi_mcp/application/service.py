@@ -845,6 +845,9 @@ class GameApplicationService:
                     human_last_move_was_check=self._last_human_move_was_check,
                     human_last_move_captured_major=self._last_human_move_captured_major,
                     human_last_move_promoted=self._last_human_move_promoted,
+                    game_mode=self._game.mode,
+                    coaching_has_pending_blunder=self._coaching.pending_blunder is not None,
+                    coaching_has_chance=self._coaching.chance_notice is not None,
                 )
             msg = ChatMessage(
                 sender=participant,

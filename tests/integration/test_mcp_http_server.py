@@ -1188,3 +1188,39 @@ async def test_mcp_tools_expression_argument_fallback_and_serialization() -> Non
             )
             assert resign_fb["accepted"] is True
             assert resign_fb["game_state"]["recent_chat"][-1]["expression"] == "frustrated"
+
+
+@pytest.mark.anyio
+async def test_mcp_coaching_mode_expression_directive_and_tag_fallback() -> None:
+    """コーチングモードで味方コーチ向け表情ガイドが付与され、省略時終局表情がタッグ勝敗に一致する."""
+    from shogi_mcp.application import PERSONA_ID_ALICE, get_preset_persona
+    from shogi_mcp.domain import GameMode, Participant
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(
+        initial_human_turn=Turn.SENTE,
+        initial_game_mode=GameMode.COACHING,
+        initial_persona=alice,
+        auto_start_bot=False,
+    )
+    with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+        async with (
+            streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            state0 = _extract_payload(await session.call_tool("get_game_state", {}))
+            next_action = state0["next_action"]
+            assert "表情指定ガイド" in next_action
+            assert "味方コーチとしての場面別基準" in next_action
+            assert "タッグ勝利" in next_action
+            assert "タッグ敗北" in next_action
+            assert "人間の悪手へのキャラ別差分" not in next_action
+
+            # コーチング終局（人間投了 = タッグ敗北）時は expression 省略で frustrated になること
+            svc.resign(Participant.HUMAN)
+            chat_lose = _extract_payload(
+                await session.call_tool("send_chat_message", {"message": "悔しいですわ…"})
+            )
+            assert chat_lose["accepted"] is True
+            assert chat_lose["message"]["expression"] == "frustrated"

@@ -51,13 +51,23 @@ _MAX_REVIEW_HIGHLIGHTS = 3
 _HIGHLIGHT_SUMMARY_MAX_CHARS = 38
 
 
-def resolve_overlay_result_outcome(result: GameResult, *, human_turn: Turn) -> str:
-    """終局結果と人間担当手番から勝敗区分（agent_win / human_win / draw）を判定する."""
+def resolve_overlay_result_outcome(
+    result: GameResult,
+    *,
+    human_turn: Turn,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+) -> str:
+    """終局結果・人間担当手番・対局モードから勝敗区分（agent_win / human_win / draw）を判定する.
+
+    コーチングモード時は人間とキャラクターの味方タッグとして扱い、
+    タッグ勝利を `agent_win`（キャラクターの勝利スチル）、タッグ敗北を `human_win` として返す。
+    """
     if result.winner is None:
         return RESULT_OUTCOME_DRAW
-    if result.winner is human_turn:
-        return RESULT_OUTCOME_HUMAN_WIN
-    return RESULT_OUTCOME_AGENT_WIN
+    human_won = result.winner is human_turn
+    if game_mode is GameMode.COACHING:
+        return RESULT_OUTCOME_AGENT_WIN if human_won else RESULT_OUTCOME_HUMAN_WIN
+    return RESULT_OUTCOME_HUMAN_WIN if human_won else RESULT_OUTCOME_AGENT_WIN
 
 
 def format_overlay_headline_ja(
@@ -745,7 +755,11 @@ class GameOverOverlay(QWidget):
     ) -> None:
         """勝敗見出し・終局理由・総手数・勝敗別ポートレート・コーチング振り返りを設定して前面表示する."""
         resolved_persona = persona if persona is not None else get_default_persona()
-        outcome = resolve_overlay_result_outcome(result, human_turn=human_turn)
+        outcome = resolve_overlay_result_outcome(
+            result,
+            human_turn=human_turn,
+            game_mode=game_mode,
+        )
         self._apply_persona(resolved_persona, outcome=outcome)
         self._current_game_mode = game_mode
         self._current_bot_strength = bot_strength_level
