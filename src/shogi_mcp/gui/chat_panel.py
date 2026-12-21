@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from enum import StrEnum
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSettings, QSize, Qt, QTimer, Signal
@@ -367,26 +368,22 @@ class _ChatDisplayPopover(QFrame):
     """チャット表示設定（アイコンサイズ・文字サイズ）を格納する軽量ポップアップカード."""
 
     closed = Signal()
+    _ANCHOR_REOPEN_GUARD_SEC = 0.35
 
     def __init__(self, anchor_button: QPushButton, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         self._anchor_button = anchor_button
-        self._closed_by_anchor_click = False
+        self._anchor_closed_at: float | None = None
         self.setProperty("panelRole", "chatDisplayPopover")
 
-    @property
-    def closed_by_anchor_click(self) -> bool:
-        """直近のクローズがアンカーボタン上クリック由来なら True を返す."""
-        return self._closed_by_anchor_click
-
     def consume_anchor_click_flag(self) -> bool:
-        """アンカークリック抑止フラグを消費して返す."""
-        flagged = self._closed_by_anchor_click
-        self._closed_by_anchor_click = False
-        return flagged
-
-    def _reset_anchor_click_flag(self) -> None:
-        self._closed_by_anchor_click = False
+        """直近のクローズがアンカーボタン上クリック由来（一定時間内）なら消費して True を返す."""
+        ts = self._anchor_closed_at
+        self._anchor_closed_at = None
+        if ts is None:
+            return False
+        return (time.monotonic() - ts) < self._ANCHOR_REOPEN_GUARD_SEC
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """ポップアップ外かつアンカーボタン上のクリックによる再オープン連鎖を抑止する."""
@@ -395,8 +392,7 @@ class _ChatDisplayPopover(QFrame):
             global_pos = event.globalPosition().toPoint()
             anchor_local = self._anchor_button.mapFromGlobal(global_pos)
             if self._anchor_button.rect().contains(anchor_local):
-                self._closed_by_anchor_click = True
-                QTimer.singleShot(0, self, self._reset_anchor_click_flag)
+                self._anchor_closed_at = time.monotonic()
         super().mousePressEvent(event)
 
     def hideEvent(self, event: QHideEvent) -> None:
