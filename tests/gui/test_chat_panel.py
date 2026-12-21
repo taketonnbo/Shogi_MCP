@@ -480,6 +480,40 @@ def test_chat_display_popover_toggle_labels_and_avatar_size_switching(
     panel.close_display_popover()
     assert not panel.display_popover.isVisible()
 
+    # WA_NoMouseReplay・アンカー外クリック抑止・hideEvent 自動クローズを検証
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    assert panel.display_popover.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+    panel.open_display_popover()
+    assert panel.display_popover.isVisible()
+    anchor_center_global = panel.display_settings_button.mapToGlobal(
+        panel.display_settings_button.rect().center()
+    )
+    outside_local = panel.display_popover.mapFromGlobal(anchor_center_global)
+    press_ev = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(outside_local),
+        QPointF(anchor_center_global),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    panel.display_popover.mousePressEvent(press_ev)
+    QApplication.processEvents()
+    # イベントループを跨いだ後のリプレイ呼び出しでも再オープンしないこと
+    panel._toggle_display_popover()
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
+    # 親パネル hideEvent 時に開いているポップアップも自動クローズされること
+    panel.open_display_popover()
+    assert panel.display_popover.isVisible()
+    panel.hide()
+    QApplication.processEvents()
+    assert not panel.display_popover.isVisible()
+    assert panel.display_settings_button.property("open") == "false"
+
 
 def test_chat_avatar_size_persistence_and_invalid_fallback(
     qtbot: Any,
@@ -522,6 +556,7 @@ def test_chat_avatar_size_persistence_and_invalid_fallback(
 def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
     qtbot: Any,
     tmp_path: Path,
+    monkeypatch: Any,
 ) -> None:
     """狭小画面（960px 相当・300px チャット幅）＋大アイコン (72px) でも見切れ・横溢れがないこと."""
     from shogi_mcp.application import (
@@ -530,6 +565,15 @@ def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
         get_preset_persona,
     )
     from shogi_mcp.gui import ShogiMainWindow
+    from shogi_mcp.gui import chat_panel as chat_panel_mod
+
+    # ShogiMainWindow が生成する ChatPanel の QSettings を tmp_path INI へ隔離し実環境を汚染しない
+    isolated_ini = tmp_path / "window_narrow.ini"
+    monkeypatch.setattr(
+        chat_panel_mod,
+        "QSettings",
+        lambda *_args, **_kwargs: QSettings(str(isolated_ini), QSettings.Format.IniFormat),
+    )
 
     app = QApplication.instance()
     if isinstance(app, QApplication):
@@ -563,7 +607,7 @@ def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
     viewport_w = panel._scroll.viewport().width()
     assert panel.bubbles[-1].maximumWidth() + ChatAvatarSize.LARGE.button_px <= viewport_w
 
-    # さらに狭い 300px パネル単体でも破綻しないこと
+    # さらに狭い 300px パネル単体でも破綻せず、表示ボタンがコンパクト表記へ縮退すること
     narrow = ChatPanel(
         settings=_make_settings(tmp_path, "narrow.ini"),
         initial_persona=sebastian,
@@ -576,6 +620,7 @@ def test_chat_panel_narrow_width_with_large_avatar_prevents_overflow(
     narrow.append_message(_sample_message(sender=Participant.AGENT, text="狭小幅の折り返し確認"))
     QApplication.processEvents()
     assert narrow.minimumSizeHint().width() <= 300
+    assert narrow.display_settings_button.text() == "表示 ▾"
     assert narrow.bubbles[0].maximumWidth() + ChatAvatarSize.LARGE.button_px <= (
         narrow._scroll.viewport().width()
     )
