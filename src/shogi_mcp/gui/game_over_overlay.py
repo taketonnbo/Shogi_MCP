@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import AgentPersona, get_default_persona
+from shogi_mcp.application import (
+    RESULT_OUTCOME_AGENT_WIN,
+    RESULT_OUTCOME_DRAW,
+    RESULT_OUTCOME_HUMAN_WIN,
+    AgentPersona,
+    get_default_persona,
+)
 from shogi_mcp.domain import GameResult, Turn
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
@@ -34,6 +40,15 @@ _PORTRAIT_IMAGE_SIZE = QSize(188, 250)
 _LOADING_TICK_MS = 350
 _CARD_MIN_WIDTH = 560
 _CARD_MAX_WIDTH = 820
+
+
+def resolve_overlay_result_outcome(result: GameResult, *, human_turn: Turn) -> str:
+    """終局結果と人間担当手番から勝敗区分（agent_win / human_win / draw）を判定する."""
+    if result.winner is None:
+        return RESULT_OUTCOME_DRAW
+    if result.winner is human_turn:
+        return RESULT_OUTCOME_HUMAN_WIN
+    return RESULT_OUTCOME_AGENT_WIN
 
 
 def format_overlay_headline_ja(
@@ -112,6 +127,7 @@ class GameOverOverlay(QWidget):
 
         self._asset_loader = asset_loader if asset_loader is not None else PersonaAssetLoader()
         self._current_persona: AgentPersona = get_default_persona()
+        self._current_result_outcome: str | None = None
         self._current_review_text = ""
         self._is_review_waiting = False
         self._is_voice_playing = False
@@ -334,22 +350,36 @@ class GameOverOverlay(QWidget):
         return self._current_review_text
 
     @property
+    def current_result_outcome(self) -> str | None:
+        """直近表示した終局勝敗区分（agent_win / human_win / draw）を返す."""
+        return self._current_result_outcome
+
+    @property
     def is_voice_playing(self) -> bool:
         """読み上げボタンが再生中表示であれば True を返す."""
         return self._is_voice_playing
 
-    def _apply_persona(self, persona: AgentPersona) -> None:
+    def _apply_persona(self, persona: AgentPersona, *, outcome: str | None = None) -> None:
         self._current_persona = persona
+        self._current_result_outcome = outcome
         self.persona_name_label.setText(persona.display_name)
         subtitle = persona.subtitle.strip()
         self.persona_subtitle_label.setText(subtitle)
         self.persona_subtitle_label.setVisible(bool(subtitle))
 
-        pixmap = self._asset_loader.load_standing_pixmap(
-            persona,
-            _PORTRAIT_IMAGE_SIZE,
-            fallback_on_missing=False,
-        )
+        if outcome is not None:
+            pixmap = self._asset_loader.load_result_portrait_pixmap(
+                persona,
+                outcome,
+                _PORTRAIT_IMAGE_SIZE,
+                fallback_on_missing=False,
+            )
+        else:
+            pixmap = self._asset_loader.load_standing_pixmap(
+                persona,
+                _PORTRAIT_IMAGE_SIZE,
+                fallback_on_missing=False,
+            )
         if pixmap.isNull():
             pixmap = _draw_overlay_fallback_portrait(persona, _PORTRAIT_IMAGE_SIZE)
         self.portrait_label.setPixmap(pixmap)
@@ -422,9 +452,10 @@ class GameOverOverlay(QWidget):
         move_count: int,
         persona: AgentPersona | None = None,
     ) -> None:
-        """勝敗見出し・終局理由・総手数・キャラクター立ち絵を設定して前面表示する."""
+        """勝敗見出し・終局理由・総手数・勝敗別ポートレートを設定して前面表示する."""
         resolved_persona = persona if persona is not None else get_default_persona()
-        self._apply_persona(resolved_persona)
+        outcome = resolve_overlay_result_outcome(result, human_turn=human_turn)
+        self._apply_persona(resolved_persona, outcome=outcome)
         agent_name = None if resolved_persona.is_default else resolved_persona.display_name
         self.headline_label.setText(
             format_overlay_headline_ja(result, human_turn=human_turn, agent_name=agent_name)

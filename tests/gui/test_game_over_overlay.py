@@ -224,3 +224,115 @@ def test_game_over_overlay_signals_escape_and_shutdown_stop_timers(qtbot: Any) -
     mouse_event.ignore()
     overlay.mousePressEvent(mouse_event)
     assert mouse_event.isAccepted()
+
+
+def test_game_over_overlay_result_portrait_swap_and_standing_fallback(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """勝敗区分別スチル差し替え呼び出し・専用スチル優先表示・未配置時通常立ち絵フォールバック検証."""
+    from PySide6.QtGui import QColor, QImage
+
+    from shogi_mcp.application import (
+        RESULT_OUTCOME_AGENT_WIN,
+        RESULT_OUTCOME_DRAW,
+        RESULT_OUTCOME_HUMAN_WIN,
+    )
+    from shogi_mcp.gui.persona_assets import PersonaAssetLoader
+
+    # 1. 実アセット（スチル未配置）で 3 勝敗区分すべて通常立ち絵へフォールバックし outcome を記録
+    _parent, overlay = _make_overlay(qtbot)
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+
+    recorded_outcomes: list[str | None] = []
+    orig_loader = overlay._asset_loader.load_result_portrait_pixmap
+
+    def _spy_load(persona: Any, outcome: str | None, size: Any, **kwargs: Any) -> Any:
+        recorded_outcomes.append(outcome)
+        return orig_loader(persona, outcome, size, **kwargs)
+
+    monkeypatch.setattr(overlay._asset_loader, "load_result_portrait_pixmap", _spy_load)
+
+    overlay.show_result(
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+        human_turn=Turn.SENTE,
+        move_count=30,
+        persona=alice,
+    )
+    assert overlay.current_result_outcome == RESULT_OUTCOME_AGENT_WIN
+    assert not overlay.portrait_label.pixmap().isNull()
+
+    overlay.show_result(
+        GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),
+        human_turn=Turn.SENTE,
+        move_count=31,
+        persona=alice,
+    )
+    assert overlay.current_result_outcome == RESULT_OUTCOME_HUMAN_WIN
+    assert not overlay.portrait_label.pixmap().isNull()
+
+    overlay.show_result(
+        GameResult(winner=None, reason=GameEndReason.REPETITION),
+        human_turn=Turn.SENTE,
+        move_count=60,
+        persona=alice,
+    )
+    assert overlay.current_result_outcome == RESULT_OUTCOME_DRAW
+    assert not overlay.portrait_label.pixmap().isNull()
+
+    # 先後逆転（人間が後手・後手勝ち）は human_win
+    overlay.show_result(
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+        human_turn=Turn.GOTE,
+        move_count=25,
+        persona=alice,
+    )
+    assert overlay.current_result_outcome == RESULT_OUTCOME_HUMAN_WIN
+    assert recorded_outcomes == [
+        RESULT_OUTCOME_AGENT_WIN,
+        RESULT_OUTCOME_HUMAN_WIN,
+        RESULT_OUTCOME_DRAW,
+        RESULT_OUTCOME_HUMAN_WIN,
+    ]
+
+    # 2. 専用スチル配置時は色識別できる専用画像を表示、未配置時は通常立ち絵を表示すること
+    fake_dir = tmp_path / "overlay_stills"
+    fake_dir.mkdir()
+    standing = QImage(188, 250, QImage.Format.Format_ARGB32)
+    standing.fill(QColor(30, 170, 60))  # 緑: 通常立ち絵
+    assert standing.save(str(fake_dir / "alice_standing.png"))
+    win_still = QImage(188, 250, QImage.Format.Format_ARGB32)
+    win_still.fill(QColor(220, 40, 40))  # 赤: AI 勝利専用スチル
+    assert win_still.save(str(fake_dir / "alice_result_agent_win.png"))
+    (fake_dir / "alice_avatar.png").write_bytes(b"stub")
+
+    monkeypatch.setattr(
+        "shogi_mcp.application.persona.resolve_persona_assets_dir", lambda: fake_dir
+    )
+    fake_alice = get_preset_persona(PERSONA_ID_ALICE)
+    parent2 = QWidget()
+    parent2.resize(960, 680)
+    qtbot.addWidget(parent2)
+    overlay2 = GameOverOverlay(parent2, asset_loader=PersonaAssetLoader())
+    parent2.show()
+
+    overlay2.show_result(
+        GameResult(winner=Turn.GOTE, reason=GameEndReason.CHECKMATE),
+        human_turn=Turn.SENTE,
+        move_count=20,
+        persona=fake_alice,
+    )
+    img_win = overlay2.portrait_label.pixmap().toImage()
+    c_win = img_win.pixelColor(img_win.width() // 2, img_win.height() // 2)
+    assert c_win.red() > 180 and c_win.green() < 80
+
+    overlay2.show_result(
+        GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),
+        human_turn=Turn.SENTE,
+        move_count=21,
+        persona=fake_alice,
+    )
+    img_lose = overlay2.portrait_label.pixmap().toImage()
+    c_lose = img_lose.pixelColor(img_lose.width() // 2, img_lose.height() // 2)
+    assert c_lose.green() > 140 and c_lose.red() < 80
