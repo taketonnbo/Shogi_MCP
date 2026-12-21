@@ -53,6 +53,11 @@ class GameSignalBridge(QObject):
     game_finished = Signal(object)
     persona_changed = Signal(object)
     strength_level_changed = Signal(object)
+    coaching_updated = Signal(object)
+    blunder_detected = Signal(object)
+    hint_updated = Signal(object)
+    support_frequency_changed = Signal(object)
+    move_undone = Signal(object)
 
     def __init__(
         self,
@@ -103,6 +108,20 @@ class GameSignalBridge(QObject):
             self.persona_changed.emit(snapshot.agent_persona)
         elif event.kind is GameEventKind.STRENGTH_LEVEL_CHANGED:
             self.strength_level_changed.emit(snapshot.strength_level)
+        elif event.kind is GameEventKind.COACHING_UPDATED:
+            self.coaching_updated.emit(snapshot)
+        elif event.kind is GameEventKind.BLUNDER_DETECTED:
+            if (
+                snapshot.coaching_state is not None
+                and snapshot.coaching_state.pending_blunder is not None
+            ):
+                self.blunder_detected.emit(snapshot.coaching_state.pending_blunder)
+        elif event.kind is GameEventKind.HINT_UPDATED:
+            self.hint_updated.emit(snapshot)
+        elif event.kind is GameEventKind.SUPPORT_FREQUENCY_CHANGED:
+            self.support_frequency_changed.emit(snapshot.support_frequency)
+        elif event.kind is GameEventKind.MOVE_UNDONE:
+            self.move_undone.emit(snapshot)
 
     def dispose(self) -> None:
         """イベント購読を解除して破棄後のシグナル配信を防止する（冪等）."""

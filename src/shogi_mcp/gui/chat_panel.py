@@ -30,7 +30,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shogi_mcp.application import AgentPersona, get_default_persona
+from shogi_mcp.application import (
+    DEFAULT_SUPPORT_FREQUENCY,
+    AgentPersona,
+    SupportFrequency,
+    get_default_persona,
+)
 from shogi_mcp.domain import ChatMessage, Participant
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
@@ -39,6 +44,12 @@ from shogi_mcp.gui.theme import token_color
 CHAT_FONT_SIZE_SETTINGS_KEY = "chat/font_size"
 _SETTINGS_ORGANIZATION = "Shogi_MCP"
 _SETTINGS_APPLICATION = "Shogi_MCP"
+
+COACHING_QUICK_QUESTIONS: tuple[str, ...] = (
+    "相手の狙いは？",
+    "次に何を目指す？",
+    "別の手だとどうなる？",
+)
 
 
 class ChatFontSize(StrEnum):
@@ -317,6 +328,61 @@ class ChatBubbleCard(QFrame):
         return self._role
 
 
+class ChatSystemLogRow(QFrame):
+    """案C: 背景なしのミニマル 1 行システムログ（待った・ちょっと待った・1手おまかせ記録）."""
+
+    def __init__(
+        self,
+        message: ChatMessage,
+        parent: QWidget | None = None,
+        *,
+        meta_px: int = ChatFontSize.MEDIUM.meta_px,
+    ) -> None:
+        super().__init__(parent)
+        self._message = message
+        self._system_kind = message.system_kind or "undo"
+        self.setProperty("panelRole", "chatSystemLog")
+        self.setProperty("chatRole", "system")
+        self.setProperty("systemKind", self._system_kind)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 2, 6, 2)
+        layout.setSpacing(0)
+
+        local_ts = message.timestamp.astimezone().strftime("%H:%M")
+        icon = "✨" if self._system_kind == "proxy_move" else "↩"
+        self.log_label = QLabel(f"─── {icon} {local_ts} {message.text} ───", self)
+        self.log_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.log_label.setWordWrap(True)
+        self.log_label.setTextFormat(Qt.TextFormat.PlainText)
+        if self._system_kind == "blunder_undo":
+            label_role = "chatSystemBlunder"
+        elif self._system_kind == "proxy_move":
+            label_role = "chatSystemProxy"
+        else:
+            label_role = "chatSystemUndo"
+        self.log_label.setProperty("labelRole", label_role)
+        layout.addWidget(self.log_label, 1)
+
+        self.apply_font_size(meta_px)
+
+    def apply_font_size(self, meta_px: int) -> None:
+        """システムログの文字サイズを更新する."""
+        _apply_pixel_font(self.log_label, meta_px)
+        self.updateGeometry()
+
+    @property
+    def message(self) -> ChatMessage:
+        """この行が表すシステム記録メッセージを返す."""
+        return self._message
+
+    @property
+    def system_kind(self) -> str:
+        """システム記録種別（'undo' / 'blunder_undo' 等）を返す."""
+        return self._system_kind
+
+
 class ChatPanel(QFrame):
     """人間と AI エージェントの対話履歴を吹き出し形式で表示し、送信を受け付けるパネル.
 
@@ -328,6 +394,7 @@ class ChatPanel(QFrame):
     """
 
     message_submitted = Signal(str)
+    quick_question_clicked = Signal(str)
     open_mcp_settings_requested = Signal()
     font_size_changed = Signal(str)
     persona_icon_clicked = Signal()
@@ -346,9 +413,12 @@ class ChatPanel(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._messages: list[ChatMessage] = []
         self._bubbles: list[ChatBubbleCard] = []
+        self._system_logs: list[ChatSystemLogRow] = []
         self._bubble_rows: list[QWidget] = []
         self._agent_avatar_buttons: list[QPushButton] = []
         self._mcp_info: McpConnectionInfo | None = None
+        self._coaching_mode = False
+        self._support_frequency: SupportFrequency = DEFAULT_SUPPORT_FREQUENCY
         self._persona: AgentPersona = (
             initial_persona if initial_persona is not None else get_default_persona()
         )
@@ -407,6 +477,27 @@ class ChatPanel(QFrame):
         header_row.addWidget(self.font_size_segment, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header_row)
 
+        # コーチングモード時のみ表示する「あなたのコーチ」＆サポート頻度概要チップ
+        self.coach_info_container = QWidget(self)
+        coach_info_layout = QHBoxLayout(self.coach_info_container)
+        coach_info_layout.setContentsMargins(2, 0, 2, 0)
+        coach_info_layout.setSpacing(6)
+
+        self.coach_role_label = QLabel("あなたのコーチ", self.coach_info_container)
+        self.coach_role_label.setProperty("labelRole", "coachRoleCaption")
+        coach_info_layout.addWidget(self.coach_role_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.coach_frequency_chip = QLabel(
+            self._support_frequency.summary_ja,
+            self.coach_info_container,
+        )
+        self.coach_frequency_chip.setProperty("badgeRole", "coachFreqChip")
+        self.coach_frequency_chip.setWordWrap(True)
+        coach_info_layout.addWidget(self.coach_frequency_chip, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self.coach_info_container.setVisible(False)
+        root.addWidget(self.coach_info_container)
+
         # AI エージェント未接続時（running=True, agent_connected=False）のみ表示する案内バー
         self.disconnected_guide_bar = QFrame(self)
         self.disconnected_guide_bar.setProperty("panelRole", "chatGuideBar")
@@ -458,6 +549,26 @@ class ChatPanel(QFrame):
         self._empty_label.setWordWrap(True)
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._list_layout.insertWidget(0, self._empty_label)
+
+        # コーチングモード時のみ表示するクイック質問チップ（入力欄直上）
+        self.quick_chips_container = QWidget(self)
+        chips_layout = QHBoxLayout(self.quick_chips_container)
+        chips_layout.setContentsMargins(0, 0, 0, 0)
+        chips_layout.setSpacing(6)
+        quick_buttons: list[QPushButton] = []
+        for question_text in COACHING_QUICK_QUESTIONS:
+            chip_btn = QPushButton(question_text, self.quick_chips_container)
+            chip_btn.setProperty("btnRole", "quickChip")
+            chip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip_btn.clicked.connect(
+                lambda _checked=False, q=question_text: self.quick_question_clicked.emit(q)
+            )
+            chips_layout.addWidget(chip_btn)
+            quick_buttons.append(chip_btn)
+        chips_layout.addStretch(1)
+        self.quick_question_buttons: tuple[QPushButton, ...] = tuple(quick_buttons)
+        self.quick_chips_container.setVisible(False)
+        root.addWidget(self.quick_chips_container)
 
         # 下部複数行一体型コンポーザーカード＆アイコン付き送信ピルボタン（案 B）
         self.composer_frame = QFrame(self)
@@ -512,6 +623,51 @@ class ChatPanel(QFrame):
         """各 AI 吹き出し左横に配置されたクリック可能丸形アイコンボタン一覧を返す."""
         return tuple(self._agent_avatar_buttons)
 
+    @property
+    def is_coaching_mode(self) -> bool:
+        """現在コーチングモード表示であれば True を返す."""
+        return self._coaching_mode
+
+    def set_coaching_mode(
+        self,
+        enabled: bool,
+        *,
+        support_frequency: SupportFrequency = DEFAULT_SUPPORT_FREQUENCY,
+    ) -> None:
+        """コーチングモード用のコーチ表示・頻度チップ・クイック質問チップを切り替える."""
+        self._coaching_mode = enabled
+        self._support_frequency = support_frequency
+        self.coach_info_container.setVisible(enabled)
+        self.quick_chips_container.setVisible(enabled)
+        self.coach_frequency_chip.setText(support_frequency.summary_ja)
+        self._sync_mode_texts()
+
+    def set_support_frequency(self, frequency: SupportFrequency) -> None:
+        """現在のサポート頻度概要チップ表示を更新する."""
+        self._support_frequency = frequency
+        self.coach_frequency_chip.setText(frequency.summary_ja)
+
+    def _sync_mode_texts(self) -> None:
+        """通常対局／コーチングモードに応じたプレースホルダー・案内文を同期する."""
+        if self._coaching_mode:
+            self.input_edit.setPlaceholderText(
+                f"コーチ（{self._persona.display_name}）へ質問・相談を入力..."
+            )
+            self._empty_label.setText(
+                "コーチと作戦を相談したり、下のチップから質問してみましょう。"
+            )
+            self.guide_label.setText(
+                "コーチ AI が未接続です。オフライン単体でも BOT 対局・ヒント・待ったを利用できます"
+            )
+        else:
+            self.input_edit.setPlaceholderText(f"{self._persona.display_name}へメッセージを入力...")
+            self._empty_label.setText(
+                "まだ対話メッセージはありません。感想や挨拶を送ってみましょう。"
+            )
+            self.guide_label.setText(
+                "AI エージェントが未接続です。接続すると自動で対局に応答します"
+            )
+
     def set_persona(self, persona: AgentPersona) -> None:
         """チャットヘッダー・全 AI 発言吹き出し・プレースホルダーのキャラクター表示を同期する."""
         self._persona = persona
@@ -533,7 +689,7 @@ class ChatPanel(QFrame):
         for bubble in self._bubbles:
             bubble.set_agent_display_name(persona.display_name)
 
-        self.input_edit.setPlaceholderText(f"{persona.display_name}へメッセージを入力...")
+        self._sync_mode_texts()
 
     @property
     def font_size(self) -> ChatFontSize:
@@ -559,6 +715,8 @@ class ChatPanel(QFrame):
         meta_px = self._font_size.meta_px
         for bubble in self._bubbles:
             bubble.apply_font_size(body_px, meta_px)
+        for sys_log in self._system_logs:
+            sys_log.apply_font_size(meta_px)
         _apply_pixel_font(self.input_edit, body_px)
         self.input_edit.update_height_for_font(body_px)
         self.input_edit.updateGeometry()
@@ -580,6 +738,11 @@ class ChatPanel(QFrame):
     def bubbles(self) -> tuple[ChatBubbleCard, ...]:
         """現在表示中の吹き出しカードウィジェット一覧を返す."""
         return tuple(self._bubbles)
+
+    @property
+    def system_logs(self) -> tuple[ChatSystemLogRow, ...]:
+        """現在表示中の 1 行システムログウィジェット一覧を返す."""
+        return tuple(self._system_logs)
 
     @property
     def bubble_rows(self) -> tuple[QWidget, ...]:
@@ -608,13 +771,31 @@ class ChatPanel(QFrame):
         self._empty_label.setVisible(len(self._messages) == 0)
 
     def append_message(self, message: ChatMessage) -> None:
-        """1 件の対話メッセージを左右吹き出しとして追記し最下部へスクロールする."""
+        """1 件の対話メッセージまたはシステム操作記録を追記し最下部へスクロールする."""
         self._messages.append(message)
         self._empty_label.setVisible(False)
 
         row_widget = QWidget(self._list_container)
         row_layout = QHBoxLayout(row_widget)
         row_layout.setSpacing(0)
+
+        if message.is_system:
+            row_widget.setProperty("bubbleAlign", "center")
+            row_widget.setProperty("chatRole", "system")
+            row_layout.setContentsMargins(0, 2, 0, 2)
+            sys_row = ChatSystemLogRow(
+                message,
+                row_widget,
+                meta_px=self._font_size.meta_px,
+            )
+            row_layout.addWidget(sys_row, 1)
+            self._system_logs.append(sys_row)
+            self._bubble_rows.append(row_widget)
+            insert_idx = max(0, self._list_layout.count() - 1)
+            self._list_layout.insertWidget(insert_idx, row_widget)
+            self._pending_scroll_to_bottom = True
+            QTimer.singleShot(0, self, self._scroll_to_bottom)
+            return
 
         bubble = ChatBubbleCard(
             message,
@@ -715,6 +896,7 @@ class ChatPanel(QFrame):
 
     def _clear_cards(self) -> None:
         self._bubbles.clear()
+        self._system_logs.clear()
         self._bubble_rows.clear()
         self._agent_avatar_buttons.clear()
         # _empty_label と末尾 stretch 以外の行ウィジェットを破棄

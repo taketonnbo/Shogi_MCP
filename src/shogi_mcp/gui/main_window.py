@@ -22,10 +22,13 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     ALL_PERSONA_IDS,
+    DEFAULT_STRENGTH_LEVEL,
     PERSONA_ID_CUSTOM,
     AgentPersona,
     AudioSettings,
     AudioSettingsStore,
+    CoachingHighlightPoint,
+    CoachingStats,
     CustomPersonaConfig,
     EngineSettings,
     EngineSettingsStore,
@@ -34,18 +37,23 @@ from shogi_mcp.application import (
     PersonaSettings,
     PersonaSettingsStore,
     StrengthLevel,
+    SupportFrequency,
     get_post_game_fallback_comment,
 )
 from shogi_mcp.domain import (
+    DEFAULT_GAME_MODE,
     ChatMessage,
+    GameMode,
     GameResult,
     Move,
     Participant,
     PieceType,
+    Position,
     ShogiError,
     Turn,
     format_move_ja,
     is_in_check,
+    reconstruct_position_at,
 )
 from shogi_mcp.gui.audio_manager import (
     BGM_TRACK_HOME,
@@ -70,8 +78,19 @@ from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatPanel
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
-from shogi_mcp.gui.game_over_overlay import GameOverOverlay
-from shogi_mcp.gui.home_view import HomeView
+from shogi_mcp.gui.coaching_controller import (
+    CoachingUiController,
+    resolve_coaching_turn_status,
+)
+from shogi_mcp.gui.coaching_widgets import (
+    BlunderBannerWidget,
+    BotOpponentBar,
+    ChanceBannerWidget,
+    CoachingActionBar,
+    PreviewReturnBar,
+)
+from shogi_mcp.gui.game_over_overlay import GameOverOverlay, next_bot_strength_level
+from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
@@ -107,13 +126,24 @@ def _default_confirm(parent: QWidget, title: str, message: str) -> bool:
     return reply == QMessageBox.StandardButton.Yes
 
 
-def format_game_result_ja(result: GameResult, *, human_turn: Turn) -> str:
-    """終局結果を人間向けの日本語メッセージへ整形する (CN-PLAY-006)."""
+def format_game_result_ja(
+    result: GameResult,
+    *,
+    human_turn: Turn,
+    game_mode: GameMode = DEFAULT_GAME_MODE,
+    strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
+) -> str:
+    """終局結果を人間向けの日本語メッセージへ整形する (CN-PLAY-006, CN-COACH-009)."""
     reason_ja = result.reason.display_ja
     if result.winner is None:
         return f"終局: {reason_ja}（引き分け）"
     winner_side = result.winner.display_ja
-    winner_actor = "あなたの勝ち" if result.winner is human_turn else "AI エージェントの勝ち"
+    if result.winner is human_turn:
+        winner_actor = "あなたの勝ち"
+    elif game_mode is GameMode.COACHING:
+        winner_actor = f"将棋 BOT（{strength_level.short_ja}）の勝ち"
+    else:
+        winner_actor = "AI エージェントの勝ち"
     return f"終局: {winner_actor}（{winner_side}勝ち・{reason_ja}）"
 
 
@@ -163,6 +193,9 @@ class ShogiMainWindow(QMainWindow):
         self._persona_asset_loader = PersonaAssetLoader()
         self._persona_settings = self._build_initial_persona_settings(service, persona_store)
         self._strength_level: StrengthLevel = service.get_strength_level()
+        self._support_frequency: SupportFrequency = service.get_support_frequency()
+        self._last_synced_game_mode: GameMode | None = None
+        self._last_synced_bot_strength: StrengthLevel | None = None
         self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
         self._on_close = on_close
@@ -194,6 +227,7 @@ class ShogiMainWindow(QMainWindow):
         self._persona_profile_dialog: PersonaProfileDialog | None = None
         self._last_synced_persona: AgentPersona | None = None
         self._last_synced_agent_turn: Turn | None = None
+        self._preview_move_index: int | None = None
         self._game_session_started = False
         self._initial_position_applied = False
 
@@ -202,8 +236,11 @@ class ShogiMainWindow(QMainWindow):
         self.setCentralWidget(self.view_stack)
 
         # Page 0: ホーム / スタート画面（起動時初期表示）
+        initial_snapshot = service.get_snapshot()
         self.home_view = HomeView(
             mcp_info=mcp_info,
+            default_game_mode=initial_snapshot.game_mode,
+            initial_support_frequency=self._support_frequency,
             initial_persona_settings=self._persona_settings,
             persona_store=self._persona_store,
             asset_loader=self._persona_asset_loader,
@@ -213,13 +250,14 @@ class ShogiMainWindow(QMainWindow):
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.home_view.open_audio_settings_requested.connect(self.open_audio_settings_dialog)
         self.home_view.toggle_mute_requested.connect(self.toggle_quick_mute)
-        self.home_view.start_game_requested.connect(self._on_home_start_game)
+        self.home_view.start_game_config_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
         self.home_view.persona_selector.voice_preview_requested.connect(
             self._on_voice_preview_requested
         )
         self.home_view.strength_level_changed.connect(self._on_strength_level_selected)
+        self.home_view.support_frequency_changed.connect(self._on_support_frequency_selected)
         self.view_stack.addWidget(self.home_view)
 
         # Page 1: 対局画面（全幅スリムヘッダー + レスポンシブ 2 カラム + 終局オーバーレイ）
@@ -345,6 +383,26 @@ class ShogiMainWindow(QMainWindow):
         self.result_banner.setVisible(False)
         left_col.addWidget(self.result_banner)
 
+        # コーチング終局の 3 局面プレビュー復帰バー（プレビュー中のみ表示）
+        self.preview_return_bar = PreviewReturnBar(self.board_column)
+        left_col.addWidget(self.preview_return_bar)
+
+        # コーチングモード専用バナー（「ちょっと待った！」・好機「チャンス到来！」）
+        self.blunder_banner = BlunderBannerWidget(self.board_column)
+        left_col.addWidget(self.blunder_banner)
+
+        self.chance_banner = ChanceBannerWidget(self.board_column)
+        left_col.addWidget(self.chance_banner)
+
+        # コーチングモード専用：相手 BOT 情報＋思考中インジケータ（通常対局時は非表示）
+        self._bot_bar_row = QHBoxLayout()
+        self._bot_bar_row.setContentsMargins(0, 0, 0, 0)
+        self._bot_bar_row.setSpacing(0)
+        self.bot_opponent_bar = BotOpponentBar(self.board_column)
+        self.bot_opponent_bar.setVisible(False)
+        self._bot_bar_row.addWidget(self.bot_opponent_bar, 1)
+        left_col.addLayout(self._bot_bar_row)
+
         # 相手持ち駒（盤面幅に合わせて左右マージンで整列）
         self._top_komadai_row = QHBoxLayout()
         self._top_komadai_row.setContentsMargins(0, 0, 0, 0)
@@ -372,6 +430,14 @@ class ShogiMainWindow(QMainWindow):
         self._bottom_komadai_row.addWidget(self.human_captured_widget, 1)
         left_col.addLayout(self._bottom_komadai_row)
 
+        # コーチングモード専用：盤面下アクションバー（ヒント・待った・相手の狙い・おまかせ・頻度）
+        self.coaching_action_bar = CoachingActionBar(
+            initial_frequency=self._support_frequency,
+            parent=self.board_column,
+        )
+        self.coaching_action_bar.setVisible(False)
+        left_col.addWidget(self.coaching_action_bar)
+
         main_layout.addWidget(self.board_column, 58)
 
         # 右カラム（約 42%）: フルハイト吹き出し対話チャット（棋譜タブなし）
@@ -398,9 +464,22 @@ class ShogiMainWindow(QMainWindow):
             asset_loader=self._persona_asset_loader,
         )
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
+        self.game_over_overlay.dismiss_requested.connect(self._on_overlay_dismissed)
         self.game_over_overlay.home_requested.connect(self.show_home_view)
         self.game_over_overlay.replay_voice_requested.connect(
             self._on_review_voice_replay_requested
+        )
+        self.game_over_overlay.highlight_preview_requested.connect(
+            self._on_highlight_preview_requested
+        )
+        self.game_over_overlay.rematch_low_support_requested.connect(
+            self._on_coaching_rematch_low_support
+        )
+        self.game_over_overlay.rematch_next_level_requested.connect(
+            self._on_coaching_rematch_next_level
+        )
+        self.preview_return_bar.return_to_review_requested.connect(
+            self._on_return_to_review_requested
         )
 
         # 感想ボイス再生状態同期（文分割先行合成のチャンク間ギャップによるチラつき防止）
@@ -413,6 +492,22 @@ class ShogiMainWindow(QMainWindow):
         self.view_stack.addWidget(self.game_view)
         self.view_stack.setCurrentWidget(self.home_view)
 
+        # コーチング UI コントローラ（状態同期・非ブロッキング操作調停）
+        self._coaching_controller = CoachingUiController(
+            service=service,
+            board_widget=self.board_widget,
+            chat_panel=self.chat_panel,
+            bot_opponent_bar=self.bot_opponent_bar,
+            blunder_banner=self.blunder_banner,
+            chance_banner=self.chance_banner,
+            coaching_action_bar=self.coaching_action_bar,
+            apply_snapshot=self._apply_snapshot,
+            show_status=lambda msg, ms: self.statusBar().showMessage(msg, ms),
+            play_invalid_se=self._on_invalid_action,
+            send_human_chat=self._on_human_chat,
+            parent=self,
+        )
+
         # ウィジェット間シグナル配線
         self.human_captured_widget.piece_selected.connect(self._on_hand_piece_selected)
         self.board_widget.selection_cleared.connect(self.human_captured_widget.clear_selection)
@@ -420,9 +515,29 @@ class ShogiMainWindow(QMainWindow):
         self.board_widget.invalid_action.connect(self._on_invalid_action)
         self.board_widget.move_requested.connect(self._on_human_move)
         self.chat_panel.message_submitted.connect(self._on_human_chat)
+        self.chat_panel.quick_question_clicked.connect(
+            self._coaching_controller.on_quick_question_clicked
+        )
         self.chat_panel.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.chat_panel.persona_icon_clicked.connect(self.open_persona_profile_dialog)
         self.agent_captured_widget.persona_icon_clicked.connect(self.open_persona_profile_dialog)
+        self.blunder_banner.undo_requested.connect(
+            self._coaching_controller.on_blunder_undo_clicked
+        )
+        self.blunder_banner.confirm_requested.connect(
+            self._coaching_controller.on_blunder_confirm_clicked
+        )
+        self.coaching_action_bar.hint_clicked.connect(self._coaching_controller.on_hint_clicked)
+        self.coaching_action_bar.undo_clicked.connect(self._coaching_controller.on_undo_clicked)
+        self.coaching_action_bar.ask_intent_clicked.connect(
+            self._coaching_controller.on_ask_intent_clicked
+        )
+        self.coaching_action_bar.proxy_move_clicked.connect(
+            self._coaching_controller.on_proxy_move_clicked
+        )
+        self.coaching_action_bar.support_frequency_changed.connect(
+            self._on_support_frequency_selected
+        )
 
         # アプリケーションサービス -> メインスレッド Qt シグナルブリッジ
         self._bridge = GameSignalBridge(service, parent=self)
@@ -431,10 +546,15 @@ class ShogiMainWindow(QMainWindow):
         self._bridge.game_finished.connect(self._on_game_finished)
         self._bridge.persona_changed.connect(self._on_persona_changed)
         self._bridge.strength_level_changed.connect(self._on_strength_level_changed)
+        self._bridge.coaching_updated.connect(self._on_coaching_updated)
+        self._bridge.blunder_detected.connect(self._on_blunder_detected)
+        self._bridge.hint_updated.connect(self._on_hint_updated)
+        self._bridge.support_frequency_changed.connect(self._on_support_frequency_changed)
+        self._bridge.move_undone.connect(self._on_move_undone)
 
         # 初期状態を描画し、ホーム画面 BGM とミュート表示を同期
         self._sync_audio_mute_buttons()
-        self._apply_snapshot(service.get_snapshot())
+        self._apply_snapshot(initial_snapshot)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=0)
         # 初期表示の描画完了後にバックグラウンドで TTS ウォームアップを開始（非ブロッキング）
         QTimer.singleShot(150, self, self._trigger_tts_warmup)
@@ -769,6 +889,13 @@ class ShogiMainWindow(QMainWindow):
 
         persona = snapshot.agent_persona
         move_count = len(snapshot.move_history)
+        coaching_stats: CoachingStats | None = None
+        review_highlights: tuple[CoachingHighlightPoint, ...] = ()
+        if snapshot.is_coaching_mode:
+            cs = snapshot.coaching_state
+            coaching_stats = cs.coaching_stats if cs is not None else CoachingStats()
+            review_highlights = cs.review_highlights if cs is not None else ()
+
         if self._is_ai_connected():
             self._review_wait_game_id = snapshot.game_id
             self.game_over_overlay.set_review_waiting()
@@ -777,6 +904,10 @@ class ShogiMainWindow(QMainWindow):
                 human_turn=snapshot.human_turn,
                 move_count=move_count,
                 persona=persona,
+                game_mode=snapshot.game_mode,
+                bot_strength_level=snapshot.strength_level,
+                coaching_stats=coaching_stats,
+                review_highlights=review_highlights,
             )
             self._review_fallback_timer.start()
         else:
@@ -784,6 +915,7 @@ class ShogiMainWindow(QMainWindow):
                 persona,
                 snapshot.result,
                 human_turn=snapshot.human_turn,
+                game_mode=snapshot.game_mode,
             )
             self._review_resolved_game_id = snapshot.game_id
             self.game_over_overlay.set_review_text(fallback_text)
@@ -792,6 +924,10 @@ class ShogiMainWindow(QMainWindow):
                 human_turn=snapshot.human_turn,
                 move_count=move_count,
                 persona=persona,
+                game_mode=snapshot.game_mode,
+                bot_strength_level=snapshot.strength_level,
+                coaching_stats=coaching_stats,
+                review_highlights=review_highlights,
             )
             if self.is_game_view_active:
                 self._schedule_review_voice(snapshot.game_id, fallback_text, persona)
@@ -815,6 +951,7 @@ class ShogiMainWindow(QMainWindow):
             snap.agent_persona,
             snap.result,
             human_turn=snap.human_turn,
+            game_mode=snap.game_mode,
         )
         self.game_over_overlay.set_review_text(fallback_text)
         if self.is_game_view_active:
@@ -1012,6 +1149,195 @@ class ShogiMainWindow(QMainWindow):
         """現在適用中の AI 強さレベル（梅・竹・松）を返す."""
         return self._strength_level
 
+    @property
+    def support_frequency(self) -> SupportFrequency:
+        """現在適用中のコーチングサポート頻度（控えめ／標準／手厚い）を返す."""
+        return self._support_frequency
+
+    def _sync_support_frequency_widgets(self, frequency: SupportFrequency) -> None:
+        """HOME・対局アクションバー・チャットパネルのサポート頻度表示を同期する."""
+        self._support_frequency = frequency
+        if self.home_view.selected_support_frequency is not frequency:
+            self.home_view.set_support_frequency(frequency, emit=False)
+        if self.coaching_action_bar.frequency_selector.support_frequency is not frequency:
+            self.coaching_action_bar.frequency_selector.set_support_frequency(frequency, emit=False)
+        self.chat_panel.set_support_frequency(frequency)
+
+    def _on_support_frequency_selected(self, frequency: object) -> None:
+        """UI 操作によるサポート頻度変更を非破壊でサービスへ反映・永続化する (CN-COACH-006)."""
+        if not isinstance(frequency, SupportFrequency):
+            return
+        self._sync_support_frequency_widgets(frequency)
+        if self._service.get_support_frequency() is not frequency:
+            snapshot = self._service.set_support_frequency(frequency)
+            self._apply_snapshot(snapshot)
+        self.statusBar().showMessage(
+            f"サポート頻度を「{frequency.display_ja}」に設定しました。",
+            4000,
+        )
+
+    def _on_support_frequency_changed(self, frequency: object) -> None:
+        """`GameSignalBridge.support_frequency_changed` 受信時に頻度表示を同期する."""
+        if not isinstance(frequency, SupportFrequency):
+            return
+        if frequency is not self._service.get_support_frequency():
+            return
+        self._sync_support_frequency_widgets(frequency)
+
+    def _sync_captured_widgets_for_snapshot(self, snapshot: GameSnapshot) -> None:
+        """上下の持ち駒表示を現在局面（プレビュー中はプレビュー局面）へ同期する."""
+        display_pos = self.board_widget.preview_position or snapshot.position
+        self.agent_captured_widget.update_captured(
+            display_pos.captured_for(snapshot.agent_turn),
+            interactive=False,
+        )
+        cs = snapshot.coaching_state
+        coaching_blocked = cs is not None and (
+            cs.has_pending_blunder or cs.bot_thinking or cs.analyzing_move
+        )
+        human_can_act = (
+            (not snapshot.is_finished)
+            and (not self.board_widget.is_preview_mode)
+            and (not coaching_blocked)
+            and (snapshot.current_participant is Participant.HUMAN)
+        )
+        self.human_captured_widget.update_captured(
+            display_pos.captured_for(snapshot.human_turn),
+            interactive=human_can_act,
+        )
+
+    def set_board_preview_position(self, position: Position | None) -> None:
+        """振り返り用の読み取り専用局面プレビュー表示を切り替える (CN-COACH-INV-007).
+
+        プレビュー中は将棋盤・上下持ち駒をプレビュー局面へ同期しつつ、
+        盤面・持ち駒・コーチング操作バーからの着手入力を完全にガードする。
+        """
+        if position is None:
+            self._preview_move_index = None
+            self.preview_return_bar.clear_preview()
+        self.board_widget.set_preview_position(position)
+        snap = self._current_snapshot
+        if snap is not None:
+            self._sync_captured_widgets_for_snapshot(snap)
+            self._coaching_controller.refresh_action_bar(snap)
+
+    def _on_overlay_dismissed(self) -> None:
+        """終局オーバーレイを閉じて対局画面へ戻る際にプレビュー状態を確実に解除する."""
+        self.set_board_preview_position(None)
+
+    def _on_highlight_preview_requested(self, move_index: int) -> None:
+        """終局 3 局面振り返りカード選択時に対象手数の局面を読み取り専用プレビュー表示する."""
+        snap = self._current_snapshot
+        if snap is None or not snap.is_finished:
+            return
+        if move_index < 0 or move_index > len(snap.move_history):
+            self.statusBar().showMessage(
+                f"指定された手数（{move_index}手目）はプレビューできません。",
+                4000,
+            )
+            return
+        try:
+            preview_pos = reconstruct_position_at(snap.move_history, move_index)
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc), 4000)
+            return
+
+        matched_highlight: CoachingHighlightPoint | None = None
+        highlights_pool = self.game_over_overlay.current_highlights
+        if not highlights_pool and snap.coaching_state is not None:
+            highlights_pool = snap.coaching_state.review_highlights
+        for point in highlights_pool:
+            if point.move_index == move_index:
+                matched_highlight = point
+                break
+
+        self.game_over_overlay.hide_for_preview()
+        self._preview_move_index = move_index
+        self.set_board_preview_position(preview_pos)
+        self.preview_return_bar.show_preview(move_index, matched_highlight)
+        self.statusBar().showMessage(
+            f"振り返りプレビュー中（{move_index}手目・読み取り専用）",
+            5000,
+        )
+
+    def _on_return_to_review_requested(self) -> None:
+        """プレビュー復帰バーから終局 3 局面振り返りオーバーレイへ戻る."""
+        self.set_board_preview_position(None)
+        if self._current_snapshot is not None and self._current_snapshot.is_finished:
+            self.game_over_overlay.reopen_from_preview()
+
+    def _on_coaching_rematch_low_support(self) -> None:
+        """コーチング終局オーバーレイから同 BOT 強さ・サポート頻度「控えめ」で再戦する."""
+        snap = self._current_snapshot
+        current_strength = snap.strength_level if snap is not None else self._strength_level
+        current_turn = snap.human_turn if snap is not None else self.home_view.selected_turn
+        self.start_coaching_rematch(
+            support_frequency=SupportFrequency.LOW,
+            strength_level=current_strength,
+            human_turn=current_turn,
+        )
+
+    def _on_coaching_rematch_next_level(self) -> None:
+        """コーチング終局オーバーレイから次段階の BOT 強さで再戦する（梅→竹→松→松）."""
+        snap = self._current_snapshot
+        current_strength = snap.strength_level if snap is not None else self._strength_level
+        current_turn = snap.human_turn if snap is not None else self.home_view.selected_turn
+        next_level = next_bot_strength_level(current_strength)
+        self.start_coaching_rematch(
+            support_frequency=self._support_frequency,
+            strength_level=next_level,
+            human_turn=current_turn,
+        )
+
+    def start_coaching_rematch(
+        self,
+        *,
+        support_frequency: SupportFrequency | None = None,
+        strength_level: StrengthLevel | None = None,
+        human_turn: Turn | None = None,
+    ) -> GameSnapshot | None:
+        """コーチングモードで指定条件（頻度・BOT 強さ・手番）の新規対局を即時開始する."""
+        resolved_turn = (
+            human_turn
+            if human_turn is not None
+            else (
+                self._current_snapshot.human_turn
+                if self._current_snapshot is not None
+                else self.home_view.selected_turn
+            )
+        )
+        resolved_freq = (
+            support_frequency if support_frequency is not None else self._support_frequency
+        )
+        resolved_strength = strength_level if strength_level is not None else self._strength_level
+        self.set_board_preview_position(None)
+        if resolved_strength is not self._strength_level:
+            self._on_strength_level_selected(resolved_strength)
+        if resolved_freq is not self._support_frequency:
+            self._sync_support_frequency_widgets(resolved_freq)
+        self.home_view.set_selected_game_mode(GameMode.COACHING, emit=False)
+        try:
+            snapshot = self._service.start_new_game(
+                human_turn=resolved_turn,
+                force=True,
+                game_mode=GameMode.COACHING,
+                support_frequency=resolved_freq,
+                strength_level=resolved_strength,
+            )
+            self._game_session_started = True
+            self._apply_snapshot(snapshot)
+            self.show_game_view()
+            self._audio_manager.play_se(SE_GAME_START)
+            self.statusBar().showMessage(
+                f"コーチング対局を開始しました（相手: {resolved_strength.short_ja} BOT / "
+                f"頻度: {resolved_freq.display_ja}）。",
+                5000,
+            )
+            return snapshot
+        except ShogiError as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return None
+
     def _sync_strength_widgets(self, level: StrengthLevel) -> None:
         """ホーム画面と対局画面ヘッダーの強さセレクタを最新値へ同期する."""
         self._strength_level = level
@@ -1071,9 +1397,11 @@ class ShogiMainWindow(QMainWindow):
         persona: AgentPersona,
         *,
         agent_turn: Turn | None = None,
+        game_mode: GameMode | None = None,
+        strength_level: StrengthLevel | None = None,
         force: bool = False,
     ) -> None:
-        """キャラクターまたは相手手番に変化があるときのみ対局画面ウィジェットを同期する."""
+        """キャラクター・手番・対局モードに変化があるときのみ対局画面ウィジェットを同期する."""
         resolved_turn = (
             agent_turn
             if agent_turn is not None
@@ -1083,38 +1411,73 @@ class ShogiMainWindow(QMainWindow):
                 else Turn.GOTE
             )
         )
+        resolved_mode = (
+            game_mode
+            if game_mode is not None
+            else (
+                self._current_snapshot.game_mode
+                if self._current_snapshot is not None
+                else DEFAULT_GAME_MODE
+            )
+        )
+        resolved_strength = (
+            strength_level
+            if strength_level is not None
+            else (
+                self._current_snapshot.strength_level
+                if self._current_snapshot is not None
+                else self._strength_level
+            )
+        )
         persona_changed = force or (persona != self._last_synced_persona)
         turn_changed = force or (resolved_turn != self._last_synced_agent_turn)
-        if not persona_changed and not turn_changed:
+        mode_changed = force or (resolved_mode != self._last_synced_game_mode)
+        bot_strength_changed = force or (
+            resolved_mode is GameMode.COACHING
+            and resolved_strength != self._last_synced_bot_strength
+        )
+        if not (persona_changed or turn_changed or mode_changed or bot_strength_changed):
             return
 
         if persona_changed:
             self.chat_panel.set_persona(persona)
-            self.agent_captured_widget.set_persona_avatar(
-                self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
-                tooltip=f"{persona.display_name} のプロフィールを表示",
-            )
             if (
                 self._persona_profile_dialog is not None
                 and self._persona_profile_dialog.isVisible()
             ):
                 self._persona_profile_dialog.update_persona(persona)
 
-        if persona_changed or turn_changed:
-            short_name = (
-                persona.display_name
-                if len(persona.display_name) <= 12
-                else f"{persona.display_name[:11]}…"
+        if resolved_mode is GameMode.COACHING:
+            # コーチングモードでは上部駒台は相手 BOT 表示とし、コーチアイコンはチャット側へ集約する
+            self.agent_captured_widget.set_persona_avatar(None)
+            bot_title = (
+                f"相手：{resolved_strength.short_ja} BOT（{resolved_turn.display_ja}）の持ち駒"
             )
-            self.agent_captured_widget.set_title(
-                f"{short_name}（{resolved_turn.display_ja}）の持ち駒"
-            )
-            self.agent_captured_widget.setToolTip(
-                f"{persona.display_name}（{resolved_turn.display_ja}）の持ち駒"
-            )
+            self.agent_captured_widget.set_title(bot_title)
+            self.agent_captured_widget.setToolTip(bot_title)
+        else:
+            if persona_changed or mode_changed:
+                self.agent_captured_widget.set_persona_avatar(
+                    self._persona_asset_loader.load_avatar_pixmap(persona, diameter=20),
+                    tooltip=f"{persona.display_name} のプロフィールを表示",
+                )
+            if persona_changed or turn_changed or mode_changed:
+                short_name = (
+                    persona.display_name
+                    if len(persona.display_name) <= 12
+                    else f"{persona.display_name[:11]}…"
+                )
+                self.agent_captured_widget.set_title(
+                    f"{short_name}（{resolved_turn.display_ja}）の持ち駒"
+                )
+                self.agent_captured_widget.setToolTip(
+                    f"{persona.display_name}（{resolved_turn.display_ja}）の持ち駒"
+                )
 
         self._last_synced_persona = persona
         self._last_synced_agent_turn = resolved_turn
+        self._last_synced_game_mode = resolved_mode
+        self._last_synced_bot_strength = resolved_strength
 
     def _on_persona_settings_changed(
         self,
@@ -1193,6 +1556,7 @@ class ShogiMainWindow(QMainWindow):
 
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
+        self.set_board_preview_position(None)
         self.check_cutin_overlay.dismiss()
         if (
             self._review_wait_game_id is not None
@@ -1204,6 +1568,7 @@ class ShogiMainWindow(QMainWindow):
                 self._current_snapshot.agent_persona,
                 self._current_snapshot.result,
                 human_turn=self._current_snapshot.human_turn,
+                game_mode=self._current_snapshot.game_mode,
             )
             self.game_over_overlay.set_review_text(fallback_text)
         self._reset_post_game_review_state()
@@ -1246,6 +1611,7 @@ class ShogiMainWindow(QMainWindow):
         min_komadai_w = min(col_w, 300)
         target_w = max(min_komadai_w, min(col_w, board_w))
         side_margin = max(0, (col_w - target_w) // 2)
+        self._bot_bar_row.setContentsMargins(side_margin, 0, side_margin, 0)
         self._top_komadai_row.setContentsMargins(side_margin, 0, side_margin, 0)
         self._bottom_komadai_row.setContentsMargins(side_margin, 0, side_margin, 0)
 
@@ -1287,16 +1653,28 @@ class ShogiMainWindow(QMainWindow):
         """ホーム画面の「進行中の対局に戻る」ボタン表示を最新スナップショットへ同期する."""
         snap = self._current_snapshot
         has_active = self._has_resumable_game()
-        summary = (
-            f"{len(snap.move_history)}手目・あなた={snap.human_turn.display_ja}"
-            if (has_active and snap is not None)
-            else None
-        )
+        if has_active and snap is not None:
+            mode_prefix = "コーチング・" if snap.is_coaching_mode else ""
+            summary: str | None = (
+                f"{mode_prefix}{len(snap.move_history)}手目・あなた={snap.human_turn.display_ja}"
+            )
+        else:
+            summary = None
         self.home_view.set_has_active_game(has_active, summary=summary)
 
-    def _on_home_start_game(self, chosen_turn: object) -> None:
-        """ホーム画面で選択した手番で新規対局を開始し、対局画面へ遷移する (CN-PLAY-005)."""
-        if not isinstance(chosen_turn, Turn):
+    def _on_home_start_game(self, payload: object) -> None:
+        """ホーム画面で選択したモード・手番・強さ・頻度で新規対局を開始する (CN-COACH-001)."""
+        if isinstance(payload, HomeStartConfig):
+            chosen_turn = payload.human_turn
+            chosen_mode = payload.game_mode
+            chosen_freq = payload.support_frequency
+            chosen_strength = payload.strength_level
+        elif isinstance(payload, Turn):
+            chosen_turn = payload
+            chosen_mode = self.home_view.selected_game_mode
+            chosen_freq = self.home_view.selected_support_frequency
+            chosen_strength = self.home_view.strength_level
+        else:
             return
 
         confirmed_reset = False
@@ -1309,19 +1687,35 @@ class ShogiMainWindow(QMainWindow):
             if not confirmed_reset:
                 return
 
+        self.set_board_preview_position(None)
+        if chosen_strength is not self._strength_level:
+            self._on_strength_level_selected(chosen_strength)
+        if chosen_freq is not self._support_frequency:
+            self._sync_support_frequency_widgets(chosen_freq)
+
         try:
             snapshot = self._service.start_new_game(
                 human_turn=chosen_turn,
                 force=confirmed_reset,
+                game_mode=chosen_mode,
+                support_frequency=chosen_freq,
+                strength_level=chosen_strength,
             )
             self._game_session_started = True
             self._apply_snapshot(snapshot)
             self.show_game_view()
             self._audio_manager.play_se(SE_GAME_START)
-            self.statusBar().showMessage(
-                f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
-                5000,
-            )
+            if chosen_mode is GameMode.COACHING:
+                self.statusBar().showMessage(
+                    f"コーチング対局を開始しました（あなた: {chosen_turn.display_ja} / "
+                    f"相手: {chosen_strength.short_ja} BOT / 頻度: {chosen_freq.display_ja}）。",
+                    5000,
+                )
+            else:
+                self.statusBar().showMessage(
+                    f"新規対局を開始しました（あなた: {chosen_turn.display_ja}）。",
+                    5000,
+                )
         except ShogiError as exc:
             self.statusBar().showMessage(str(exc), 5000)
 
@@ -1343,6 +1737,8 @@ class ShogiMainWindow(QMainWindow):
         prev_snapshot = self._current_snapshot
         game_changed = self._current_game_id != snapshot.game_id
         if game_changed:
+            self.set_board_preview_position(None)
+            self._coaching_controller.reset_for_new_game()
             self.check_cutin_overlay.dismiss()
             self._reset_post_game_review_state()
             self._voice_controller.cancel()
@@ -1351,36 +1747,48 @@ class ShogiMainWindow(QMainWindow):
 
         # 盤面および双方持ち駒の更新
         self.board_widget.update_snapshot(snapshot)
-        self._sync_persona_widgets(snapshot.agent_persona, agent_turn=snapshot.agent_turn)
+        self._sync_persona_widgets(
+            snapshot.agent_persona,
+            agent_turn=snapshot.agent_turn,
+            game_mode=snapshot.game_mode,
+            strength_level=snapshot.strength_level,
+        )
         if snapshot.strength_level is not self._strength_level:
             self._sync_strength_widgets(snapshot.strength_level)
+        if snapshot.support_frequency is not self._support_frequency:
+            self._sync_support_frequency_widgets(snapshot.support_frequency)
         self.human_captured_widget.set_title(f"あなた（{snapshot.human_turn.display_ja}）の持ち駒")
+        self._sync_captured_widgets_for_snapshot(snapshot)
 
-        self.agent_captured_widget.update_captured(
-            snapshot.position.captured_for(snapshot.agent_turn),
-            interactive=False,
-        )
-        human_can_act = (not snapshot.is_finished) and (
-            snapshot.current_participant is Participant.HUMAN
-        )
-        self.human_captured_widget.update_captured(
-            snapshot.position.captured_for(snapshot.human_turn),
-            interactive=human_can_act,
-        )
+        # コーチング専用 UI（BOT バー・アクションバー・バナー・オーバーレイ・チャット）を同期
+        self._coaching_controller.sync_ui(snapshot)
 
         # スリムヘッダーの手番ピル・終局バナー・終局オーバーレイの更新
         move_count = len(snapshot.move_history)
+        coaching_status = resolve_coaching_turn_status(snapshot)
         if snapshot.is_finished and snapshot.result is not None:
             self.check_cutin_overlay.dismiss()
             self.turn_status_label.setText("終局")
             self.turn_status_label.setProperty("statusRole", "finished")
-            result_text = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
+            result_text = format_game_result_ja(
+                snapshot.result,
+                human_turn=snapshot.human_turn,
+                game_mode=snapshot.game_mode,
+                strength_level=snapshot.strength_level,
+            )
             self.result_banner_label.setText(result_text)
             self.result_banner.setVisible(True)
             if self._overlay_shown_game_id != snapshot.game_id:
                 self._present_game_over_overlay(snapshot)
                 if self.is_game_view_active:
                     self._play_game_over_audio_once(snapshot)
+        elif coaching_status is not None:
+            status_text, status_role = coaching_status
+            self.turn_status_label.setText(status_text)
+            self.turn_status_label.setProperty("statusRole", status_role)
+            self.result_banner.setVisible(False)
+            self.game_over_overlay.dismiss()
+            self._overlay_shown_game_id = None
         elif snapshot.current_participant is Participant.HUMAN:
             self.turn_status_label.setText(f"あなたの手番（{snapshot.position.turn.display_ja}）")
             self.turn_status_label.setProperty("statusRole", "human_turn")
@@ -1432,6 +1840,30 @@ class ShogiMainWindow(QMainWindow):
         # ホーム画面の「進行中の対局に戻る」ボタン表示状態を同期
         self._sync_home_resume_state()
 
+    def _on_coaching_updated(self, snapshot: object) -> None:
+        """`GameSignalBridge.coaching_updated` 受信時の最新コーチング状態同期."""
+        if isinstance(snapshot, GameSnapshot):
+            self._apply_snapshot(snapshot)
+
+    def _on_blunder_detected(self, warning: object) -> None:
+        """`GameSignalBridge.blunder_detected` 受信時の通知フィードバック."""
+        self._coaching_controller.on_blunder_detected(
+            warning,
+            is_game_view_active=self.is_game_view_active,
+        )
+
+    def _on_hint_updated(self, snapshot: object) -> None:
+        """`GameSignalBridge.hint_updated` 受信時の段階ヒント再描画."""
+        if isinstance(snapshot, GameSnapshot):
+            self._apply_snapshot(snapshot)
+
+    def _on_move_undone(self, snapshot: object) -> None:
+        """`GameSignalBridge.move_undone` 受信時の巻き戻し同期."""
+        if isinstance(snapshot, GameSnapshot):
+            self._apply_snapshot(snapshot)
+            if self.is_game_view_active:
+                self.statusBar().showMessage("局面を巻き戻しました。", 4000)
+
     def _on_chat_added(self, message: ChatMessage) -> None:
         """現在表示中の対局スナップショットに含まれる発言のみを追記する (CN-PLAY-INV-002)."""
         if self._current_snapshot is None or message not in self._current_snapshot.chat_messages:
@@ -1456,7 +1888,12 @@ class ShogiMainWindow(QMainWindow):
             return
         self._last_finished_game_id = snapshot.game_id
         self.check_cutin_overlay.dismiss()
-        summary = format_game_result_ja(snapshot.result, human_turn=snapshot.human_turn)
+        summary = format_game_result_ja(
+            snapshot.result,
+            human_turn=snapshot.human_turn,
+            game_mode=snapshot.game_mode,
+            strength_level=snapshot.strength_level,
+        )
         self.result_banner_label.setText(summary)
         self.result_banner.setVisible(True)
         if self._overlay_shown_game_id != snapshot.game_id:
@@ -1542,10 +1979,19 @@ class ShogiMainWindow(QMainWindow):
             if pending_dialog.selected_strength_level is not self._strength_level:
                 self._on_strength_level_selected(pending_dialog.selected_strength_level)
 
+        current_mode = (
+            self._current_snapshot.game_mode
+            if self._current_snapshot is not None
+            else self.home_view.selected_game_mode
+        )
+        self.set_board_preview_position(None)
         try:
             snapshot = self._service.start_new_game(
                 human_turn=chosen_turn,
                 force=confirmed_reset,
+                game_mode=current_mode,
+                support_frequency=self._support_frequency,
+                strength_level=self._strength_level,
             )
             self._game_session_started = True
             self._apply_snapshot(snapshot)
@@ -1651,6 +2097,7 @@ class ShogiMainWindow(QMainWindow):
         if self._audio_settings_dialog is not None and self._audio_settings_dialog.isVisible():
             self._audio_settings_dialog.reject()
         self.flush_pending_audio_save()
+        self._coaching_controller.shutdown()
         self._bridge.dispose()
         self._reset_post_game_review_state()
         self.game_over_overlay.shutdown()

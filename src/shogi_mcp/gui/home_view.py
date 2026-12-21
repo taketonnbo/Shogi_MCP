@@ -1,6 +1,8 @@
-"""和モダン ホーム / スタート画面ウィジェット (CN-PLAY-005, CN-PLAY-007, CN-PLAY-008)."""
+"""和モダン ホーム / スタート画面ウィジェット (CN-PLAY-005, 007, 008, CN-COACH-001)."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -15,11 +17,14 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     DEFAULT_STRENGTH_LEVEL,
+    DEFAULT_SUPPORT_FREQUENCY,
     PersonaSettings,
     PersonaSettingsStore,
     StrengthLevel,
+    SupportFrequency,
 )
-from shogi_mcp.domain import Turn
+from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
+from shogi_mcp.gui.coaching_widgets import SupportFrequencySelectorWidget
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
     McpStatusBadge,
@@ -31,22 +36,37 @@ from shogi_mcp.gui.persona_selector_widget import PersonaSelectorWidget
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 
 
+@dataclass(frozen=True)
+class HomeStartConfig:
+    """HOME 画面から新規対局を開始する際の選択パラメータ値オブジェクト."""
+
+    human_turn: Turn
+    game_mode: GameMode
+    support_frequency: SupportFrequency
+    strength_level: StrengthLevel
+
+
 class HomeView(QWidget):
-    """起動時ホーム画面（AI 接続バナー・先後手番選択カード・対局開始／復帰導線）."""
+    """起動時ホーム画面（AI 接続バナー・対局モード2択・先後手番選択カード・対局開始／復帰導線）."""
 
     start_game_requested = Signal(object)
+    start_game_config_requested = Signal(object)
     resume_game_requested = Signal()
     open_mcp_settings_requested = Signal()
     open_audio_settings_requested = Signal()
     toggle_mute_requested = Signal()
     persona_settings_changed = Signal(object)
     strength_level_changed = Signal(object)
+    game_mode_changed = Signal(object)
+    support_frequency_changed = Signal(object)
 
     def __init__(
         self,
         mcp_info: McpConnectionInfo | None = None,
         *,
         default_turn: Turn = Turn.SENTE,
+        default_game_mode: GameMode = DEFAULT_GAME_MODE,
+        initial_support_frequency: SupportFrequency = DEFAULT_SUPPORT_FREQUENCY,
         initial_persona_settings: PersonaSettings | None = None,
         persona_store: PersonaSettingsStore | None = None,
         asset_loader: PersonaAssetLoader | None = None,
@@ -55,6 +75,10 @@ class HomeView(QWidget):
     ) -> None:
         super().__init__(parent)
         self._selected_turn: Turn = default_turn
+        self._selected_game_mode: GameMode = GameMode.from_raw(
+            default_game_mode,
+            default=DEFAULT_GAME_MODE,
+        )
         self._info: McpConnectionInfo | None = None
         self._has_active_game = False
 
@@ -167,6 +191,43 @@ class HomeView(QWidget):
 
         card_layout.addWidget(self.connection_banner)
 
+        # 対局モード選択セクション（対等な 2 択カード・優劣／推奨バッジ禁止: CN-COACH-001）
+        mode_section = QVBoxLayout()
+        mode_section.setSpacing(8)
+        self.mode_heading = QLabel("対局モードを選択", self.home_card)
+        self.mode_heading.setProperty("labelRole", "sectionTitle")
+        mode_section.addWidget(self.mode_heading)
+
+        mode_cards_row = QHBoxLayout()
+        mode_cards_row.setSpacing(12)
+
+        self.normal_mode_card = QPushButton(
+            "⚔️ 通常対局\nあなた vs AI キャラ",
+            self.home_card,
+        )
+        self.normal_mode_card.setProperty("btnRole", "modeCard")
+        self.normal_mode_card.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.normal_mode_card.setMinimumHeight(76)
+        self.normal_mode_card.clicked.connect(
+            lambda: self.set_selected_game_mode(GameMode.NORMAL, emit=True)
+        )
+        mode_cards_row.addWidget(self.normal_mode_card, 1)
+
+        self.coaching_mode_card = QPushButton(
+            "🎓 コーチングモード\nあなた ＋ コーチ vs 将棋 BOT",
+            self.home_card,
+        )
+        self.coaching_mode_card.setProperty("btnRole", "modeCard")
+        self.coaching_mode_card.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coaching_mode_card.setMinimumHeight(76)
+        self.coaching_mode_card.clicked.connect(
+            lambda: self.set_selected_game_mode(GameMode.COACHING, emit=True)
+        )
+        mode_cards_row.addWidget(self.coaching_mode_card, 1)
+
+        mode_section.addLayout(mode_cards_row)
+        card_layout.addLayout(mode_section)
+
         # 手番選択セクション（2 枚のカードボタン）
         turn_section = QVBoxLayout()
         turn_section.setSpacing(8)
@@ -203,9 +264,9 @@ class HomeView(QWidget):
         # キャラクター選択セクション（アリス・セバスチャン・かなで・カスタム・標準）
         persona_section = QVBoxLayout()
         persona_section.setSpacing(8)
-        persona_heading = QLabel("対局相手を選択", self.home_card)
-        persona_heading.setProperty("labelRole", "sectionTitle")
-        persona_section.addWidget(persona_heading)
+        self.persona_heading = QLabel("対局相手を選択", self.home_card)
+        self.persona_heading.setProperty("labelRole", "sectionTitle")
+        persona_section.addWidget(self.persona_heading)
 
         self.persona_selector = PersonaSelectorWidget(
             initial_settings=initial_persona_settings,
@@ -217,12 +278,12 @@ class HomeView(QWidget):
         persona_section.addWidget(self.persona_selector)
         card_layout.addLayout(persona_section)
 
-        # AI の強さ選択セクション（梅・竹・松: CN-PLAY-008, CN-ENG-005）
+        # AI / 対戦相手 BOT の強さ選択セクション（梅・竹・松: CN-PLAY-008, CN-COACH-001）
         strength_section = QVBoxLayout()
         strength_section.setSpacing(8)
-        strength_heading = QLabel("AI の強さを選択", self.home_card)
-        strength_heading.setProperty("labelRole", "sectionTitle")
-        strength_section.addWidget(strength_heading)
+        self.strength_heading = QLabel("AI の強さを選択", self.home_card)
+        self.strength_heading.setProperty("labelRole", "sectionTitle")
+        strength_section.addWidget(self.strength_heading)
 
         self.strength_selector = StrengthSelectorWidget(
             initial_level=initial_strength_level,
@@ -232,6 +293,29 @@ class HomeView(QWidget):
         self.strength_selector.strength_level_changed.connect(self.strength_level_changed.emit)
         strength_section.addWidget(self.strength_selector)
         card_layout.addLayout(strength_section)
+
+        # サポート頻度選択セクション（コーチングモード選択時のみ表示: CN-COACH-001, CN-COACH-006）
+        self.support_frequency_section = QWidget(self.home_card)
+        freq_section = QVBoxLayout(self.support_frequency_section)
+        freq_section.setContentsMargins(0, 0, 0, 0)
+        freq_section.setSpacing(8)
+        self.support_frequency_heading = QLabel(
+            "サポート頻度を選択",
+            self.support_frequency_section,
+        )
+        self.support_frequency_heading.setProperty("labelRole", "sectionTitle")
+        freq_section.addWidget(self.support_frequency_heading)
+
+        self.support_frequency_selector = SupportFrequencySelectorWidget(
+            initial_frequency=initial_support_frequency,
+            compact=False,
+            parent=self.support_frequency_section,
+        )
+        self.support_frequency_selector.support_frequency_changed.connect(
+            self.support_frequency_changed.emit
+        )
+        freq_section.addWidget(self.support_frequency_selector)
+        card_layout.addWidget(self.support_frequency_section)
 
         # アクションボタン領域（プライマリ「対局を開始する」＋条件付き「進行中の対局に戻る」）
         action_box = QVBoxLayout()
@@ -262,8 +346,66 @@ class HomeView(QWidget):
         self.body_scroll.setWidget(body_container)
         root.addWidget(self.body_scroll, 1)
 
+        self.set_selected_game_mode(self._selected_game_mode, emit=False)
         self.set_selected_turn(default_turn)
         self.update_connection_info(mcp_info)
+
+    @property
+    def selected_game_mode(self) -> GameMode:
+        """選択中の対局モード（通常対局／コーチングモード）を返す."""
+        return self._selected_game_mode
+
+    @property
+    def selected_support_frequency(self) -> SupportFrequency:
+        """現在ホーム画面で選択中のサポート頻度を返す."""
+        return self.support_frequency_selector.support_frequency
+
+    def set_support_frequency(
+        self,
+        frequency: SupportFrequency | str,
+        *,
+        emit: bool = False,
+    ) -> None:
+        """外部からのサポート頻度変更をホーム画面の選択 UI へ同期する."""
+        self.support_frequency_selector.set_support_frequency(frequency, emit=emit)
+
+    def set_selected_game_mode(self, mode: GameMode | str, *, emit: bool = False) -> None:
+        """対局モード選択カードの選択状態とセクション見出しを更新する (CN-COACH-001)."""
+        resolved = GameMode.from_raw(mode, default=DEFAULT_GAME_MODE)
+        changed = resolved is not self._selected_game_mode
+        self._selected_game_mode = resolved
+        is_coaching = resolved is GameMode.COACHING
+
+        self.normal_mode_card.setProperty("selected", "false" if is_coaching else "true")
+        self.coaching_mode_card.setProperty("selected", "true" if is_coaching else "false")
+        refresh_widget_style(self.normal_mode_card)
+        refresh_widget_style(self.coaching_mode_card)
+
+        self.support_frequency_section.setVisible(is_coaching)
+        self.persona_heading.setText("隣のコーチを選択" if is_coaching else "対局相手を選択")
+        self.strength_heading.setText(
+            "対戦相手 BOT の強さを選択" if is_coaching else "AI の強さを選択"
+        )
+        self.gote_card.setText(
+            "☖ 後手（あなた）\n将棋 BOT が初手を指します"
+            if is_coaching
+            else "☖ 後手（あなた）\nAI エージェントが初手を指します"
+        )
+        self.start_game_button.setText(
+            "コーチング対局を開始する" if is_coaching else "対局を開始する"
+        )
+
+        if emit and changed:
+            self.game_mode_changed.emit(self._selected_game_mode)
+
+    def build_start_config(self) -> HomeStartConfig:
+        """現在の選択内容から `HomeStartConfig` を生成する."""
+        return HomeStartConfig(
+            human_turn=self._selected_turn,
+            game_mode=self._selected_game_mode,
+            support_frequency=self.selected_support_frequency,
+            strength_level=self.strength_level,
+        )
 
     @property
     def selected_turn(self) -> Turn:
@@ -368,4 +510,5 @@ class HomeView(QWidget):
         refresh_widget_style(self.banner_detail_label)
 
     def _on_start_clicked(self) -> None:
+        self.start_game_config_requested.emit(self.build_start_config())
         self.start_game_requested.emit(self._selected_turn)

@@ -10,8 +10,32 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from shogi_mcp.application import coaching_actions
+from shogi_mcp.application.coaching import (
+    DEFAULT_SUPPORT_FREQUENCY,
+    CoachingAnalyzer,
+    HintStage,
+    SupportFrequency,
+    get_support_policy,
+)
+from shogi_mcp.application.coaching_coordinator import (
+    DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
+    CoachingCoordinator,
+    safe_analyze,
+)
+from shogi_mcp.application.coaching_runtime import (
+    STALE_POSITION_EVENT_TYPES,
+    CoachingRuntimeState,
+    build_coaching_wait_reason,
+)
+from shogi_mcp.application.coaching_settings import (
+    DEFAULT_COACH_STRENGTH_LEVEL,
+    CoachingSettings,
+    CoachingSettingsStore,
+)
 from shogi_mcp.application.events import (
     DEFAULT_RECENT_MOVES_LIMIT,
+    CoachingActionNotAllowedError,
     GameEvent,
     GameEventKind,
     GameSnapshot,
@@ -22,13 +46,16 @@ from shogi_mcp.application.events import (
 )
 from shogi_mcp.application.persona import AgentPersona, get_default_persona
 from shogi_mcp.domain import (
+    DEFAULT_GAME_MODE,
     ChatMessage,
     Game,
     GameAlreadyFinishedError,
     GameInProgressError,
+    GameMode,
     Move,
     NotYourTurnError,
     Participant,
+    Position,
     Turn,
     format_board_human,
     format_move_ja,
@@ -63,12 +90,34 @@ class GameApplicationService:
         initial_persona: AgentPersona | None = None,
         initial_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
         engine_analyzer: EngineAnalyzer | None = None,
+        initial_game_mode: GameMode = DEFAULT_GAME_MODE,
+        initial_support_frequency: SupportFrequency | None = None,
+        coaching_settings_store: CoachingSettingsStore | None = None,
+        coaching_analyzer: CoachingAnalyzer | None = None,
+        coach_strength_level: StrengthLevel | None = None,
+        auto_start_bot: bool = True,
+        bot_min_move_delay_sec: float = DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
     ) -> None:
         self._lock = threading.RLock()
         self._turn_cond = threading.Condition(self._lock)
         self._game_id = 1
         self._revision = 0
-        self._game = Game.new_game(human_turn=initial_human_turn)
+        self._coaching_generation = 0
+
+        resolved_mode = GameMode.from_raw(initial_game_mode, default=DEFAULT_GAME_MODE)
+        self._coaching_settings_store = coaching_settings_store
+        loaded = self._load_coaching_settings_safe(coaching_settings_store)
+        self._support_frequency: SupportFrequency = (
+            SupportFrequency.from_raw(initial_support_frequency, default=DEFAULT_SUPPORT_FREQUENCY)
+            if initial_support_frequency is not None
+            else loaded.support_frequency
+        )
+        # コーチ側の解析強さ（ヒント・悪手検知・おまかせ・MCP 局面確認）は常に松（最大）固定
+        _ = coach_strength_level
+        self._coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
+        self._bot_min_move_delay_sec: float = max(0.0, float(bot_min_move_delay_sec))
+
+        self._game = Game.new_game(human_turn=initial_human_turn, mode=resolved_mode)
         self._agent_persona: AgentPersona = (
             initial_persona if initial_persona is not None else get_default_persona()
         )
@@ -79,12 +128,52 @@ class GameApplicationService:
         self._engine_analyzer: EngineAnalyzer = (
             engine_analyzer if engine_analyzer is not None else UsiEngineClient()
         )
+        self._coaching_analyzer: CoachingAnalyzer = (
+            coaching_analyzer
+            if coaching_analyzer is not None
+            else CoachingAnalyzer(self._engine_analyzer)
+        )
+        self._coaching = CoachingRuntimeState()
+        self._coordinator = CoachingCoordinator(self)
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
         self._listeners: list[GameEventListener] = []
         self._event_queue: deque[GameEvent] = deque()
         self._dispatching = False
         self._shutdown = False
+
+        if (
+            auto_start_bot
+            and resolved_mode is GameMode.COACHING
+            and self._game.current_participant is Participant.AGENT
+            and not self._game.is_finished
+        ):
+            self._coaching.bot_thinking = True
+            self._coordinator.spawn_bot_turn(
+                expected_game_id=self._game_id,
+                expected_generation=self._coaching_generation,
+                expected_move_count=0,
+                analysis_before_bot=None,
+            )
+
+    @staticmethod
+    def _load_coaching_settings_safe(store: CoachingSettingsStore | None) -> CoachingSettings:
+        if store is None:
+            return CoachingSettings()
+        try:
+            return store.load()
+        except Exception:
+            logger.warning("コーチング設定ストアの読込に失敗したため既定値を使用します。")
+            return CoachingSettings()
+
+    def _persist_coaching_settings_safe(self, settings: CoachingSettings) -> None:
+        store = self._coaching_settings_store
+        if store is None:
+            return
+        try:
+            store.save(settings)
+        except Exception:
+            logger.warning("コーチング設定の永続化に失敗しました。")
 
     def subscribe(self, listener: GameEventListener) -> Callable[[], None]:
         """状態変化イベントの購読を登録し、購読解除関数を返す."""
@@ -100,6 +189,11 @@ class GameApplicationService:
 
     def _build_snapshot_locked(self) -> GameSnapshot:
         pos = self._game.position
+        coaching_state = (
+            self._coaching.to_snapshot_state(can_undo=self._game.can_undo_to_last_human_turn())
+            if self._game.mode is GameMode.COACHING
+            else None
+        )
         return GameSnapshot(
             game_id=self._game_id,
             revision=self._revision,
@@ -116,6 +210,36 @@ class GameApplicationService:
             chat_messages=tuple(self._chat_messages),
             agent_persona=self._agent_persona,
             strength_level=self._strength_level,
+            game_mode=self._game.mode,
+            support_frequency=self._support_frequency,
+            coaching_state=coaching_state,
+        )
+
+    def _is_generation_valid_locked(
+        self,
+        *,
+        game_id: int,
+        generation: int,
+        move_count: int,
+    ) -> bool:
+        return (
+            (not self._shutdown)
+            and self._game.mode is GameMode.COACHING
+            and self._game_id == game_id
+            and self._coaching_generation == generation
+            and len(self._game.move_history) == move_count
+        )
+
+    def _finalize_coaching_review_locked(self) -> None:
+        if self._game.mode is not GameMode.COACHING or not self._game.is_finished:
+            return
+        self._coaching.bot_thinking = False
+        self._coaching.analyzing_move = False
+        self._coaching.pending_blunder = None
+        self._coaching.pending_blunder_analysis_after = None
+        self._coaching.prune_highlights_after(len(self._game.move_history))
+        self._coaching.review_highlights = self._coaching_analyzer.select_review_highlights(
+            self._coaching.highlight_candidates
         )
 
     def _enqueue_locked(self, events: list[GameEvent]) -> None:
@@ -205,6 +329,62 @@ class GameApplicationService:
         self._drain_events()
         return snapshot
 
+    def get_support_frequency(self) -> SupportFrequency:
+        """現在設定されているコーチングサポート頻度をスレッド安全に取得する."""
+        with self._lock:
+            return self._support_frequency
+
+    def get_coaching_settings(self) -> CoachingSettings:
+        """現在のコーチング設定一式を不変オブジェクトとして取得する."""
+        with self._lock:
+            return CoachingSettings(
+                support_frequency=self._support_frequency,
+                last_game_mode=self._game.mode,
+                bot_strength_level=self._strength_level,
+                coach_strength_level=self._coach_strength_level,
+            )
+
+    def set_support_frequency(self, frequency: SupportFrequency | str) -> GameSnapshot:
+        """サポート頻度を対局中も非破壊で更新・永続化しイベント配信する (CN-COACH-006)."""
+        resolved = SupportFrequency.from_raw(frequency, default=DEFAULT_SUPPORT_FREQUENCY)
+        with self._lock:
+            self._support_frequency = resolved
+            if not get_support_policy(resolved).proactive_strategy_hint:
+                self._coaching.proactive_strategy_hint = None
+            self._revision += 1
+            snapshot = self._build_snapshot_locked()
+            settings_to_save = CoachingSettings(
+                support_frequency=self._support_frequency,
+                last_game_mode=self._game.mode,
+                bot_strength_level=self._strength_level,
+                coach_strength_level=self._coach_strength_level,
+            )
+            self._enqueue_locked(
+                [GameEvent(kind=GameEventKind.SUPPORT_FREQUENCY_CHANGED, snapshot=snapshot)]
+            )
+
+        self._persist_coaching_settings_safe(settings_to_save)
+        self._drain_events()
+        return snapshot
+
+    def wait_for_coaching_idle(self, *, timeout: float = 5.0) -> bool:
+        """進行中の BOT 思考・着手解析・後処理ワーカーがすべて完了するまで待機する."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._lock:
+            while True:
+                if (
+                    (not self._coaching.bot_thinking)
+                    and (not self._coaching.analyzing_move)
+                    and (not self._coordinator.has_active_workers_locked())
+                ):
+                    return True
+                if self._shutdown:
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._turn_cond.wait(timeout=remaining)
+
     def analyze_current_position(
         self,
         *,
@@ -219,7 +399,11 @@ class GameApplicationService:
         """
         with self._lock:
             snapshot = self._build_snapshot_locked()
-            level = self._strength_level
+            level = (
+                self._coach_strength_level
+                if self._game.mode is GameMode.COACHING
+                else self._strength_level
+            )
             analyzer = self._engine_analyzer
             is_shutdown = self._shutdown
 
@@ -231,22 +415,14 @@ class GameApplicationService:
                 error_message="アプリケーション終了中のため局面解析を中止しました。",
             )
 
-        try:
-            result = analyzer.analyze(
-                snapshot.position,
-                strength_level=level,
-                multi_pv=multi_pv,
-                movetime_ms=movetime_ms,
-                timeout_sec=timeout_sec,
-            )
-        except Exception as exc:
-            logger.exception("局面解析中に予期しない例外が発生しました。")
-            result = EngineAnalysisResult(
-                available=False,
-                strength_level=level,
-                error_code="engine_error",
-                error_message=f"内蔵将棋エンジンの解析でエラーが発生しました: {exc}",
-            )
+        result = safe_analyze(
+            analyzer,
+            snapshot.position,
+            strength_level=level,
+            multi_pv=multi_pv,
+            movetime_ms=movetime_ms,
+            timeout_sec=timeout_sec,
+        )
         return snapshot, result
 
     def cancel_engine_analysis(self) -> None:
@@ -272,35 +448,83 @@ class GameApplicationService:
         human_turn: Turn = Turn.SENTE,
         force: bool = False,
         clear_chat: bool = True,
+        game_mode: GameMode | str = DEFAULT_GAME_MODE,
+        support_frequency: SupportFrequency | str | None = None,
+        strength_level: StrengthLevel | str | None = None,
     ) -> GameSnapshot:
-        """平手初期局面で新規対局を開始する (CN-RULE-001, CN-APP-INV-003).
+        """平手初期局面で新規対局を開始する (CN-RULE-001, CN-APP-INV-003, CN-COACH-001).
 
         対局途中（1 手以上進行中かつ未終局）で `force=False` の場合は
         `GameInProgressError` を送出し、進行中の対局状態を破壊しない。
         """
+        resolved_mode = GameMode.from_raw(game_mode, default=DEFAULT_GAME_MODE)
+        resolved_freq = (
+            SupportFrequency.from_raw(support_frequency, default=DEFAULT_SUPPORT_FREQUENCY)
+            if support_frequency is not None
+            else None
+        )
+        resolved_strength = (
+            StrengthLevel.from_raw(strength_level, default=DEFAULT_STRENGTH_LEVEL)
+            if strength_level is not None
+            else None
+        )
+
         with self._lock:
             if (not force) and (not self._game.is_finished) and len(self._game.move_history) > 0:
                 raise GameInProgressError()
 
             self._game_id += 1
             self._revision += 1
-            self._game = Game.new_game(human_turn=human_turn)
+            self._coaching_generation += 1
+            if resolved_freq is not None:
+                self._support_frequency = resolved_freq
+            if resolved_strength is not None:
+                self._strength_level = resolved_strength
+
+            self._game = Game.new_game(human_turn=human_turn, mode=resolved_mode)
+            self._coaching.reset()
             if clear_chat:
                 self._chat_messages.clear()
                 self._agent_seen_chat_index = 0
             else:
                 self._agent_seen_chat_index = len(self._chat_messages)
+
+            should_start_bot = (
+                resolved_mode is GameMode.COACHING
+                and self._game.current_participant is Participant.AGENT
+                and not self._shutdown
+            )
+            if should_start_bot:
+                self._coaching.bot_thinking = True
+
             snapshot = self._build_snapshot_locked()
+            settings_to_save = CoachingSettings(
+                support_frequency=self._support_frequency,
+                last_game_mode=self._game.mode,
+                bot_strength_level=self._strength_level,
+                coach_strength_level=self._coach_strength_level,
+            )
             self._enqueue_locked([GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)])
             self._turn_cond.notify_all()
             analyzer = self._engine_analyzer
+            start_game_id = self._game_id
+            start_generation = self._coaching_generation
 
+        self._persist_coaching_settings_safe(settings_to_save)
         try:
             analyzer.notify_new_game()
         except Exception:
             logger.exception("新規対局時のエンジンリセットに失敗しました。")
 
         self._drain_events()
+
+        if should_start_bot:
+            self._coordinator.spawn_bot_turn(
+                expected_game_id=start_game_id,
+                expected_generation=start_generation,
+                expected_move_count=0,
+                analysis_before_bot=None,
+            )
         return snapshot
 
     def apply_move(
@@ -313,19 +537,50 @@ class GameApplicationService:
         """指定参加者の指し手を検証・適用し、任意コメントを同時記録する.
 
         - 排他ロックにより同時着手競合での二重着手・不整合を防止する (CN-MCP-INV-003)。
-        - 終局・手番検証を先に評価したうえで USI 解析・合法手適用を行う。
-        - 非合法手・手番違反・終局後の着手は例外を送出し、局面・対話履歴を一切変更しない。
+        - コーチングモードでは AI エージェント側着手を拒否し、人間の未終局着手後は
+          バックグラウンドで大悪手判定（「ちょっと待った！」保留）および BOT 応手へ進む。
         """
         trimmed_comment = comment.strip() if comment is not None else ""
+        post_human_task: (
+            tuple[int, int, int, Position, Position, Move, EngineAnalysisResult | None] | None
+        ) = None
 
         with self._lock:
+            if self._game.mode is GameMode.COACHING and participant is Participant.AGENT:
+                raise CoachingActionNotAllowedError(
+                    "コーチングモードでは AI エージェントはコーチ専任のため着手できません。",
+                    code="coaching_mode_move_not_allowed",
+                )
             if self._game.is_finished:
                 raise GameAlreadyFinishedError()
+            if self._game.mode is GameMode.COACHING:
+                if self._coaching.pending_blunder is not None:
+                    raise CoachingActionNotAllowedError(
+                        "「ちょっと待った！」の確認待ちです。やり直すか、そのまま指すを選択してください。",
+                        code="pending_blunder_confirmation",
+                    )
+                if self._coaching.analyzing_move or self._coaching.bot_thinking:
+                    raise NotYourTurnError(
+                        "現在 BOT の思考・局面確認中です。完了するまでお待ちください。"
+                    )
             if participant is not self._game.current_participant:
                 raise NotYourTurnError(
                     f"現在は {self._game.current_participant.display_ja}"
                     f"（{self._game.position.turn.display_ja}）の手番です。"
                 )
+
+            position_before = self._game.position
+            sfen_before = position_to_sfen(position_before)
+            move_count_before = len(self._game.move_history)
+            cached_before = (
+                self._coaching.get_cached_analysis(
+                    game_id=self._game_id,
+                    move_count=move_count_before,
+                    sfen=sfen_before,
+                )
+                if self._game.mode is GameMode.COACHING
+                else None
+            )
 
             move = Move.from_usi(move_or_usi) if isinstance(move_or_usi, str) else move_or_usi
             self._game.make_move(move, participant=participant)
@@ -340,6 +595,24 @@ class GameApplicationService:
                     move_ja=format_move_ja(move, self._game.position),
                 )
                 self._chat_messages.append(added_chat)
+
+            if self._game.mode is GameMode.COACHING:
+                self._coaching.clear_turn_overlays()
+                self._coaching.discard_pending_events(*STALE_POSITION_EVENT_TYPES)
+                self._coaching.bot_error_message = None
+                if self._game.is_finished:
+                    self._finalize_coaching_review_locked()
+                elif not self._shutdown:
+                    self._coaching.analyzing_move = True
+                    post_human_task = (
+                        self._game_id,
+                        self._coaching_generation,
+                        len(self._game.move_history),
+                        position_before,
+                        self._game.position,
+                        move,
+                        cached_before.analysis if cached_before is not None else None,
+                    )
 
             self._revision += 1
             snapshot = self._build_snapshot_locked()
@@ -367,14 +640,80 @@ class GameApplicationService:
             self._turn_cond.notify_all()
 
         self._drain_events()
+
+        if post_human_task is not None:
+            (
+                game_id,
+                generation,
+                move_count,
+                pos_before,
+                pos_after,
+                played_move,
+                analysis_before_cached,
+            ) = post_human_task
+            self._coordinator.spawn_post_human_move(
+                expected_game_id=game_id,
+                expected_generation=generation,
+                expected_move_count=move_count,
+                position_before=pos_before,
+                position_after=pos_after,
+                played_move=played_move,
+                cached_analysis_before=analysis_before_cached,
+            )
         return snapshot
 
+    def undo_pending_blunder(self) -> GameSnapshot:
+        """「ちょっと待った！」保留を解除し、直前の人間着手を 1 手巻き戻す (CN-COACH-005)."""
+        return coaching_actions.undo_pending_blunder(self)
+
+    def confirm_pending_blunder(self) -> GameSnapshot:
+        """「ちょっと待った！」保留を確定し、BOT の応手へ進行する (CN-COACH-005)."""
+        return coaching_actions.confirm_pending_blunder(self)
+
+    def cycle_hint(self) -> GameSnapshot:
+        """段階ヒントを `OFF → STRATEGY → PIECE → ARROW → OFF` で循環切替する (CN-COACH-004)."""
+        with self._lock:
+            if self._game.mode is not GameMode.COACHING:
+                raise CoachingActionNotAllowedError(
+                    "段階ヒントはコーチングモードでのみ利用できます。",
+                    code="coaching_mode_required",
+                )
+            next_stage = self._coaching.hint_stage.next_stage()
+        return self.set_hint_stage(next_stage)
+
+    def set_hint_stage(self, stage: HintStage | str | int) -> GameSnapshot:
+        """指定段階のヒントを表示・更新する（同一局面では MultiPV 解析をキャッシュ再利用）."""
+        return coaching_actions.set_hint_stage(self, stage)
+
+    def undo_last_human_turn(self) -> GameSnapshot:
+        """コーチングモード限定で人間の直前手番へ巻き戻す (CN-COACH-007, CN-COACH-INV-001)."""
+        return coaching_actions.undo_last_human_turn(self)
+
+    def execute_proxy_move(self) -> GameSnapshot:
+        """1手おまかせ: 推奨合法手を人間手番として適用し BOT 応手へ進める (CN-COACH-008)."""
+        return coaching_actions.execute_proxy_move(self)
+
+    def ask_opponent_intent(self, question: str | None = None) -> GameSnapshot:
+        """直前 BOT 手の読み筋・事実データを添えてコーチへ質問イベントを発行する (CN-COACH-008)."""
+        return coaching_actions.ask_opponent_intent(self, question)
+
     def resign(self, participant: Participant, *, comment: str | None = None) -> GameSnapshot:
-        """指定参加者の投了を処理し、終局を確定する (CN-RULE-008, CN-RULE-INV-004)."""
+        """指定参加者の投了を処理し終局を確定する (CN-RULE-008, CN-COACH-INV-003)."""
         trimmed_comment = comment.strip() if comment is not None else ""
+        cancel_needed = False
 
         with self._lock:
+            if self._game.mode is GameMode.COACHING and participant is Participant.AGENT:
+                raise CoachingActionNotAllowedError(
+                    "コーチングモードでは AI エージェントはコーチ専任のため投了できません。",
+                    code="coaching_mode_resign_not_allowed",
+                )
             self._game.resign(participant)
+
+            if self._game.mode is GameMode.COACHING:
+                self._coaching_generation += 1
+                self._finalize_coaching_review_locked()
+                cancel_needed = True
 
             added_chat: ChatMessage | None = None
             if trimmed_comment:
@@ -402,6 +741,8 @@ class GameApplicationService:
             self._enqueue_locked(events)
             self._turn_cond.notify_all()
 
+        if cancel_needed:
+            self.cancel_engine_analysis()
         self._drain_events()
         return snapshot
 
@@ -488,7 +829,9 @@ class GameApplicationService:
                     self._agent_seen_chat_index = len(self._chat_messages)
                     snap = self._build_snapshot_locked()
                     recent_human = tuple(
-                        m for m in snap.chat_messages if m.sender is Participant.HUMAN
+                        m
+                        for m in snap.chat_messages
+                        if m.sender is Participant.HUMAN and not m.is_system
                     )
                     if snap.is_finished:
                         assert snap.result is not None
@@ -496,6 +839,13 @@ class GameApplicationService:
                             f"新規対局が開始され既に終局しています: {snap.result.summary_ja} "
                             "必要に応じて `send_chat_message` で感想を送ったあと待機ループを"
                             "終了してください。"
+                        )
+                    elif snap.game_mode is GameMode.COACHING:
+                        reason = (
+                            "コーチングモードで新規対局が開始されました。"
+                            "あなたは人間の隣で一緒に戦う味方のコーチ専任です。"
+                            "`make_move` / `resign` は呼ばず、必要なら `send_chat_message` で"
+                            "挨拶したうえで即座に `wait_for_turn` を再呼び出ししてください。"
                         )
                     elif snap.current_participant is Participant.AGENT:
                         reason = (
@@ -527,17 +877,30 @@ class GameApplicationService:
                         reason=f"対局が終局しました: {snap.result.summary_ja}",
                     )
 
-                if self._game.current_participant is Participant.AGENT:
+                if self._game.mode is GameMode.COACHING:
+                    if self._coaching.pending_events:
+                        ev_type, ev_payload = self._coaching.pending_events.popleft()
+                        snap = self._build_snapshot_locked()
+                        return TurnWaitOutcome(
+                            status=TurnWaitStatus.COACHING_EVENT,
+                            snapshot=snap,
+                            reason=build_coaching_wait_reason(ev_type),
+                            coaching_event_type=ev_type,
+                            coaching_payload=ev_payload,
+                        )
+                elif self._game.current_participant is Participant.AGENT:
                     snap = self._build_snapshot_locked()
                     new_human = tuple(
                         m
                         for m in self._chat_messages[self._agent_seen_chat_index :]
-                        if m.sender is Participant.HUMAN
+                        if m.sender is Participant.HUMAN and not m.is_system
                     )
                     self._agent_seen_chat_index = len(self._chat_messages)
                     if not new_human:
                         past_human = [
-                            m for m in self._chat_messages if m.sender is Participant.HUMAN
+                            m
+                            for m in self._chat_messages
+                            if m.sender is Participant.HUMAN and not m.is_system
                         ]
                         new_human = (past_human[-1],) if past_human else ()
                     return TurnWaitOutcome(
@@ -554,21 +917,34 @@ class GameApplicationService:
 
                 unread_human = tuple(
                     m
-                    for m in self._chat_messages[self._agent_seen_chat_index :]
+                    for idx, m in enumerate(
+                        self._chat_messages[self._agent_seen_chat_index :],
+                        start=self._agent_seen_chat_index,
+                    )
                     if m.sender is Participant.HUMAN
+                    and not m.is_system
+                    and idx not in self._coaching.intent_chat_indices
                 )
                 if unread_human:
                     self._agent_seen_chat_index = len(self._chat_messages)
-                    return TurnWaitOutcome(
-                        status=TurnWaitStatus.CHAT_RECEIVED,
-                        snapshot=self._build_snapshot_locked(),
-                        reason=(
+                    chat_reason = (
+                        "コーチングモード中に人間から新しい対話メッセージが届きました。"
+                        "`make_move` / `resign` は呼ばず、コーチとして `send_chat_message` で"
+                        "アプリ内へ返答したあと、即座に `wait_for_turn` を再呼び出しして"
+                        "待機を継続してください。"
+                        if self._game.mode is GameMode.COACHING
+                        else (
                             "人間の手番中に人間から新しい対話メッセージが届きました。"
                             "現在は人間の手番のため `make_move` は呼ばず、"
                             "MCP クライアント側へ返答終了せずに `send_chat_message` で"
                             "アプリ内へ返答したあと、即座に `wait_for_turn` を"
                             "再呼び出しして手番を待機してください。"
-                        ),
+                        )
+                    )
+                    return TurnWaitOutcome(
+                        status=TurnWaitStatus.CHAT_RECEIVED,
+                        snapshot=self._build_snapshot_locked(),
+                        reason=chat_reason,
                         recent_human_messages=unread_human,
                     )
 
@@ -592,20 +968,30 @@ class GameApplicationService:
                 self._turn_cond.wait(timeout=wait_slice)
 
     def shutdown(self) -> None:
-        """終了状態へ遷移し、待機スレッド解除とエンジン子プロセス回収を行う."""
+        """終了状態へ遷移し、待機スレッド・コーチングワーカー解除とエンジン子プロセス回収を行う."""
         with self._lock:
             if self._shutdown:
                 return
             self._shutdown = True
+            self._coaching_generation += 1
+            self._coaching.bot_thinking = False
+            self._coaching.analyzing_move = False
             self._revision += 1
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked([GameEvent(kind=GameEventKind.SHUTDOWN, snapshot=snapshot)])
             self._turn_cond.notify_all()
             analyzer = self._engine_analyzer
+            workers = self._coordinator.snapshot_workers_locked()
+
+        try:
+            analyzer.cancel_current_analysis()
+        except Exception:
+            logger.exception("終了時のエンジン解析中断に失敗しました。")
 
         try:
             analyzer.close()
         except Exception:
             logger.exception("終了時のエンジン子プロセス回収に失敗しました。")
 
+        self._coordinator.join_workers(workers)
         self._drain_events()
