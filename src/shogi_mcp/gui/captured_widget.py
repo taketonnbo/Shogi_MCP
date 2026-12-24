@@ -266,12 +266,18 @@ class CapturedPiecesWidget(QFrame):
             self.persona_avatar_button.setIcon(QIcon())
             self.persona_avatar_button.setToolTip("")
             self.persona_avatar_button.setProperty("expression", "")
+            self.persona_avatar_button.style().unpolish(self.persona_avatar_button)
+            self.persona_avatar_button.style().polish(self.persona_avatar_button)
+            self.persona_avatar_button.update()
             self.persona_avatar_button.setVisible(False)
             return
         self.persona_avatar_button.setIcon(QIcon(pixmap))
         self.persona_avatar_button.setToolTip(tooltip)
         self.persona_avatar_button.setAccessibleName(tooltip)
         self.persona_avatar_button.setProperty("expression", expression or "")
+        self.persona_avatar_button.style().unpolish(self.persona_avatar_button)
+        self.persona_avatar_button.style().polish(self.persona_avatar_button)
+        self.persona_avatar_button.update()
         self.persona_avatar_button.setVisible(True)
 
     def update_captured(
