@@ -1105,3 +1105,60 @@ def test_opponent_move_trail_highlights_full_path_for_both_bot_and_normal_mode(
         assert not board.grab().isNull()
     finally:
         coach_svc.shutdown()
+
+
+def test_main_window_restores_and_persists_last_human_turn(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """起動時に前回 `last_human_turn` をホームへ復元し、対局開始確定時に永続化すること."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    store.save(
+        CoachingSettings(
+            support_frequency=SupportFrequency.NORMAL,
+            last_game_mode=GameMode.NORMAL,
+            bot_strength_level=StrengthLevel.TAKE,
+            last_human_turn=Turn.GOTE,
+        )
+    )
+    service = GameApplicationService(
+        coaching_settings_store=store,
+        auto_start_bot=False,
+    )
+    mock_audio = MagicMock()
+    mock_audio.settings = AudioSettings()
+    mock_audio.is_voice_playing = False
+    mock_audio.voice_started = MagicMock()
+    mock_audio.voice_finished = MagicMock()
+    window = ShogiMainWindow(
+        service,
+        audio_manager=mock_audio,
+        new_game_chooser=lambda _parent, _default: Turn.SENTE,
+        confirm_callback=lambda _parent, _title, _msg: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    try:
+        assert window.home_view.selected_turn is Turn.GOTE
+        assert window.home_view.gote_card.property("selected") == "true"
+
+        # ホーム画面で先手に切り替えて開始 -> 永続化されること
+        qtbot.mouseClick(window.home_view.sente_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert store.resolve_last_human_turn() is Turn.SENTE
+        assert service.get_coaching_settings().last_human_turn is Turn.SENTE
+
+        # 再度後手にして開始 -> 永続化されること
+        qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.gote_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert store.resolve_last_human_turn() is Turn.GOTE
+        assert window.home_view.selected_turn.value == Turn.GOTE.value
+
+        # 対局画面の新規対局（chooser が先手を返す） -> 永続化とホーム手番同期
+        window._on_new_game_clicked()
+        assert store.resolve_last_human_turn() is Turn.SENTE
+        assert window.home_view.selected_turn.value == Turn.SENTE.value
+    finally:
+        window.close()
+        service.shutdown()
