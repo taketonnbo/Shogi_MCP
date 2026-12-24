@@ -1479,3 +1479,254 @@ def test_preset_avatar_face_zoom_crop_clamping_cache_and_custom_no_double_zoom(
         )
     assert st_zoom_true is st_zoom_false
     assert st_zoom_true.toImage() == st_zoom_false.toImage()
+
+
+def test_theme_expression_tokens_and_qss_selectors() -> None:
+    """theme.py の全表情トークン定義・ヘルパー・QSS セレクタ順序を検証."""
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui import build_app_stylesheet
+    from shogi_mcp.gui.theme import (
+        THEME_TOKENS,
+        expression_badge_bg_token,
+        expression_ring_token,
+    )
+
+    for key in (
+        "expression-normal-ring",
+        "expression-smug-ring",
+        "expression-smug-badge-bg",
+        "expression-surprised-ring",
+        "expression-surprised-badge-bg",
+        "expression-frustrated-ring",
+        "expression-frustrated-badge-bg",
+        "expression-badge-fg",
+    ):
+        assert key in THEME_TOKENS
+        assert THEME_TOKENS[key].startswith("#")
+
+    assert expression_ring_token(PersonaExpression.NORMAL) == "expression-normal-ring"
+    assert expression_ring_token(PersonaExpression.SMUG) == "expression-smug-ring"
+    assert expression_ring_token("surprised") == "expression-surprised-ring"
+    assert expression_ring_token("frustrated") == "expression-frustrated-ring"
+    assert expression_ring_token("unknown") == "expression-normal-ring"
+    assert expression_ring_token(None) == "expression-normal-ring"
+
+    assert expression_badge_bg_token(PersonaExpression.NORMAL) is None
+    assert expression_badge_bg_token(None) is None
+    assert expression_badge_bg_token("unknown") is None
+    assert expression_badge_bg_token(PersonaExpression.SMUG) == "expression-smug-badge-bg"
+    assert expression_badge_bg_token("surprised") == "expression-surprised-badge-bg"
+    assert expression_badge_bg_token("frustrated") == "expression-frustrated-badge-bg"
+
+    qss = build_app_stylesheet()
+    for role in ("personaAvatar", "komadaiAvatar"):
+        last_expr_idx = -1
+        for expr_val in ("normal", "smug", "surprised", "frustrated"):
+            sel = f'QPushButton[btnRole="{role}"][expression="{expr_val}"]'
+            idx = qss.find(sel)
+            assert idx != -1, f"Missing QSS selector: {sel}"
+            last_expr_idx = max(last_expr_idx, idx)
+        for pseudo in (":hover", ":pressed", ":disabled"):
+            p_sel = f'QPushButton[btnRole="{role}"]{pseudo}'
+            p_idx = qss.find(p_sel)
+            assert p_idx > last_expr_idx, f"{p_sel} must appear after [expression=...] selectors"
+
+    # smug バッジ背景と白前景色で WCAG AA (4.5:1 以上) のコントラストを確保していること
+    def _rel_lum(hex_color: str) -> float:
+        channels = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    fg_lum = _rel_lum(THEME_TOKENS["expression-badge-fg"])
+    for bg_key in (
+        "expression-smug-badge-bg",
+        "expression-surprised-badge-bg",
+        "expression-frustrated-badge-bg",
+    ):
+        bg_lum = _rel_lum(THEME_TOKENS[bg_key])
+        high, low = max(fg_lum, bg_lum), min(fg_lum, bg_lum)
+        assert (high + 0.05) / (low + 0.05) >= 4.5, f"Low contrast for {bg_key}"
+
+
+def test_expression_badge_and_ring_rendering_and_cache(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """ベクターバッジ描画・normal 非表示・リング色反映・キャッシュ分離を検証."""
+    _ = qtbot
+    from shogi_mcp.application import build_custom_persona
+    from shogi_mcp.domain import PersonaExpression
+
+    loader = PersonaAssetLoader()
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+
+    # normal はバッジ ON/OFF で画素変化なし（バッジ非表示）
+    n_off = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    n_on = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=True,
+    )
+    assert n_off is not n_on
+    assert n_off.toImage() == n_on.toImage()
+
+    # smug / surprised / frustrated はバッジ ON で右下領域に明確な描画差分が生じる
+    for expr in (
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    ):
+        b_off = loader.load_avatar_pixmap(
+            alice,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=False,
+        )
+        b_on = loader.load_avatar_pixmap(
+            alice,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        )
+        assert b_off is not b_on
+        assert b_off.toImage() != b_on.toImage()
+
+    # expression_ring の有無でキャッシュが分離され、非 normal では画素差分が生じる
+    r_off = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=False,
+        show_expression_badge=False,
+    )
+    r_on = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    assert r_off is not r_on
+    assert r_off.toImage() != r_on.toImage()
+
+    # 各アイコンサイズ (20/26/36/52/72) の高 DPI 寸法維持
+    for d in (20, 26, 36, 52, 72):
+        pix = loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SURPRISED,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=(d >= 26),
+        )
+        assert not pix.isNull()
+        assert pix.width() == d * 2 and pix.height() == d * 2
+
+    # 画像欠損フォールバック時でもリング・バッジ付きで安全描画されること
+    missing_persona = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="欠損テスト",
+            avatar_image_path=str(tmp_path / "does_not_exist.png"),
+        )
+    )
+    fb_off = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    fb_on = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=True,
+    )
+    assert not fb_on.isNull()
+    assert fb_off.toImage() != fb_on.toImage()
+
+    # 欠損フォールバックのリング有無キャッシュ分離・画像差分を検証
+    fb_ring_off = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=False,
+        show_expression_badge=False,
+    )
+    fb_ring_on = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    assert fb_ring_off is not fb_ring_on
+    assert fb_ring_off.toImage() != fb_ring_on.toImage()
+
+    # 3 種の非 normal バッジ形状・背景色が互いに異なること（同一元画像相当で比較）
+    badge_images = {
+        expr: loader.load_avatar_pixmap(
+            missing_persona,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        ).toImage()
+        for expr in (
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        )
+    }
+    assert badge_images[PersonaExpression.SMUG] != badge_images[PersonaExpression.SURPRISED]
+    assert badge_images[PersonaExpression.SURPRISED] != badge_images[PersonaExpression.FRUSTRATED]
+    assert badge_images[PersonaExpression.SMUG] != badge_images[PersonaExpression.FRUSTRATED]
+
+    # expression=None と PersonaExpression.NORMAL は同一キャッシュエントリを共有すること
+    none_pix = loader.load_avatar_pixmap(
+        alice, diameter=52, expression=None, dpr=2.0, expression_ring=True
+    )
+    norm_pix = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+    )
+    assert none_pix is norm_pix
+
+    # 低 DPI (dpr=1.0) の 26px / 36px でバッジ外枠が端ピクセルにクリッピングされないこと
+    for d in (26, 36):
+        low_dpi = loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SURPRISED,
+            dpr=1.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        ).toImage()
+        edge = d - 1
+        badge_corner_alpha = low_dpi.pixelColor(edge, edge).alpha()
+        assert badge_corner_alpha == 0
