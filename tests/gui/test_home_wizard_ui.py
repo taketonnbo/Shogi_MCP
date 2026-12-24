@@ -26,6 +26,7 @@ from shogi_mcp.application import (
     PersonaSettings,
     StrengthLevel,
     SupportFrequency,
+    build_custom_persona,
     get_preset_persona,
 )
 from shogi_mcp.domain import GameMode, Participant, Turn
@@ -229,14 +230,19 @@ def test_wizard_full_flow_normal_and_coaching_with_stepper_state(qtbot: Any) -> 
 
 def test_equal_mode_cards_and_no_preset_or_prompt_leak_across_all_steps(qtbot: Any) -> None:
     """CN-COACH-001 対等 2 択（形状・文言）および全ステップ・全キャラでの非露出を検証."""
-    custom_prompt_fragment = "あなたは黒猫の将棋師匠として厳格に指導してください。"
+    custom_cfg = CustomPersonaConfig(
+        display_name="黒猫の師匠",
+        profile_text="静かに見守る猫の棋士",
+    )
+    built_custom = build_custom_persona(custom_cfg)
+    custom_prompt_fragments = ("通常の AI 口調は使わず", "【キャラクター設定】")
+    for frag in custom_prompt_fragments:
+        assert frag in built_custom.instruction_prompt
+
     home = HomeView(
         initial_persona_settings=PersonaSettings(
             selected_persona_id=PERSONA_ID_ALICE,
-            custom=CustomPersonaConfig(
-                display_name="黒猫の師匠",
-                profile_text="静かに見守る猫の棋士",
-            ),
+            custom=custom_cfg,
         )
     )
     qtbot.addWidget(home)
@@ -244,28 +250,35 @@ def test_equal_mode_cards_and_no_preset_or_prompt_leak_across_all_steps(qtbot: A
     home.show()
     QApplication.processEvents()
 
-    # Step 1: 対等 2 択カードのサイズ対等性 & 優劣・推奨バッジ不在
+    # Step 1: 対等 2 択カードのサイズ対等性 & Step 1（ステッパー含む）の優劣・推奨文言不在
     normal_rect = home.normal_mode_card.geometry()
     coaching_rect = home.coaching_mode_card.geometry()
     assert abs(normal_rect.width() - coaching_rect.width()) <= 2
     assert abs(normal_rect.height() - coaching_rect.height()) <= 2
-    step1_texts = _collect_visible_ui_strings(home.step_mode_page)
-    for text in step1_texts:
+    for text in (
+        *_collect_visible_ui_strings(home.step_mode_page),
+        *_collect_visible_ui_strings(home.wizard_stepper),
+    ):
         for bias in _FORBIDDEN_BIAS_WORDS:
             assert bias not in text, f"Step 1 に優劣・推奨文言が混入: {bias} in {text}"
+    # ヘッダー・ステッパー含む全体で禁止文言・カスタム内部プロンプトが非露出
+    for text in _collect_visible_ui_strings(home):
         for hidden in _FORBIDDEN_HIDDEN_WORDS:
-            assert hidden not in text, f"Step 1 に禁止文言が混入: {hidden} in {text}"
+            assert hidden not in text, f"Step 1 全体に禁止文言が混入: {hidden} in {text}"
+        for frag in custom_prompt_fragments:
+            assert frag not in text, f"Step 1 全体に内部プロンプト断片が露出: {frag}"
 
-    # Step 2: 全 5 キャラ切替下で内部プロンプトと「プリセット」文言が一切非露出
+    # Step 2: 全 5 キャラ切替下でヘッダー・ステッパー含む全体に内部プロンプト等が非露出
     qtbot.mouseClick(home.normal_mode_card, Qt.MouseButton.LeftButton)
     for pid in ALL_PERSONA_IDS:
         qtbot.mouseClick(home.persona_selector.persona_buttons[pid], Qt.MouseButton.LeftButton)
         QApplication.processEvents()
-        step2_texts = _collect_visible_ui_strings(home.step_persona_page)
+        step2_texts = _collect_visible_ui_strings(home)
         for text in step2_texts:
             for hidden in _FORBIDDEN_HIDDEN_WORDS:
                 assert hidden not in text, f"Step 2 ({pid}) に禁止文言が混入: {hidden} in {text}"
-            assert custom_prompt_fragment not in text
+            for frag in custom_prompt_fragments:
+                assert frag not in text, f"Step 2 ({pid}) に内部プロンプト断片が露出: {frag}"
         persona = home.persona_selector.active_persona
         if persona.instruction_prompt:
             prompt_head = persona.instruction_prompt.strip().splitlines()[0][:24]
@@ -277,15 +290,17 @@ def test_equal_mode_cards_and_no_preset_or_prompt_leak_across_all_steps(qtbot: A
         if pid == PERSONA_ID_CUSTOM:
             assert home.persona_selector.edit_custom_button.isVisible()
 
-    # Step 3: 通常／コーチング双方で禁止文言が非露出
+    # Step 3: 通常／コーチング双方でヘッダー・ステッパー含む全体に禁止文言が非露出
     qtbot.mouseClick(home.next_to_confirm_button, Qt.MouseButton.LeftButton)
     for mode in (GameMode.NORMAL, GameMode.COACHING):
         home.set_selected_game_mode(mode, emit=False)
         QApplication.processEvents()
-        step3_texts = _collect_visible_ui_strings(home.step_confirm_page)
+        step3_texts = _collect_visible_ui_strings(home)
         for text in step3_texts:
             for hidden in _FORBIDDEN_HIDDEN_WORDS:
                 assert hidden not in text, f"Step 3 ({mode}) に禁止文言が混入: {hidden} in {text}"
+            for frag in custom_prompt_fragments:
+                assert frag not in text, f"Step 3 ({mode}) に内部プロンプト断片が露出: {frag}"
 
 
 def test_quick_start_coaching_and_custom_persona_chip_consistency(
@@ -522,8 +537,23 @@ def test_wizard_fits_without_scrollbars_or_clipping(
                     *hv.persona_selector.persona_buttons.values(),
                 )
             else:
-                targets = (hv.back_to_persona_button, hv.start_game_button)
+                step3_targets: list[QPushButton] = [
+                    hv.sente_card,
+                    hv.gote_card,
+                    *(hv.strength_selector.button_for(lvl) for lvl in StrengthLevel),
+                    hv.back_to_persona_button,
+                    hv.start_game_button,
+                ]
+                if mode is GameMode.COACHING:
+                    step3_targets.extend(
+                        hv.support_frequency_selector.button_for(freq) for freq in SupportFrequency
+                    )
+                targets = tuple(step3_targets)
             for btn in targets:
+                assert btn.isVisible(), (
+                    f"ボタン非表示: text={btn.text()!r}, size={size}, mode={mode.value}, "
+                    f"step={step}"
+                )
                 top_left = btn.mapTo(hv.home_card, btn.rect().topLeft())
                 bottom_right = btn.mapTo(hv.home_card, btn.rect().bottomRight())
                 assert card_rect.contains(top_left) and card_rect.contains(bottom_right), (
