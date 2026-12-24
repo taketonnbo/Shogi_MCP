@@ -12,18 +12,26 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
+    AgentPersona,
     AudioSettings,
     BoardArrow,
     BoardHighlight,
     CandidateMove,
     CoachingSettings,
     CoachingSettingsStore,
+    CustomPersonaConfig,
     EngineAnalysisResult,
     GameApplicationService,
     HintStage,
     OverlayRole,
     StrengthLevel,
     SupportFrequency,
+    build_custom_persona,
+    get_preset_persona,
 )
 from shogi_mcp.domain import (
     GameMode,
@@ -47,6 +55,9 @@ from shogi_mcp.gui import (
     ShogiMainWindow,
     build_app_stylesheet,
     compute_move_trail_squares,
+    format_home_persona_short_name,
+    format_home_start_summary,
+    format_quick_start_chip_text,
     overlay_role_tokens,
 )
 from shogi_mcp.gui.audio_manager import SE_INVALID, SE_MOVE_NORMAL
@@ -1105,3 +1116,164 @@ def test_opponent_move_trail_highlights_full_path_for_both_bot_and_normal_mode(
         assert not board.grab().isNull()
     finally:
         coach_svc.shutdown()
+
+
+def test_main_window_restores_and_persists_last_human_turn(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """起動時に前回 `last_human_turn` をホームへ復元し、対局開始確定時に永続化すること."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    store.save(
+        CoachingSettings(
+            support_frequency=SupportFrequency.NORMAL,
+            last_game_mode=GameMode.NORMAL,
+            bot_strength_level=StrengthLevel.TAKE,
+            last_human_turn=Turn.GOTE,
+        )
+    )
+    service = GameApplicationService(
+        coaching_settings_store=store,
+        auto_start_bot=False,
+    )
+    mock_audio = MagicMock()
+    mock_audio.settings = AudioSettings()
+    mock_audio.is_voice_playing = False
+    mock_audio.voice_started = MagicMock()
+    mock_audio.voice_finished = MagicMock()
+    window = ShogiMainWindow(
+        service,
+        audio_manager=mock_audio,
+        new_game_chooser=lambda _parent, _default: Turn.SENTE,
+        confirm_callback=lambda _parent, _title, _msg: True,
+    )
+    qtbot.addWidget(window)
+    window.show()
+    try:
+        assert window.home_view.selected_turn is Turn.GOTE
+        assert window.home_view.gote_card.property("selected") == "true"
+
+        # ホーム画面で先手に切り替えて開始 -> 永続化されること
+        qtbot.mouseClick(window.home_view.sente_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert store.resolve_last_human_turn() is Turn.SENTE
+        assert service.get_coaching_settings().last_human_turn is Turn.SENTE
+
+        # 再度後手にして開始 -> 永続化されること
+        qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.gote_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+        assert store.resolve_last_human_turn() is Turn.GOTE
+        assert window.home_view.selected_turn.value == Turn.GOTE.value
+
+        # 対局画面の新規対局（chooser が先手を返す） -> 永続化とホーム手番同期
+        window._on_new_game_clicked()
+        assert store.resolve_last_human_turn() is Turn.SENTE
+        assert window.home_view.selected_turn.value == Turn.SENTE.value
+
+        # コーチング再戦（後手指定） -> 永続化とホーム手番同期
+        rematch_snapshot = window.start_coaching_rematch(human_turn=Turn.GOTE)
+        assert rematch_snapshot is not None
+        assert store.resolve_last_human_turn() is Turn.GOTE
+        assert service.get_coaching_settings().last_human_turn is Turn.GOTE
+        assert window.home_view.selected_turn.value == Turn.GOTE.value
+    finally:
+        window.close()
+        service.shutdown()
+
+
+def test_home_start_summary_and_quick_start_chip_helpers() -> None:
+    """通常対局・コーチングモードの最終サマリー文言と即開始チップ文言を検証する."""
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    default_persona = get_preset_persona(PERSONA_ID_DEFAULT)
+    custom = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="蒼井\nれん",
+            profile_text="静かな棋士",
+        )
+    )
+    unregistered_preset = AgentPersona(
+        persona_id="future_preset",
+        display_name="凛・東雲",
+        subtitle="",
+        profile_text="",
+        instruction_prompt="",
+        is_custom=False,
+    )
+    custom_with_dot = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="蒼井・れん",
+            profile_text="中黒を含むカスタム名",
+        )
+    )
+    blank_custom = AgentPersona(
+        persona_id="custom_blank",
+        display_name="   \n\t  ",
+        subtitle="",
+        profile_text="",
+        instruction_prompt="",
+        is_custom=True,
+    )
+    blank_preset = AgentPersona(
+        persona_id="preset_blank",
+        display_name="   ",
+        subtitle="",
+        profile_text="",
+        instruction_prompt="",
+        is_custom=False,
+    )
+
+    assert format_home_persona_short_name(alice) == "アリス"
+    assert format_home_persona_short_name(sebastian) == "セバスチャン"
+    assert format_home_persona_short_name(kanade) == "かなで"
+    assert format_home_persona_short_name(default_persona) == "標準 AI"
+    assert format_home_persona_short_name(custom) == "蒼井 れん"
+    assert format_home_persona_short_name("アリス・白鷺") == "アリス"
+    assert format_home_persona_short_name(unregistered_preset) == "凛"
+    assert format_home_persona_short_name(custom_with_dot) == "蒼井・れん"
+    assert format_home_persona_short_name("あいうえおかきくけこさしす") == "あいうえおかきくけこさ…"
+    assert format_home_persona_short_name("あいうえおかきくけこさし") == "あいうえおかきくけこさし"
+    assert format_home_persona_short_name(blank_custom) == "カスタム"
+    assert format_home_persona_short_name(blank_preset) == "標準 AI"
+    assert format_home_persona_short_name("   ") == "標準 AI"
+
+    normal_cfg = HomeStartConfig(
+        human_turn=Turn.SENTE,
+        game_mode=GameMode.NORMAL,
+        support_frequency=SupportFrequency.HIGH,
+        strength_level=StrengthLevel.TAKE,
+    )
+    normal_summary = format_home_start_summary(normal_cfg, alice)
+    assert normal_summary == "あなた vs アリス（竹） / ☗ あなた先手"
+    assert "サポート" not in normal_summary
+    assert format_quick_start_chip_text(normal_cfg, alice) == (
+        "同じ設定ですぐ開始：あなた vs アリス（竹） / ☗ あなた先手"
+    )
+
+    coaching_cfg = HomeStartConfig(
+        human_turn=Turn.SENTE,
+        game_mode=GameMode.COACHING,
+        support_frequency=SupportFrequency.NORMAL,
+        strength_level=StrengthLevel.TAKE,
+    )
+    coaching_summary = format_home_start_summary(coaching_cfg, alice)
+    assert coaching_summary == "あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
+    assert format_quick_start_chip_text(coaching_cfg, alice) == (
+        "同じ設定ですぐ開始：あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
+    )
+
+    gote_coaching_cfg = HomeStartConfig(
+        human_turn=Turn.GOTE,
+        game_mode=GameMode.COACHING,
+        support_frequency=SupportFrequency.LOW,
+        strength_level=StrengthLevel.MATSU,
+    )
+    gote_summary = format_home_start_summary(gote_coaching_cfg, custom)
+    assert gote_summary == "あなた ＋ 蒼井 れん vs 松 BOT / ☖ あなた後手・サポート：控えめ"
+
+    for text in (normal_summary, coaching_summary, gote_summary):
+        for forbidden in ("プリセット", "おすすめ", "推奨", "初心者向け", "ロールプレイ"):
+            assert forbidden not in text
+        assert custom.instruction_prompt not in text

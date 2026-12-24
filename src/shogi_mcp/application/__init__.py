@@ -37,6 +37,7 @@ from shogi_mcp.application.coaching_coordinator import DEFAULT_BOT_MIN_MOVE_DELA
 from shogi_mcp.application.coaching_settings import (
     COACHING_SETTINGS_FILENAME,
     DEFAULT_COACH_STRENGTH_LEVEL,
+    DEFAULT_HUMAN_TURN,
     CoachingSettings,
     CoachingSettingsStore,
 )
@@ -127,6 +128,7 @@ __all__ = [
     "DEFAULT_BOT_MIN_MOVE_DELAY_SEC",
     "DEFAULT_COACH_STRENGTH_LEVEL",
     "DEFAULT_HINT_SCORE_GAP_CP",
+    "DEFAULT_HUMAN_TURN",
     "DEFAULT_MAX_REVIEW_HIGHLIGHTS",
     "DEFAULT_RECENT_MOVES_LIMIT",
     "DEFAULT_SE_VOLUME",

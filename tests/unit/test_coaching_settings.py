@@ -14,9 +14,10 @@ from shogi_mcp.application import (
     DEFAULT_SUPPORT_FREQUENCY,
     CoachingSettings,
     CoachingSettingsStore,
+    GameApplicationService,
     SupportFrequency,
 )
-from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode
+from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
 from shogi_mcp.engine import StrengthLevel
 
 
@@ -32,8 +33,10 @@ def test_coaching_settings_defaults_and_missing_file(tmp_path: Path) -> None:
     assert loaded.last_game_mode is DEFAULT_GAME_MODE
     assert loaded.bot_strength_level is DEFAULT_STRENGTH_LEVEL
     assert loaded.coach_strength_level is DEFAULT_COACH_STRENGTH_LEVEL
+    assert loaded.last_human_turn is Turn.SENTE
     assert store.resolve_support_frequency() is SupportFrequency.NORMAL
     assert store.resolve_last_game_mode() is GameMode.NORMAL
+    assert store.resolve_last_human_turn() is Turn.SENTE
 
 
 def test_coaching_settings_save_and_load_roundtrip(tmp_path: Path) -> None:
@@ -44,6 +47,7 @@ def test_coaching_settings_save_and_load_roundtrip(tmp_path: Path) -> None:
         last_game_mode=GameMode.COACHING,
         bot_strength_level=StrengthLevel.UME,
         coach_strength_level=StrengthLevel.TAKE,
+        last_human_turn=Turn.GOTE,
     )
     store.save(expected)
     assert store.settings_path.is_file()
@@ -54,8 +58,10 @@ def test_coaching_settings_save_and_load_roundtrip(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded == expected.normalized()
     assert loaded.coach_strength_level is StrengthLevel.MATSU
+    assert loaded.last_human_turn is Turn.GOTE
     assert store.resolve_support_frequency() is SupportFrequency.HIGH
     assert store.resolve_last_game_mode() is GameMode.COACHING
+    assert store.resolve_last_human_turn() is Turn.GOTE
 
     # 上書き保存で値が更新されること
     updated = CoachingSettings(
@@ -63,6 +69,7 @@ def test_coaching_settings_save_and_load_roundtrip(tmp_path: Path) -> None:
         last_game_mode=GameMode.NORMAL,
         bot_strength_level=StrengthLevel.MATSU,
         coach_strength_level=StrengthLevel.MATSU,
+        last_human_turn=Turn.SENTE,
     )
     store.save(updated)
     assert store.load() == updated
@@ -132,3 +139,110 @@ def test_coaching_settings_atomic_save_cleans_up_temp_on_replace_failure(
     # 既存設定が破壊されておらず、一時ファイルも残留していないこと
     assert store.load() == initial
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_coaching_settings_legacy_schema_without_last_human_turn_falls_back(
+    tmp_path: Path,
+) -> None:
+    """`last_human_turn` を含まない旧スキーマ JSON でも例外なく先手へフォールバックすること."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    legacy_payload = {
+        "schema_version": 1,
+        "support_frequency": "high",
+        "last_game_mode": "coaching",
+        "bot_strength_level": "ume",
+        "coach_strength_level": "matsu",
+    }
+    store.settings_path.write_text(
+        json.dumps(legacy_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    loaded = store.load()
+    assert loaded.support_frequency is SupportFrequency.HIGH
+    assert loaded.last_game_mode is GameMode.COACHING
+    assert loaded.bot_strength_level is StrengthLevel.UME
+    assert loaded.coach_strength_level is StrengthLevel.MATSU
+    assert loaded.last_human_turn is Turn.SENTE
+    assert store.resolve_last_human_turn() is Turn.SENTE
+
+
+@pytest.mark.parametrize(
+    "raw_turn",
+    ["sideways", "", 123, True, None, ["gote"]],
+)
+def test_coaching_settings_invalid_last_human_turn_falls_back_to_sente(
+    tmp_path: Path,
+    raw_turn: object,
+) -> None:
+    """`last_human_turn` の未知値・型不正時は先手へフォールバックし正常項目は維持すること."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    payload = {
+        "schema_version": 1,
+        "support_frequency": "low",
+        "last_game_mode": "coaching",
+        "bot_strength_level": "matsu",
+        "coach_strength_level": "matsu",
+        "last_human_turn": raw_turn,
+    }
+    store.settings_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    loaded = store.load()
+    assert loaded.last_human_turn is Turn.SENTE
+    assert loaded.support_frequency is SupportFrequency.LOW
+    assert loaded.last_game_mode is GameMode.COACHING
+    assert loaded.bot_strength_level is StrengthLevel.MATSU
+
+
+@pytest.mark.parametrize(
+    ("raw_turn", "expected"),
+    [
+        ("sente", Turn.SENTE),
+        ("SENTE", Turn.SENTE),
+        ("b", Turn.SENTE),
+        ("先手", Turn.SENTE),
+        ("gote", Turn.GOTE),
+        (" Gote ", Turn.GOTE),
+        ("w", Turn.GOTE),
+        ("後手", Turn.GOTE),
+    ],
+)
+def test_coaching_settings_normalizes_last_human_turn_aliases(
+    tmp_path: Path,
+    raw_turn: str,
+    expected: Turn,
+) -> None:
+    """`last_human_turn` の別表記が安全に `Turn` へ正規化されること."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    payload = {"schema_version": 1, "last_human_turn": raw_turn}
+    store.settings_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    assert store.load().last_human_turn is expected
+
+
+def test_game_service_persists_last_human_turn_across_start_and_frequency_change(
+    tmp_path: Path,
+) -> None:
+    """`start_new_game` での手番永続化と `set_support_frequency` 時の保持を検証する."""
+    store = CoachingSettingsStore(base_dir=tmp_path)
+    svc = GameApplicationService(
+        coaching_settings_store=store,
+        auto_start_bot=False,
+    )
+    try:
+        assert svc.get_coaching_settings().last_human_turn is Turn.SENTE
+        svc.start_new_game(
+            human_turn=Turn.GOTE,
+            game_mode=GameMode.NORMAL,
+            support_frequency=SupportFrequency.NORMAL,
+            strength_level=StrengthLevel.TAKE,
+        )
+        assert store.resolve_last_human_turn() is Turn.GOTE
+        assert svc.get_coaching_settings().last_human_turn is Turn.GOTE
+
+        # サポート頻度のみ変更しても last_human_turn が上書き消失しないこと
+        svc.set_support_frequency(SupportFrequency.HIGH)
+        assert store.resolve_last_human_turn() is Turn.GOTE
+        assert store.resolve_support_frequency() is SupportFrequency.HIGH
+    finally:
+        svc.shutdown()
