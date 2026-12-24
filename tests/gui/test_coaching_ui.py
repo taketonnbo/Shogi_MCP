@@ -1295,3 +1295,105 @@ def test_home_start_summary_and_quick_start_chip_helpers() -> None:
         for forbidden in ("プリセット", "おすすめ", "推奨", "初心者向け", "ロールプレイ"):
             assert forbidden not in text
         assert custom.instruction_prompt not in text
+
+
+def test_home_wizard_quick_start_persona_consistency_cancel_and_stepper_reset(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """即開始チップのキャラ単一情報源・破棄キャンセル保護・ステッパー制御・復帰重複解消を検証."""
+    from shogi_mcp.gui import ShogiMainWindow
+
+    store = CoachingSettingsStore(base_dir=tmp_path / "wizard_cfg")
+    store.save(
+        CoachingSettings(
+            support_frequency=SupportFrequency.LOW,
+            last_game_mode=GameMode.COACHING,
+            bot_strength_level=StrengthLevel.MATSU,
+            last_human_turn=Turn.GOTE,
+        )
+    )
+    service = GameApplicationService(
+        initial_persona=get_preset_persona(PERSONA_ID_ALICE),
+        coaching_settings_store=store,
+    )
+    confirm_answers: list[bool] = []
+    window = ShogiMainWindow(
+        service,
+        confirm_callback=lambda _p, _t, _m: confirm_answers.pop(0),
+    )
+    qtbot.addWidget(window)
+    window.show()
+    try:
+        hv = window.home_view
+        # 起動直後はモードカードと即開始チップのモード参照元が一致
+        assert hv.last_start_config.game_mode is hv.selected_game_mode
+        assert hv.current_step == 0
+        assert hv.step_mode_button.isEnabled()
+        assert not hv.step_persona_button.isEnabled()
+        assert not hv.step_confirm_button.isEnabled()
+        assert "アリス" in hv.quick_start_summary_label.text()
+
+        # Step 1 -> 2 -> 3 到達・戻り・再前進・reset_progress による未到達化
+        qtbot.mouseClick(hv.normal_mode_card, Qt.MouseButton.LeftButton)
+        assert hv.current_step == 1
+        assert hv.step_persona_button.isEnabled()
+        assert not hv.step_confirm_button.isEnabled()
+        qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
+        assert hv.current_step == 2
+        assert hv.step_confirm_button.isEnabled()
+        qtbot.mouseClick(hv.step_mode_button, Qt.MouseButton.LeftButton)
+        assert hv.current_step == 0
+        assert hv.step_confirm_button.isEnabled()
+        hv.go_to_step(0, reset_progress=True)
+        assert not hv.step_persona_button.isEnabled()
+        assert not hv.step_confirm_button.isEnabled()
+
+        # 1 局目開始（アリス・通常対局・先手）
+        hv.set_selected_turn(Turn.SENTE)
+        hv.go_to_step(2)
+        qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+        service.apply_move(Participant.HUMAN, "7g7f")
+        in_progress_sfen = service.get_snapshot().sfen
+        qtbot.waitUntil(lambda: "1手目" in window.move_info_label.text(), timeout=3000)
+
+        # ホーム復帰時は Step 1 へ戻り、復帰ストリップ見出しとボタンで summary が重複しない
+        qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        assert hv.current_step == 0
+        assert hv.active_game_strip.isVisible()
+        assert "1手目" in hv.resume_game_button.text()
+        assert "1手目" not in hv.active_game_strip_label.text()
+        assert "アリス" in hv.quick_start_summary_label.text()
+
+        # Step 2 でセバスチャンへ変更して Step 1 へ戻ると即開始チップも即座に一致
+        qtbot.mouseClick(hv.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(
+            hv.persona_selector.persona_buttons[PERSONA_ID_SEBASTIAN],
+            Qt.MouseButton.LeftButton,
+        )
+        qtbot.mouseClick(hv.step_mode_button, Qt.MouseButton.LeftButton)
+        assert "セバスチャン" in hv.quick_start_summary_label.text()
+        assert "セバスチャン" in hv.quick_start_chip_text
+        assert "アリス" not in hv.quick_start_summary_label.text()
+
+        # 進行中対局がある状態で即開始→キャンセル時は完全非破壊
+        before_chip = hv.quick_start_chip_text
+        confirm_answers.append(False)
+        qtbot.mouseClick(hv.quick_start_button, Qt.MouseButton.LeftButton)
+        assert window.is_home_view_active
+        assert service.get_snapshot().sfen == in_progress_sfen
+        assert hv.quick_start_chip_text == before_chip
+
+        # 承認して即開始するとチップ表示と同じセバスチャンで対局開始される
+        confirm_answers.append(True)
+        qtbot.mouseClick(hv.quick_start_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+        started = service.get_snapshot()
+        assert started.agent_persona.persona_id == PERSONA_ID_SEBASTIAN
+        assert started.game_mode is hv.last_start_config.game_mode
+        assert started.human_turn is hv.last_start_config.human_turn
+        assert started.strength_level is hv.last_start_config.strength_level
+        assert started.support_frequency is hv.last_start_config.support_frequency
+    finally:
+        window.close()
