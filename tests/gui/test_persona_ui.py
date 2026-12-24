@@ -187,14 +187,20 @@ def test_custom_standing_image_picker_and_persistence_roundtrip(
     selector._image_file_picker = lambda _parent: str(sample_path)
     selector._crop_dialog_runner = fake_crop_runner
 
-    # カスタムを選択して名前・紹介文・立ち絵を設定
+    # カスタムを選択して編集ダイアログで名前・紹介文・立ち絵を設定・保存
+    window.home_view.go_to_step(1)
     qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
-    selector.custom_name_edit.setText("将棋の魔女")
-    selector.custom_profile_edit.setPlainText("不思議な言い回しでヒントをくれる魔女。")
-    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+    dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(dlg)
+    dlg.name_edit.setText("将棋の魔女")
+    dlg.profile_edit.setPlainText("不思議な言い回しでヒントをくれる魔女。")
+    qtbot.mouseClick(dlg.select_standing_button, Qt.MouseButton.LeftButton)
 
     assert len(crop_invocations) == 1
-    assert selector.adjust_crop_button.isEnabled()
+    assert dlg.adjust_crop_button.isEnabled()
+    qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+    selector._asset_loader.clear_cache()
+    selector.set_settings(dlg.result_settings, emit=True)
 
     # サービスおよび永続化ストアへ即時反映されていること
     active = service.get_persona()
@@ -213,15 +219,23 @@ def test_custom_standing_image_picker_and_persistence_roundtrip(
     restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
     qtbot.addWidget(restarted_window)
     assert restarted_window.persona_settings.selected_persona_id == PERSONA_ID_CUSTOM
-    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == "将棋の魔女"
-    assert restarted_window.home_view.persona_selector.adjust_crop_button.isEnabled()
+    assert (
+        restarted_window.home_view.persona_selector.gallery_custom_name_label.text() == "将棋の魔女"
+    )
+    restarted_dlg = restarted_window.home_view.persona_selector.create_custom_persona_dialog()
+    qtbot.addWidget(restarted_dlg)
+    assert restarted_dlg.name_edit.text() == "将棋の魔女"
+    assert restarted_dlg.adjust_crop_button.isEnabled()
 
     # 破損・読込不可ファイル選択時は既存画像を破壊せずエラーを表示する
     bad_file = tmp_path / "broken.png"
     bad_file.write_bytes(b"not-a-valid-png")
     selector._image_file_picker = lambda _parent: str(bad_file)
-    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
-    assert selector.custom_error_label.isVisible()
+    bad_dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(bad_dlg)
+    bad_dlg.show()
+    qtbot.mouseClick(bad_dlg.select_standing_button, Qt.MouseButton.LeftButton)
+    assert bad_dlg.error_label.isVisible()
     assert selector.settings.custom.standing_image_path == active.standing_image_path
 
 
@@ -289,29 +303,34 @@ def test_custom_text_editing_survives_bridge_echo_and_empty_name_restarts(
     qtbot.addWidget(window)
     window.show()
 
+    window.home_view.go_to_step(1)
     selector = window.home_view.persona_selector
     qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
 
-    # 名前を入力したあと空欄へ戻してもイベントループ処理後に空欄のまま保たれること
-    selector.custom_name_edit.setText("一時名")
+    # 編集ダイアログ内で名前を空欄化し、紹介文へ末尾改行を入力して保存しても保持されること
+    dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(dlg)
+    dlg.name_edit.setText("一時名")
     qtbot.wait(30)
-    selector.custom_name_edit.clear()
+    dlg.name_edit.clear()
     qtbot.wait(30)
-    assert selector.custom_name_edit.text() == ""
+    assert dlg.name_edit.text() == ""
 
-    # 紹介文へ末尾改行を入力してもエコーバックで改行が消去されないこと
-    selector.custom_profile_edit.setPlainText("1行目\n")
+    dlg.profile_edit.setPlainText("1行目\n")
     qtbot.wait(30)
-    assert selector.custom_profile_edit.toPlainText() == "1行目\n"
+    assert dlg.profile_edit.toPlainText() == "1行目\n"
+    qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+    selector.set_settings(dlg.result_settings, emit=True)
+    qtbot.wait(30)
 
     # 空名のまま再起動相当の復元を行っても "カスタムキャラクター" で入力欄が上書きされないこと
     restarted_service = GameApplicationService(initial_persona=store.resolve_active_persona())
     restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
     qtbot.addWidget(restarted_window)
-    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == ""
-    assert (
-        restarted_window.home_view.persona_selector.custom_profile_edit.toPlainText() == "1行目\n"
-    )
+    restarted_dlg = restarted_window.home_view.persona_selector.create_custom_persona_dialog()
+    qtbot.addWidget(restarted_dlg)
+    assert restarted_dlg.name_edit.text() == ""
+    assert restarted_dlg.profile_edit.toPlainText() == "1行目\n"
 
 
 def test_new_game_dialog_cancel_preserves_disk_images_and_readjust_crop_works(

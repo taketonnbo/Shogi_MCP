@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from shogi_mcp.application import (
     PERSONA_ID_ALICE,
@@ -210,27 +210,45 @@ def test_home_view_equal_two_choice_mode_cards_without_bias_badges(qtbot: Any) -
     qtbot.addWidget(home)
     home.show()
 
-    normal_text = home.normal_mode_card.text()
-    coaching_text = home.coaching_mode_card.text()
+    normal_text = " ".join(
+        [
+            home.normal_mode_card.text(),
+            home.normal_mode_card.accessibleName(),
+            *(lbl.text() for lbl in home.normal_mode_card.findChildren(QLabel)),
+        ]
+    )
+    coaching_text = " ".join(
+        [
+            home.coaching_mode_card.text(),
+            home.coaching_mode_card.accessibleName(),
+            *(lbl.text() for lbl in home.coaching_mode_card.findChildren(QLabel)),
+        ]
+    )
     assert "通常対局" in normal_text
     assert "コーチングモード" in coaching_text
     for forbidden in _FORBIDDEN_MODE_BADGE_WORDS:
         assert forbidden not in normal_text
         assert forbidden not in coaching_text
 
-    # 初期状態は通常対局（サポート頻度セクション非表示）
+    # 初期状態は Step 1・通常対局（サポート頻度セクション非表示）
+    assert home.current_step == 0
     assert _current_mode(home) is GameMode.NORMAL
     assert home.normal_mode_card.property("selected") == "true"
     assert home.coaching_mode_card.property("selected") == "false"
     assert not home.support_frequency_section.isVisible()
 
-    # コーチングモード選択で見出しと頻度選択が切り替わる
+    # コーチングモード選択で Step 2 へ自動遷移し、見出しが切り替わる
     qtbot.mouseClick(home.coaching_mode_card, Qt.MouseButton.LeftButton)
+    assert home.current_step == 1
     assert _current_mode(home) is GameMode.COACHING
     assert home.coaching_mode_card.property("selected") == "true"
     assert home.normal_mode_card.property("selected") == "false"
-    assert home.support_frequency_section.isVisible()
     assert "コーチ" in home.persona_heading.text()
+
+    # Step 3 へ進むと強さ・サポート頻度・後手カードが表示される
+    qtbot.mouseClick(home.next_to_confirm_button, Qt.MouseButton.LeftButton)
+    assert home.current_step == 2
+    assert home.support_frequency_section.isVisible()
     assert "BOT" in home.strength_heading.text()
     assert "BOT" in home.gote_card.text()
 
