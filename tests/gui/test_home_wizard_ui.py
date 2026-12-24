@@ -536,6 +536,22 @@ def test_wizard_fits_without_scrollbars_or_clipping(
                     hv.next_to_confirm_button,
                     *hv.persona_selector.persona_buttons.values(),
                 )
+                hero = hv.persona_selector.hero_standing_label
+                assert hero is not None and hero.isVisible()
+                assert hero.width() == 270 and hero.height() == 360
+                # 全ギャラリーカードでアイコンと名前が絶対に重ならないことを幾何検証
+                for pid, btn in hv.persona_selector.persona_buttons.items():
+                    avatar = hv.persona_selector._gallery_avatar_labels[pid]
+                    name = hv.persona_selector._gallery_name_labels[pid]
+                    avatar_rect = avatar.geometry()
+                    name_rect = name.geometry()
+                    assert not avatar_rect.intersects(name_rect), (
+                        f"アイコンと名前が重複: pid={pid}, size={size}, "
+                        f"avatar={avatar_rect}, name={name_rect}, btn={btn.rect()}"
+                    )
+                    assert btn.rect().contains(name_rect.topLeft()) and btn.rect().contains(
+                        name_rect.bottomRight()
+                    ), f"名前ラベル見切れ: pid={pid}, name={name_rect}, btn={btn.rect()}"
             else:
                 step3_targets: list[QPushButton] = [
                     hv.sente_card,
