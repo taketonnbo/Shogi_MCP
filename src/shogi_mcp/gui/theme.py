@@ -118,6 +118,14 @@ THEME_TOKENS: dict[str, str] = {
     "persona-avatar-ring-hover": "#2E7D5B",
     "persona-placeholder-bg": "#EFEAE0",
     "persona-placeholder-fg": "#5E6269",
+    "expression-normal-ring": "#CFC5B4",
+    "expression-smug-ring": "#C99A2E",
+    "expression-smug-badge-bg": "#C99A2E",
+    "expression-surprised-ring": "#2E5B88",
+    "expression-surprised-badge-bg": "#2E5B88",
+    "expression-frustrated-ring": "#B83227",
+    "expression-frustrated-badge-bg": "#B83227",
+    "expression-badge-fg": "#FFFFFF",
     "crop-canvas-bg": "#262A30",
     "crop-guide-ring": "#FFFFFF",
     # 王手カットイン演出（案B: 和紙巻物・墨筆一閃型）
@@ -175,6 +183,39 @@ _OVERLAY_ROLE_TOKEN_MAP: dict[str, tuple[str, str, str]] = {
     "danger": ("overlay-danger", "overlay-danger-soft", "overlay-danger-stroke"),
     "chance": ("overlay-chance", "overlay-chance-soft", "overlay-chance-stroke"),
 }
+
+
+_EXPRESSION_RING_TOKEN_MAP: dict[str, str] = {
+    "normal": "expression-normal-ring",
+    "smug": "expression-smug-ring",
+    "surprised": "expression-surprised-ring",
+    "frustrated": "expression-frustrated-ring",
+}
+
+_EXPRESSION_BADGE_BG_TOKEN_MAP: dict[str, str] = {
+    "smug": "expression-smug-badge-bg",
+    "surprised": "expression-surprised-badge-bg",
+    "frustrated": "expression-frustrated-badge-bg",
+}
+
+
+def expression_ring_token(expression: object) -> str:
+    """表情種別に対応する丸形アイコンのリング枠色セマンティックトークン名を返す."""
+    raw = getattr(expression, "value", expression)
+    if isinstance(raw, str):
+        return _EXPRESSION_RING_TOKEN_MAP.get(
+            raw.strip().lower(),
+            _EXPRESSION_RING_TOKEN_MAP["normal"],
+        )
+    return _EXPRESSION_RING_TOKEN_MAP["normal"]
+
+
+def expression_badge_bg_token(expression: object) -> str | None:
+    """表情種別に対応するバッジ背景トークン名を返す（normal 等は非表示のため None）."""
+    raw = getattr(expression, "value", expression)
+    if isinstance(raw, str):
+        return _EXPRESSION_BADGE_BG_TOKEN_MAP.get(raw.strip().lower())
+    return None
 
 
 def overlay_role_tokens(role: str) -> tuple[str, str, str]:
@@ -1213,6 +1254,18 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="personaAvatar"][avatarSize="large"] {{
         border-radius: 38px;
     }}
+    QPushButton[btnRole="personaAvatar"][expression="normal"] {{
+        border-color: {t["expression-normal-ring"]};
+    }}
+    QPushButton[btnRole="personaAvatar"][expression="smug"] {{
+        border-color: {t["expression-smug-ring"]};
+    }}
+    QPushButton[btnRole="personaAvatar"][expression="surprised"] {{
+        border-color: {t["expression-surprised-ring"]};
+    }}
+    QPushButton[btnRole="personaAvatar"][expression="frustrated"] {{
+        border-color: {t["expression-frustrated-ring"]};
+    }}
     QPushButton[btnRole="personaAvatar"]:hover {{
         background-color: {t["accent-primary-soft"]};
         border: 2px solid {t["persona-avatar-ring-hover"]};
@@ -1251,9 +1304,21 @@ def build_app_stylesheet() -> str:
 
     QPushButton[btnRole="komadaiAvatar"] {{
         background-color: transparent;
-        border: 1px solid {t["komadai-border"]};
+        border: 1.5px solid {t["expression-normal-ring"]};
         border-radius: 12px;
         padding: 0px;
+    }}
+    QPushButton[btnRole="komadaiAvatar"][expression="normal"] {{
+        border-color: {t["expression-normal-ring"]};
+    }}
+    QPushButton[btnRole="komadaiAvatar"][expression="smug"] {{
+        border-color: {t["expression-smug-ring"]};
+    }}
+    QPushButton[btnRole="komadaiAvatar"][expression="surprised"] {{
+        border-color: {t["expression-surprised-ring"]};
+    }}
+    QPushButton[btnRole="komadaiAvatar"][expression="frustrated"] {{
+        border-color: {t["expression-frustrated-ring"]};
     }}
     QPushButton[btnRole="komadaiAvatar"]:hover {{
         background-color: {t["accent-primary-soft"]};
