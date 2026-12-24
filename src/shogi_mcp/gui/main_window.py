@@ -1498,12 +1498,15 @@ class ShogiMainWindow(QMainWindow):
         persona: AgentPersona,
         expression: PersonaExpression,
     ) -> None:
-        """相手駒台のミニ丸形アイコン（20px 固定）を最新 AI 表情へ同期更新する."""
+        """相手駒台ミニアイコン（20px・顔寄りズーム＋枠色のみ）を最新 AI 表情へ同期する."""
         self.agent_captured_widget.set_persona_avatar(
             self._persona_asset_loader.load_avatar_pixmap(
                 persona,
                 diameter=20,
                 expression=expression,
+                face_zoom=True,
+                expression_ring=False,
+                show_expression_badge=False,
             ),
             tooltip=f"{persona.display_name} のプロフィールを表示",
             expression=expression.value,
