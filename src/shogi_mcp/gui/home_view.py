@@ -254,7 +254,7 @@ class HomeView(QWidget):
         self.home_card = QFrame(body_container)
         self.home_card.setProperty("panelRole", "homeCard")
         self.home_card.setMinimumWidth(560)
-        self.home_card.setMaximumWidth(860)
+        self.home_card.setMaximumWidth(980)
         card_layout = QVBoxLayout(self.home_card)
         card_layout.setContentsMargins(24, 16, 24, 16)
         card_layout.setSpacing(12)
@@ -443,7 +443,7 @@ class HomeView(QWidget):
         self.step_persona_page = QWidget(self.wizard_stack)
         step2_layout = QVBoxLayout(self.step_persona_page)
         step2_layout.setContentsMargins(0, 2, 0, 0)
-        step2_layout.setSpacing(10)
+        step2_layout.setSpacing(8)
 
         persona_header_col = QVBoxLayout()
         persona_header_col.setSpacing(2)
@@ -452,7 +452,7 @@ class HomeView(QWidget):
         persona_header_col.addWidget(self.persona_heading)
 
         self.persona_subtitle_label = QLabel(
-            "対話するキャラクターを選べます。声色の試し聴きやカスタム作成も可能です。",
+            "アイコンをクリックすると左の立ち絵が切り替わります。試し聴きやカスタム作成も可能です。",
             self.step_persona_page,
         )
         self.persona_subtitle_label.setProperty("labelRole", "muted")
@@ -624,7 +624,7 @@ class HomeView(QWidget):
 
         self.wizard_stack.addWidget(self.step_confirm_page)
 
-        center_row.addWidget(self.home_card)
+        center_row.addWidget(self.home_card, 100)
         center_row.addStretch(1)
         body_outer.addLayout(center_row)
         body_outer.addStretch(1)
@@ -815,9 +815,11 @@ class HomeView(QWidget):
         self.support_frequency_section.setVisible(is_coaching)
         self.persona_heading.setText("隣のコーチを選択" if is_coaching else "対局相手を選択")
         self.persona_subtitle_label.setText(
-            "対局中に隣で助言してくれるコーチを選べます。声色の試し聴きやカスタム作成も可能です。"
+            "アイコンをクリックすると左の立ち絵が切り替わります。"
+            "隣で助言してくれるコーチを選べます。"
             if is_coaching
-            else "対話するキャラクターを選べます。声色の試し聴きやカスタム作成も可能です。"
+            else "アイコンをクリックすると左の立ち絵が切り替わります。"
+            "試し聴きやカスタム作成も可能です。"
         )
         self.strength_heading.setText(
             "対戦相手 BOT の強さを選択" if is_coaching else "AI の強さを選択"

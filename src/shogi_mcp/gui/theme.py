@@ -1918,7 +1918,7 @@ def build_app_stylesheet() -> str:
         color: {t["text-primary"]};
         border: 1px solid {t["border-default"]};
         border-radius: 12px;
-        padding: 10px 8px;
+        padding: 4px 4px;
     }}
     QPushButton[btnRole="personaGalleryCard"]:hover {{
         background-color: {t["persona-card-hover"]};
@@ -1931,7 +1931,7 @@ def build_app_stylesheet() -> str:
         background-color: {t["persona-card-selected-bg"]};
         color: {t["status-connected-text"]};
         border: 2px solid {t["accent-primary"]};
-        padding: 9px 7px;
+        padding: 3px 3px;
     }}
     QPushButton[btnRole="personaGalleryCard"][selected="true"]:hover {{
         background-color: {t["persona-card-selected-hover"]};
@@ -1956,6 +1956,31 @@ def build_app_stylesheet() -> str:
     }}
     QLabel[labelRole="personaGalleryName"][selected="true"] {{
         color: {t["status-connected-text"]};
+    }}
+
+    /* 主役立ち絵パネル（左カラム） */
+    QFrame[panelRole="personaHeroPanel"] {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+            stop:0 {t["surface-elevated"]}, stop:1 {t["surface-subtle"]});
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 14px;
+    }}
+    QLabel[labelRole="personaHeroStanding"] {{
+        background-color: {t["surface-elevated"]};
+        border: 2px solid {t["cutin-gold"]};
+        border-radius: 12px;
+    }}
+    QLabel[labelRole="personaHeroName"] {{
+        color: {t["text-primary"]};
+        font-size: 17px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="personaHeroSubtitle"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
     }}
 
     QLabel[labelRole="personaGalleryTagline"] {{

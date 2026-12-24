@@ -84,9 +84,9 @@ _GALLERY_TAGLINES: dict[str, str] = {
     PERSONA_ID_DEFAULT: "キャラ設定なし",
 }
 
-_GALLERY_ICON_PX = 56
-_GALLERY_THUMB_SIZE = QSize(108, 144)
-_GALLERY_CUSTOM_THUMB_SIZE = QSize(88, 118)
+_GALLERY_ICON_PX = 50
+_GALLERY_THUMB_SIZE = QSize(270, 360)
+_GALLERY_CUSTOM_THUMB_SIZE = QSize(270, 360)
 _VOICE_LABEL_MAP: dict[str, str] = {
     option.voice_id: option.label for option in JAPANESE_VOICE_OPTIONS
 }
@@ -134,32 +134,73 @@ class PersonaSelectorWidget(QWidget):
         self._gallery_avatar_labels: dict[str, QLabel] = {}
         self._gallery_name_labels: dict[str, QLabel] = {}
         self._gallery_tagline_labels: dict[str, QLabel] = {}
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(12 if gallery else 10)
-
-        # 上部: 5 択キャラクター選択カード行
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(10 if gallery else 8)
         self.persona_buttons: dict[str, QPushButton] = {}
+        self.hero_panel: QFrame | None = None
+        self.hero_standing_label: QLabel | None = None
+        self.hero_subtitle_label: QLabel | None = None
+        self.hero_name_label: QLabel | None = None
+
         if gallery:
+            # 案2: 左右 2 カラム・主役立ち絵型（左: 大型立ち絵、右: 5 択アイコン＋プロフィール）
+            gallery_row = QHBoxLayout(self)
+            gallery_row.setContentsMargins(0, 0, 0, 0)
+            gallery_row.setSpacing(18)
+
+            self.hero_panel = QFrame(self)
+            self.hero_panel.setProperty("panelRole", "personaHeroPanel")
+            hero_layout = QVBoxLayout(self.hero_panel)
+            hero_layout.setContentsMargins(14, 14, 14, 12)
+            hero_layout.setSpacing(8)
+            hero_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            self._info_thumb_size = _GALLERY_THUMB_SIZE
+            self._custom_thumb_size = _GALLERY_CUSTOM_THUMB_SIZE
+            self.hero_standing_label = QLabel(self.hero_panel)
+            self.hero_standing_label.setProperty("labelRole", "personaHeroStanding")
+            self.hero_standing_label.setFixedSize(_GALLERY_THUMB_SIZE)
+            self.hero_standing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hero_layout.addWidget(self.hero_standing_label, 0, Qt.AlignmentFlag.AlignHCenter)
+
+            hero_caption_col = QVBoxLayout()
+            hero_caption_col.setSpacing(2)
+            self.hero_subtitle_label = QLabel("", self.hero_panel)
+            self.hero_subtitle_label.setProperty("labelRole", "personaHeroSubtitle")
+            self.hero_subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.hero_subtitle_label.setWordWrap(True)
+            hero_caption_col.addWidget(self.hero_subtitle_label)
+
+            self.hero_name_label = QLabel("", self.hero_panel)
+            self.hero_name_label.setProperty("labelRole", "personaHeroName")
+            self.hero_name_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.hero_name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hero_caption_col.addWidget(self.hero_name_label)
+            hero_layout.addLayout(hero_caption_col)
+
+            gallery_row.addWidget(self.hero_panel, 0, Qt.AlignmentFlag.AlignTop)
+
+            right_col = QVBoxLayout()
+            right_col.setContentsMargins(0, 0, 0, 0)
+            right_col.setSpacing(12)
+
+            cards_row = QHBoxLayout()
+            cards_row.setSpacing(6)
             for pid in ALL_PERSONA_IDS:
                 btn = QPushButton("", self)
                 btn.setProperty("btnRole", "personaGalleryCard")
                 btn.setProperty("selected", "false")
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn.setMinimumHeight(118)
+                btn.setMinimumHeight(94)
                 btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 short_label = _CARD_SHORT_LABELS[pid]
                 tagline = _GALLERY_TAGLINES[pid]
                 btn.setAccessibleName(f"{short_label}（{tagline}）")
                 btn.setToolTip(f"{short_label} — {tagline}")
 
+                # アイコンと名前が絶対に重ならないよう上詰め・肩書きは左主役パネルへ分離
                 card_layout = QVBoxLayout(btn)
-                card_layout.setContentsMargins(6, 10, 6, 8)
-                card_layout.setSpacing(5)
-                card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                card_layout.setContentsMargins(2, 8, 2, 6)
+                card_layout.setSpacing(6)
+                card_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
 
                 avatar_lbl = QLabel(btn)
                 avatar_lbl.setFixedSize(_GALLERY_ICON_PX, _GALLERY_ICON_PX)
@@ -171,16 +212,10 @@ class PersonaSelectorWidget(QWidget):
                 name_lbl.setProperty("labelRole", "personaGalleryName")
                 name_lbl.setProperty("selected", "false")
                 name_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                name_lbl.setWordWrap(False)
+                name_lbl.setMinimumHeight(20)
                 name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                card_layout.addWidget(name_lbl)
-
-                tagline_lbl = QLabel(tagline, btn)
-                tagline_lbl.setProperty("labelRole", "personaGalleryTagline")
-                tagline_lbl.setProperty("selected", "false")
-                tagline_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                tagline_lbl.setWordWrap(True)
-                tagline_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                card_layout.addWidget(tagline_lbl)
+                card_layout.addWidget(name_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
                 btn.clicked.connect(
                     lambda _checked=False, target=pid: self.select_persona_id(target)
@@ -189,98 +224,63 @@ class PersonaSelectorWidget(QWidget):
                 self.persona_buttons[pid] = btn
                 self._gallery_avatar_labels[pid] = avatar_lbl
                 self._gallery_name_labels[pid] = name_lbl
-                self._gallery_tagline_labels[pid] = tagline_lbl
-        else:
-            icon_px = 36 if compact else 42
-            for pid in ALL_PERSONA_IDS:
-                btn = QPushButton(_CARD_SHORT_LABELS[pid], self)
-                btn.setProperty("btnRole", "personaCard")
-                btn.setProperty("selected", "false")
-                btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn.setIconSize(QSize(icon_px, icon_px))
-                btn.setMinimumHeight(54 if compact else 60)
-                btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                btn.clicked.connect(
-                    lambda _checked=False, target=pid: self.select_persona_id(target)
-                )
-                cards_row.addWidget(btn, 1)
-                self.persona_buttons[pid] = btn
-        root.addLayout(cards_row)
+            right_col.addLayout(cards_row)
 
-        # 下部: 詳細パネル（通常キャラ紹介表示 / カスタム編集パネルまたはギャラリー要約）
-        self.detail_frame = QFrame(self)
-        self.detail_frame.setProperty("panelRole", "personaDetail")
-        detail_outer = QVBoxLayout(self.detail_frame)
-        detail_outer.setContentsMargins(14, 12, 14, 12)
-        detail_outer.setSpacing(0)
+            # 右下: 詳細パネル（通常キャラ紹介 / カスタム要約＋編集ボタン）
+            self.detail_frame = QFrame(self)
+            self.detail_frame.setProperty("panelRole", "personaDetail")
+            detail_outer = QVBoxLayout(self.detail_frame)
+            detail_outer.setContentsMargins(18, 16, 18, 16)
+            detail_outer.setSpacing(0)
 
-        self.detail_stack = QStackedWidget(self.detail_frame)
-        detail_outer.addWidget(self.detail_stack)
+            self.detail_stack = QStackedWidget(self.detail_frame)
+            detail_outer.addWidget(self.detail_stack)
 
-        # Page 0: アリス・セバスチャン・かなで・標準の立ち絵サムネイル＋キャラクター紹介文
-        self.info_page = QWidget(self.detail_stack)
-        info_row = QHBoxLayout(self.info_page)
-        info_row.setContentsMargins(0, 0, 0, 0)
-        info_row.setSpacing(16 if gallery else 14)
+            self.standing_preview_label = self.hero_standing_label
+            self.custom_standing_label = self.hero_standing_label
 
-        if gallery:
-            self._info_thumb_size = _GALLERY_THUMB_SIZE
-        else:
-            thumb_w = 78 if compact else 96
-            thumb_h = 104 if compact else 128
-            self._info_thumb_size = QSize(thumb_w, thumb_h)
-        self.standing_preview_label = QLabel(self.info_page)
-        self.standing_preview_label.setFixedSize(self._info_thumb_size)
-        self.standing_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        info_row.addWidget(self.standing_preview_label, 0, Qt.AlignmentFlag.AlignTop)
+            # Page 0: 通常キャラ・標準の紹介カード
+            self.info_page = QWidget(self.detail_stack)
+            info_text_col = QVBoxLayout(self.info_page)
+            info_text_col.setContentsMargins(0, 0, 0, 0)
+            info_text_col.setSpacing(10)
 
-        info_text_col = QVBoxLayout()
-        info_text_col.setSpacing(6 if gallery else 5)
-        name_row = QHBoxLayout()
-        name_row.setSpacing(8)
+            info_name_row = QHBoxLayout()
+            info_name_row.setSpacing(10)
+            self.detail_name_label = QLabel("", self.info_page)
+            self.detail_name_label.setProperty("labelRole", "personaName")
+            info_name_row.addWidget(self.detail_name_label)
 
-        self.detail_name_label = QLabel("", self.info_page)
-        self.detail_name_label.setProperty("labelRole", "personaName")
-        name_row.addWidget(self.detail_name_label)
+            self.detail_subtitle_label = QLabel("", self.info_page)
+            self.detail_subtitle_label.setProperty("labelRole", "personaSubtitle")
+            info_name_row.addWidget(self.detail_subtitle_label)
+            info_name_row.addStretch(1)
 
-        self.detail_subtitle_label = QLabel("", self.info_page)
-        self.detail_subtitle_label.setProperty("labelRole", "personaSubtitle")
-        name_row.addWidget(self.detail_subtitle_label)
-        name_row.addStretch(1)
-
-        if gallery:
             self.info_preview_voice_button = QPushButton("ボイス試し聴き", self.info_page)
             self.info_preview_voice_button.setProperty("btnRole", "ghost")
+            self.info_preview_voice_button.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+            )
             self.info_preview_voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.info_preview_voice_button.clicked.connect(self._on_info_preview_voice_clicked)
-            name_row.addWidget(self.info_preview_voice_button)
-        info_text_col.addLayout(name_row)
+            info_name_row.addWidget(self.info_preview_voice_button)
+            info_text_col.addLayout(info_name_row)
 
-        self.detail_profile_label = QLabel("", self.info_page)
-        self.detail_profile_label.setProperty("labelRole", "personaProfile")
-        self.detail_profile_label.setWordWrap(True)
-        self.detail_profile_label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-        )
-        info_text_col.addWidget(self.detail_profile_label, 1)
-        info_row.addLayout(info_text_col, 1)
-        self.detail_stack.addWidget(self.info_page)
+            self.detail_profile_label = QLabel("", self.info_page)
+            self.detail_profile_label.setProperty("labelRole", "personaProfile")
+            self.detail_profile_label.setWordWrap(True)
+            self.detail_profile_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            )
+            info_text_col.addWidget(self.detail_profile_label, 1)
+            self.detail_stack.addWidget(self.info_page)
 
-        if gallery:
-            # Page 1 (gallery モード): コンパクトなカスタム詳細カード＋編集ダイアログ起動ボタン
+            # Page 1: コンパクトなカスタム要約カード＋編集ダイアログ起動ボタン
             self.gallery_custom_page = QWidget(self.detail_stack)
-            g_row = QHBoxLayout(self.gallery_custom_page)
-            g_row.setContentsMargins(0, 0, 0, 0)
-            g_row.setSpacing(16)
+            g_right = QVBoxLayout(self.gallery_custom_page)
+            g_right.setContentsMargins(0, 0, 0, 0)
+            g_right.setSpacing(10)
 
-            self._custom_thumb_size = _GALLERY_CUSTOM_THUMB_SIZE
-            self.custom_standing_label = QLabel(self.gallery_custom_page)
-            self.custom_standing_label.setFixedSize(self._custom_thumb_size)
-            self.custom_standing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            g_row.addWidget(self.custom_standing_label, 0, Qt.AlignmentFlag.AlignTop)
-
-            g_right = QVBoxLayout()
-            g_right.setSpacing(6)
             g_name_row = QHBoxLayout()
             g_name_row.setSpacing(10)
 
@@ -307,6 +307,9 @@ class PersonaSelectorWidget(QWidget):
             self.gallery_custom_profile_label.setProperty("labelRole", "personaProfile")
             self.gallery_custom_profile_label.setTextFormat(Qt.TextFormat.PlainText)
             self.gallery_custom_profile_label.setWordWrap(True)
+            self.gallery_custom_profile_label.setAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            )
             g_right.addWidget(self.gallery_custom_profile_label, 1)
 
             g_actions = QHBoxLayout()
@@ -332,125 +335,199 @@ class PersonaSelectorWidget(QWidget):
             g_actions.addWidget(self.gallery_custom_preview_voice_button)
             g_actions.addStretch(1)
             g_right.addLayout(g_actions)
-
-            g_row.addLayout(g_right, 1)
             self.detail_stack.addWidget(self.gallery_custom_page)
-        else:
-            # Page 1 (従来モード): カスタム編集パネル（埋め込み）
-            self.custom_page = QWidget(self.detail_stack)
-            custom_row = QHBoxLayout(self.custom_page)
-            custom_row.setContentsMargins(0, 0, 0, 0)
-            custom_row.setSpacing(14)
 
-            custom_left = QVBoxLayout()
-            custom_left.setSpacing(8)
-            preview_pair = QHBoxLayout()
-            preview_pair.setSpacing(8)
+            right_col.addWidget(self.detail_frame, 1)
+            gallery_row.addLayout(right_col, 1)
 
-            self._custom_thumb_size = QSize(72, 96) if compact else QSize(84, 112)
-            self.custom_standing_label = QLabel(self.custom_page)
-            self.custom_standing_label.setFixedSize(self._custom_thumb_size)
-            self.custom_standing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            preview_pair.addWidget(self.custom_standing_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.set_settings(self._settings, emit=False)
+            return
 
-            self.custom_avatar_label = QLabel(self.custom_page)
-            self.custom_avatar_label.setFixedSize(48, 48)
-            self.custom_avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            preview_pair.addWidget(self.custom_avatar_label, 0, Qt.AlignmentFlag.AlignVCenter)
-            custom_left.addLayout(preview_pair)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(10)
 
-            self.select_standing_button = QPushButton("立ち絵画像を選択…", self.custom_page)
-            self.select_standing_button.setProperty("btnRole", "secondary")
-            self.select_standing_button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.select_standing_button.clicked.connect(self._on_select_standing_clicked)
-            custom_left.addWidget(self.select_standing_button)
+        # 上部: 5 択キャラクター選択カード行
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(8)
+        icon_px = 36 if compact else 42
+        for pid in ALL_PERSONA_IDS:
+            btn = QPushButton(_CARD_SHORT_LABELS[pid], self)
+            btn.setProperty("btnRole", "personaCard")
+            btn.setProperty("selected", "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setIconSize(QSize(icon_px, icon_px))
+            btn.setMinimumHeight(54 if compact else 60)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(lambda _checked=False, target=pid: self.select_persona_id(target))
+            cards_row.addWidget(btn, 1)
+            self.persona_buttons[pid] = btn
+        root.addLayout(cards_row)
 
-            self.adjust_crop_button = QPushButton("アイコン位置を調整", self.custom_page)
-            self.adjust_crop_button.setProperty("btnRole", "ghost")
-            self.adjust_crop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.adjust_crop_button.clicked.connect(self._on_adjust_crop_clicked)
-            custom_left.addWidget(self.adjust_crop_button)
-            custom_left.addStretch(1)
-            custom_row.addLayout(custom_left)
+        # 下部: 詳細パネル（通常キャラ紹介表示 / カスタム編集パネル）
+        self.detail_frame = QFrame(self)
+        self.detail_frame.setProperty("panelRole", "personaDetail")
+        detail_outer = QVBoxLayout(self.detail_frame)
+        detail_outer.setContentsMargins(14, 12, 14, 12)
+        detail_outer.setSpacing(0)
 
-            custom_right = QVBoxLayout()
-            custom_right.setSpacing(6)
-            name_cap = QLabel("キャラクター名", self.custom_page)
-            name_cap.setProperty("labelRole", "cardCaption")
-            custom_right.addWidget(name_cap)
+        self.detail_stack = QStackedWidget(self.detail_frame)
+        detail_outer.addWidget(self.detail_stack)
 
-            self.custom_name_edit = QLineEdit(self.custom_page)
-            self.custom_name_edit.setPlaceholderText("例: 黒猫の師匠")
-            self.custom_name_edit.textChanged.connect(self._on_custom_text_edited)
-            custom_right.addWidget(self.custom_name_edit)
+        # Page 0: アリス・セバスチャン・かなで・標準の立ち絵サムネイル＋キャラクター紹介文
+        self.info_page = QWidget(self.detail_stack)
+        info_row = QHBoxLayout(self.info_page)
+        info_row.setContentsMargins(0, 0, 0, 0)
+        info_row.setSpacing(14)
 
-            profile_cap = QLabel("キャラクター設定・紹介文", self.custom_page)
-            profile_cap.setProperty("labelRole", "cardCaption")
-            custom_right.addWidget(profile_cap)
+        thumb_w = 78 if compact else 96
+        thumb_h = 104 if compact else 128
+        self._info_thumb_size = QSize(thumb_w, thumb_h)
+        self.standing_preview_label = QLabel(self.info_page)
+        self.standing_preview_label.setFixedSize(self._info_thumb_size)
+        self.standing_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        info_row.addWidget(self.standing_preview_label, 0, Qt.AlignmentFlag.AlignTop)
 
-            self.custom_profile_edit = QPlainTextEdit(self.custom_page)
-            self.custom_profile_edit.setPlaceholderText(
-                "性格・口調・背景などを自由に入力してください..."
-            )
-            self.custom_profile_edit.setMinimumHeight(70 if compact else 88)
-            self.custom_profile_edit.setMaximumHeight(96 if compact else 120)
-            self.custom_profile_edit.textChanged.connect(self._on_custom_text_edited)
-            custom_right.addWidget(self.custom_profile_edit, 1)
+        info_text_col = QVBoxLayout()
+        info_text_col.setSpacing(5)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
 
-            # ボイス設定行（日本語 5 ボイス選択・話速スライダー・試し聴き）
-            voice_cap = QLabel("声色・話速", self.custom_page)
-            voice_cap.setProperty("labelRole", "cardCaption")
-            custom_right.addWidget(voice_cap)
+        self.detail_name_label = QLabel("", self.info_page)
+        self.detail_name_label.setProperty("labelRole", "personaName")
+        name_row.addWidget(self.detail_name_label)
 
-            voice_row = QHBoxLayout()
-            voice_row.setSpacing(6)
-            self.custom_voice_combo = QComboBox(self.custom_page)
-            for option in JAPANESE_VOICE_OPTIONS:
-                self.custom_voice_combo.addItem(option.label, option.voice_id)
-            self.custom_voice_combo.currentIndexChanged.connect(self._on_custom_voice_changed)
-            voice_row.addWidget(self.custom_voice_combo, 1)
+        self.detail_subtitle_label = QLabel("", self.info_page)
+        self.detail_subtitle_label.setProperty("labelRole", "personaSubtitle")
+        name_row.addWidget(self.detail_subtitle_label)
+        name_row.addStretch(1)
+        info_text_col.addLayout(name_row)
 
-            self.preview_voice_button = QPushButton("試し聴き", self.custom_page)
-            self.preview_voice_button.setProperty("btnRole", "ghost")
-            self.preview_voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.preview_voice_button.clicked.connect(self._on_preview_voice_clicked)
-            voice_row.addWidget(self.preview_voice_button)
-            custom_right.addLayout(voice_row)
+        self.detail_profile_label = QLabel("", self.info_page)
+        self.detail_profile_label.setProperty("labelRole", "personaProfile")
+        self.detail_profile_label.setWordWrap(True)
+        self.detail_profile_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        info_text_col.addWidget(self.detail_profile_label, 1)
+        info_row.addLayout(info_text_col, 1)
+        self.detail_stack.addWidget(self.info_page)
 
-            speed_row = QHBoxLayout()
-            speed_row.setSpacing(6)
-            speed_label = QLabel("話速", self.custom_page)
-            speed_label.setProperty("labelRole", "cardCaption")
-            speed_row.addWidget(speed_label)
+        # Page 1 (従来モード): カスタム編集パネル（埋め込み）
+        self.custom_page = QWidget(self.detail_stack)
+        custom_row = QHBoxLayout(self.custom_page)
+        custom_row.setContentsMargins(0, 0, 0, 0)
+        custom_row.setSpacing(14)
 
-            self.custom_speed_slider = QSlider(Qt.Orientation.Horizontal, self.custom_page)
-            self.custom_speed_slider.setRange(
-                round(MIN_VOICE_SPEED * 100),
-                round(MAX_VOICE_SPEED * 100),
-            )
-            self.custom_speed_slider.setSingleStep(5)
-            self.custom_speed_slider.setPageStep(10)
-            self.custom_speed_slider.setValue(round(DEFAULT_VOICE_SPEED * 100))
-            self.custom_speed_slider.valueChanged.connect(self._on_custom_voice_changed)
-            speed_row.addWidget(self.custom_speed_slider, 1)
+        custom_left = QVBoxLayout()
+        custom_left.setSpacing(8)
+        preview_pair = QHBoxLayout()
+        preview_pair.setSpacing(8)
 
-            self.custom_speed_value_label = QLabel(f"{DEFAULT_VOICE_SPEED:.2f}x", self.custom_page)
-            self.custom_speed_value_label.setProperty("labelRole", "cardCaption")
-            self.custom_speed_value_label.setMinimumWidth(42)
-            self.custom_speed_value_label.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
-            speed_row.addWidget(self.custom_speed_value_label)
-            custom_right.addLayout(speed_row)
+        self._custom_thumb_size = QSize(72, 96) if compact else QSize(84, 112)
+        self.custom_standing_label = QLabel(self.custom_page)
+        self.custom_standing_label.setFixedSize(self._custom_thumb_size)
+        self.custom_standing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview_pair.addWidget(self.custom_standing_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-            self.custom_error_label = QLabel("", self.custom_page)
-            self.custom_error_label.setProperty("statusSubtextRole", "error")
-            self.custom_error_label.setWordWrap(True)
-            self.custom_error_label.setVisible(False)
-            custom_right.addWidget(self.custom_error_label)
+        self.custom_avatar_label = QLabel(self.custom_page)
+        self.custom_avatar_label.setFixedSize(48, 48)
+        self.custom_avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview_pair.addWidget(self.custom_avatar_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        custom_left.addLayout(preview_pair)
 
-            custom_row.addLayout(custom_right, 1)
-            self.detail_stack.addWidget(self.custom_page)
+        self.select_standing_button = QPushButton("立ち絵画像を選択…", self.custom_page)
+        self.select_standing_button.setProperty("btnRole", "secondary")
+        self.select_standing_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.select_standing_button.clicked.connect(self._on_select_standing_clicked)
+        custom_left.addWidget(self.select_standing_button)
+
+        self.adjust_crop_button = QPushButton("アイコン位置を調整", self.custom_page)
+        self.adjust_crop_button.setProperty("btnRole", "ghost")
+        self.adjust_crop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.adjust_crop_button.clicked.connect(self._on_adjust_crop_clicked)
+        custom_left.addWidget(self.adjust_crop_button)
+        custom_left.addStretch(1)
+        custom_row.addLayout(custom_left)
+
+        custom_right = QVBoxLayout()
+        custom_right.setSpacing(6)
+        name_cap = QLabel("キャラクター名", self.custom_page)
+        name_cap.setProperty("labelRole", "cardCaption")
+        custom_right.addWidget(name_cap)
+
+        self.custom_name_edit = QLineEdit(self.custom_page)
+        self.custom_name_edit.setPlaceholderText("例: 黒猫の師匠")
+        self.custom_name_edit.textChanged.connect(self._on_custom_text_edited)
+        custom_right.addWidget(self.custom_name_edit)
+
+        profile_cap = QLabel("キャラクター設定・紹介文", self.custom_page)
+        profile_cap.setProperty("labelRole", "cardCaption")
+        custom_right.addWidget(profile_cap)
+
+        self.custom_profile_edit = QPlainTextEdit(self.custom_page)
+        self.custom_profile_edit.setPlaceholderText(
+            "性格・口調・背景などを自由に入力してください..."
+        )
+        self.custom_profile_edit.setMinimumHeight(70 if compact else 88)
+        self.custom_profile_edit.setMaximumHeight(96 if compact else 120)
+        self.custom_profile_edit.textChanged.connect(self._on_custom_text_edited)
+        custom_right.addWidget(self.custom_profile_edit, 1)
+
+        # ボイス設定行（日本語 5 ボイス選択・話速スライダー・試し聴き）
+        voice_cap = QLabel("声色・話速", self.custom_page)
+        voice_cap.setProperty("labelRole", "cardCaption")
+        custom_right.addWidget(voice_cap)
+
+        voice_row = QHBoxLayout()
+        voice_row.setSpacing(6)
+        self.custom_voice_combo = QComboBox(self.custom_page)
+        for option in JAPANESE_VOICE_OPTIONS:
+            self.custom_voice_combo.addItem(option.label, option.voice_id)
+        self.custom_voice_combo.currentIndexChanged.connect(self._on_custom_voice_changed)
+        voice_row.addWidget(self.custom_voice_combo, 1)
+
+        self.preview_voice_button = QPushButton("試し聴き", self.custom_page)
+        self.preview_voice_button.setProperty("btnRole", "ghost")
+        self.preview_voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_voice_button.clicked.connect(self._on_preview_voice_clicked)
+        voice_row.addWidget(self.preview_voice_button)
+        custom_right.addLayout(voice_row)
+
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(6)
+        speed_label = QLabel("話速", self.custom_page)
+        speed_label.setProperty("labelRole", "cardCaption")
+        speed_row.addWidget(speed_label)
+
+        self.custom_speed_slider = QSlider(Qt.Orientation.Horizontal, self.custom_page)
+        self.custom_speed_slider.setRange(
+            round(MIN_VOICE_SPEED * 100),
+            round(MAX_VOICE_SPEED * 100),
+        )
+        self.custom_speed_slider.setSingleStep(5)
+        self.custom_speed_slider.setPageStep(10)
+        self.custom_speed_slider.setValue(round(DEFAULT_VOICE_SPEED * 100))
+        self.custom_speed_slider.valueChanged.connect(self._on_custom_voice_changed)
+        speed_row.addWidget(self.custom_speed_slider, 1)
+
+        self.custom_speed_value_label = QLabel(f"{DEFAULT_VOICE_SPEED:.2f}x", self.custom_page)
+        self.custom_speed_value_label.setProperty("labelRole", "cardCaption")
+        self.custom_speed_value_label.setMinimumWidth(42)
+        self.custom_speed_value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        speed_row.addWidget(self.custom_speed_value_label)
+        custom_right.addLayout(speed_row)
+
+        self.custom_error_label = QLabel("", self.custom_page)
+        self.custom_error_label.setProperty("statusSubtextRole", "error")
+        self.custom_error_label.setWordWrap(True)
+        self.custom_error_label.setVisible(False)
+        custom_right.addWidget(self.custom_error_label)
+
+        custom_row.addLayout(custom_right, 1)
+        self.detail_stack.addWidget(self.custom_page)
 
         root.addWidget(self.detail_frame)
         self.set_settings(self._settings, emit=False)
@@ -584,10 +661,11 @@ class PersonaSelectorWidget(QWidget):
                 self._gallery_avatar_labels[pid].setPixmap(pix)
                 btn.setProperty("selected", is_selected)
                 self._gallery_name_labels[pid].setProperty("selected", is_selected)
-                self._gallery_tagline_labels[pid].setProperty("selected", is_selected)
                 refresh_widget_style(btn)
                 refresh_widget_style(self._gallery_name_labels[pid])
-                refresh_widget_style(self._gallery_tagline_labels[pid])
+                if pid in self._gallery_tagline_labels:
+                    self._gallery_tagline_labels[pid].setProperty("selected", is_selected)
+                    refresh_widget_style(self._gallery_tagline_labels[pid])
         else:
             icon_px = 36 if self._compact else 42
             for pid, btn in self.persona_buttons.items():
@@ -624,6 +702,11 @@ class PersonaSelectorWidget(QWidget):
                 self.gallery_custom_profile_label.setText(
                     profile_text or "立ち絵・名前・紹介文・声色を自由に設定できます。"
                 )
+                if self.hero_name_label is not None:
+                    self.hero_name_label.setText(display_name)
+                if self.hero_subtitle_label is not None:
+                    self.hero_subtitle_label.setText("カスタムキャラクター")
+                    self.hero_subtitle_label.setVisible(True)
             else:
                 self.detail_stack.setCurrentWidget(self.custom_page)
                 has_standing = bool(
@@ -643,6 +726,11 @@ class PersonaSelectorWidget(QWidget):
             self.detail_subtitle_label.setText(persona.subtitle)
             self.detail_subtitle_label.setVisible(bool(persona.subtitle))
             self.detail_profile_label.setText(persona.profile_text)
+            if self.hero_name_label is not None:
+                self.hero_name_label.setText(persona.display_name)
+            if self.hero_subtitle_label is not None:
+                self.hero_subtitle_label.setText(persona.subtitle)
+                self.hero_subtitle_label.setVisible(bool(persona.subtitle))
 
     def _on_info_preview_voice_clicked(self) -> None:
         persona = self._persona_for_card(self._settings.selected_persona_id)
