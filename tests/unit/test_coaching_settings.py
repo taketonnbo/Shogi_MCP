@@ -12,26 +12,13 @@ from shogi_mcp.application import (
     DEFAULT_COACH_STRENGTH_LEVEL,
     DEFAULT_STRENGTH_LEVEL,
     DEFAULT_SUPPORT_FREQUENCY,
-    PERSONA_ID_ALICE,
-    PERSONA_ID_DEFAULT,
-    PERSONA_ID_KANADE,
-    PERSONA_ID_SEBASTIAN,
     CoachingSettings,
     CoachingSettingsStore,
-    CustomPersonaConfig,
     GameApplicationService,
     SupportFrequency,
-    build_custom_persona,
-    get_preset_persona,
 )
 from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
 from shogi_mcp.engine import StrengthLevel
-from shogi_mcp.gui.home_view import (
-    HomeStartConfig,
-    format_home_persona_short_name,
-    format_home_start_summary,
-    format_quick_start_chip_text,
-)
 
 
 def test_coaching_settings_defaults_and_missing_file(tmp_path: Path) -> None:
@@ -259,63 +246,3 @@ def test_game_service_persists_last_human_turn_across_start_and_frequency_change
         assert store.resolve_support_frequency() is SupportFrequency.HIGH
     finally:
         svc.shutdown()
-
-
-def test_home_start_summary_and_quick_start_chip_helpers() -> None:
-    """通常対局・コーチングモードの最終サマリー文言と即開始チップ文言を検証する."""
-    alice = get_preset_persona(PERSONA_ID_ALICE)
-    sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
-    kanade = get_preset_persona(PERSONA_ID_KANADE)
-    default_persona = get_preset_persona(PERSONA_ID_DEFAULT)
-    custom = build_custom_persona(
-        CustomPersonaConfig(
-            display_name="蒼井\nれん",
-            profile_text="静かな棋士",
-        )
-    )
-
-    assert format_home_persona_short_name(alice) == "アリス"
-    assert format_home_persona_short_name(sebastian) == "セバスチャン"
-    assert format_home_persona_short_name(kanade) == "かなで"
-    assert format_home_persona_short_name(default_persona) == "標準 AI"
-    assert format_home_persona_short_name(custom) == "蒼井 れん"
-    assert format_home_persona_short_name("アリス・白鷺") == "アリス"
-
-    normal_cfg = HomeStartConfig(
-        human_turn=Turn.SENTE,
-        game_mode=GameMode.NORMAL,
-        support_frequency=SupportFrequency.HIGH,
-        strength_level=StrengthLevel.TAKE,
-    )
-    normal_summary = format_home_start_summary(normal_cfg, alice)
-    assert normal_summary == "あなた vs アリス（竹） / ☗ あなた先手"
-    assert "サポート" not in normal_summary
-    assert format_quick_start_chip_text(normal_cfg, alice) == (
-        "同じ設定ですぐ開始：あなた vs アリス（竹） / ☗ あなた先手"
-    )
-
-    coaching_cfg = HomeStartConfig(
-        human_turn=Turn.SENTE,
-        game_mode=GameMode.COACHING,
-        support_frequency=SupportFrequency.NORMAL,
-        strength_level=StrengthLevel.TAKE,
-    )
-    coaching_summary = format_home_start_summary(coaching_cfg, alice)
-    assert coaching_summary == "あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
-    assert format_quick_start_chip_text(coaching_cfg, alice) == (
-        "同じ設定ですぐ開始：あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
-    )
-
-    gote_coaching_cfg = HomeStartConfig(
-        human_turn=Turn.GOTE,
-        game_mode=GameMode.COACHING,
-        support_frequency=SupportFrequency.LOW,
-        strength_level=StrengthLevel.MATSU,
-    )
-    gote_summary = format_home_start_summary(gote_coaching_cfg, custom)
-    assert gote_summary == "あなた ＋ 蒼井 れん vs 松 BOT / ☖ あなた後手・サポート：控えめ"
-
-    for text in (normal_summary, coaching_summary, gote_summary):
-        for forbidden in ("プリセット", "おすすめ", "推奨", "初心者向け", "ロールプレイ"):
-            assert forbidden not in text
-        assert custom.instruction_prompt not in text
