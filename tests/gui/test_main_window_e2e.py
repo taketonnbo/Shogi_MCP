@@ -91,6 +91,8 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         assert window.active_mcp_dialog is None
 
         # ホーム画面から先手を選択して対局画面へ遷移 (CN-PLAY-001, CN-PLAY-005)
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert window.is_game_view_active
         assert "あなたの手番" in window.turn_status_label.text()
@@ -368,15 +370,20 @@ def test_home_view_navigation_turn_selection_and_resume_game_flow(qtbot: Any) ->
     window.show()
 
     try:
-        # 1. 起動直後はホーム画面が表示され、「進行中の対局に戻る」は非表示
+        # 1. 起動直後はホーム画面（Step 1）が表示され、「進行中の対局に戻る」は非表示
         assert window.is_home_view_active
         assert not window.is_game_view_active
+        assert window.home_view.current_step == 0
         assert not window.home_view.resume_game_button.isVisible()
         assert window.home_view.selected_turn == Turn.SENTE
+
+        # 2. Step 1 -> Step 2 -> Step 3 へ進み、手番カードを後手 -> 先手へ切替
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
+        assert window.home_view.current_step == 2
         assert window.home_view.sente_card.property("selected") == "true"
         assert window.home_view.gote_card.property("selected") == "false"
 
-        # 2. 手番カードを後手 -> 先手へ切替
         qtbot.mouseClick(window.home_view.gote_card, Qt.MouseButton.LeftButton)
         assert window.home_view.gote_card.property("selected") == "true"
         assert window.home_view.sente_card.property("selected") == "false"
@@ -417,6 +424,9 @@ def test_home_view_navigation_turn_selection_and_resume_game_flow(qtbot: Any) ->
         # 5. ホームへ戻り進行中対局がある状態で開始→キャンセル時は保護 (CN-APP-INV-003)
         qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
         assert window.is_home_view_active
+        assert window.home_view.current_step == 0
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.gote_card, Qt.MouseButton.LeftButton)
         confirm_answers.append(False)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
@@ -708,6 +718,8 @@ def test_game_over_overlay_actions_dismiss_guard_and_resize_follow(qtbot: Any) -
     )
     qtbot.addWidget(window)
     window.show()
+    qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
     assert window.is_game_view_active
 
@@ -807,7 +819,7 @@ def test_game_over_overlay_actions_dismiss_guard_and_resize_follow(qtbot: Any) -
             move_count=0,
         )
         window.show_home_view()
-        window.home_view.start_game_button.setFocus()
+        window.home_view.normal_mode_card.setFocus()
         QApplication.processEvents()
         window.show_game_view()
         QApplication.processEvents()

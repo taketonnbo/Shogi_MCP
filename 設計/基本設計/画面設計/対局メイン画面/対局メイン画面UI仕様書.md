@@ -10,7 +10,11 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィ�
 
 ```mermaid
 flowchart LR
-    Home["ホーム / スタート画面<br/>(HomeView / 初期表示)"] -->|"「対局を開始する」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局を開始する」／「コーチング対局を開始する」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home -->|"Step 2 カスタム「カスタムキャラクターを編集…」"| CustomModal["カスタムキャラクター編集モーダル<br/>(CustomPersonaDialog)"]
+    CustomModal -->|"「立ち絵画像を選択…」 / 「アイコン位置を調整」"| CropModal["丸形アイコントリミングモーダル<br/>(AvatarCropDialog)"]
+    CropModal -->|"決定 / キャンセル"| CustomModal
+    CustomModal -->|"保存 / キャンセル"| Home
     Game -->|"「← ホーム」"| Home
     Game -->|"終局時自動表示"| Overlay["終局リザルトオーバーレイ<br/>(GameOverOverlay)"]
     Overlay -->|"「閉じる」 / 「← 対局画面に戻る」 / Escape"| Game
@@ -79,7 +83,7 @@ flowchart LR
 +---------------------------------------------------------------------------------+
 ```
 
-> **前回設定復元・即開始チップ契約**: アプリ起動時は `coaching_settings.json` の前回担当手番（`last_human_turn`）と現在スナップショットのモードを復元し、Step 1 の「同じ設定ですぐ開始」チップおよび Step 3 の最終サマリー帯へ `format_home_start_summary()` / `format_quick_start_chip_text()` の出力を表示する。キャラクター表示は常に `persona_selector` を単一情報源とし、対局開始確定時に `set_last_start_config()` で最新設定へ更新する。
+> **前回設定復元・即開始チップ契約**: アプリ起動時は `coaching_settings.json` の前回担当手番（`last_human_turn`）と初期スナップショットの対局モード（既定: 通常対局）を既定選択へ反映し、Step 1 の「同じ設定ですぐ開始」チップおよび Step 3 の最終サマリー帯へ `format_home_start_summary()` / `format_quick_start_chip_text()` の出力を表示する。キャラクター表示は常に `persona_selector` を単一情報源とし、対局開始確定時に `set_last_start_config()` で最新設定へ更新する。
 
 ### 2.2 対局画面（`game_view`：スリムヘッダー + 2 カラム約 58%:42% + 終局オーバーレイ）
 
