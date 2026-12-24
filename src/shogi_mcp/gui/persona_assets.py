@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QSize, Qt
 from PySide6.QtGui import QFont, QImage, QImageWriter, QPainter, QPainterPath, QPen, QPixmap
 
 from shogi_mcp.application import (
+    PERSONA_ID_ALICE,
     PERSONA_ID_CUSTOM,
     PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
     AgentPersona,
     AvatarCropRect,
     resolve_persona_expression_asset_path,
@@ -17,6 +21,43 @@ from shogi_mcp.application import (
 )
 from shogi_mcp.domain import PersonaExpression, normalize_expression
 from shogi_mcp.gui.theme import token_color
+
+# プリセット 3 キャラクター別の顔寄りクロップ比率: (cx_ratio, cy_ratio, side_ratio)
+# 既存 256x256 アセット上で目・眉・口が丸枠の大部分を占める約 1.92x 相当の値を定義する。
+_PRESET_AVATAR_FACE_CROPS: dict[str, tuple[float, float, float]] = {
+    PERSONA_ID_ALICE: (0.40, 0.49, 0.52),
+    PERSONA_ID_KANADE: (0.44, 0.49, 0.52),
+    PERSONA_ID_SEBASTIAN: (0.52, 0.44, 0.52),
+}
+
+
+def compute_face_crop_source_rect(
+    image_width: int,
+    image_height: int,
+    face_crop: tuple[float, float, float],
+) -> QRectF:
+    """顔中心比率・辺比率 `(cx_ratio, cy_ratio, side_ratio)` からクランプ済み切り抜き矩形を返す."""
+    w = float(max(1, image_width))
+    h = float(max(1, image_height))
+    cx_ratio, cy_ratio, side_ratio = face_crop
+    if (
+        not (math.isfinite(cx_ratio) and math.isfinite(cy_ratio) and math.isfinite(side_ratio))
+        or side_ratio <= 0.0
+    ):
+        return compute_crop_source_rect(image_width, image_height, AvatarCropRect())
+    safe_side_ratio = min(1.0, float(side_ratio))
+    zoom = 1.0 / safe_side_ratio
+    clamped_crop_probe = AvatarCropRect(zoom=zoom).clamped()
+    crop_side = max(1.0, min(w, h) / clamped_crop_probe.zoom)
+    max_dx = max(0.0, (w - crop_side) * 0.5)
+    max_dy = max(0.0, (h - crop_side) * 0.5)
+    offset_x = ((cx_ratio * w) - (w * 0.5)) / max_dx if max_dx > 0.0 else 0.0
+    offset_y = ((cy_ratio * h) - (h * 0.5)) / max_dy if max_dy > 0.0 else 0.0
+    return compute_crop_source_rect(
+        image_width,
+        image_height,
+        AvatarCropRect(offset_x=offset_x, offset_y=offset_y, zoom=clamped_crop_probe.zoom),
+    )
 
 
 def compute_crop_source_rect(
@@ -81,8 +122,14 @@ def qimage_to_png_bytes(image: QImage) -> bytes:
         buf.close()
 
 
-def _make_circular_pixmap(source: QPixmap, diameter: int, *, dpr: float = 2.0) -> QPixmap:
-    """任意の `QPixmap` を正方形中央クロップ＋アンチエイリアス円形マスクで丸形化する."""
+def _make_circular_pixmap(
+    source: QPixmap,
+    diameter: int,
+    *,
+    dpr: float = 2.0,
+    face_crop: tuple[float, float, float] | None = None,
+) -> QPixmap:
+    """任意の `QPixmap` を正方形クロップ（任意で顔寄り）＋アンチエイリアス円形マスクで丸形化する."""
     px = max(1, int(round(diameter * dpr)))
     out = QPixmap(px, px)
     out.setDevicePixelRatio(dpr)
@@ -97,12 +144,11 @@ def _make_circular_pixmap(source: QPixmap, diameter: int, *, dpr: float = 2.0) -
     clip.addEllipse(rect)
     painter.setClipPath(clip)
 
-    sw = float(source.width())
-    sh = float(source.height())
-    side = min(sw, sh)
-    sx = (sw - side) * 0.5
-    sy = (sh - side) * 0.5
-    painter.drawPixmap(rect, source, QRectF(sx, sy, side, side))
+    if face_crop is not None:
+        src_rect = compute_face_crop_source_rect(source.width(), source.height(), face_crop)
+    else:
+        src_rect = compute_crop_source_rect(source.width(), source.height(), AvatarCropRect())
+    painter.drawPixmap(rect, source, src_rect)
 
     painter.setClipping(False)
     painter.setPen(QPen(token_color("persona-avatar-ring"), 1.0))
@@ -224,28 +270,44 @@ class PersonaAssetLoader:
         *,
         expression: PersonaExpression | str | None = None,
         dpr: float = 2.0,
+        face_zoom: bool = True,
     ) -> QPixmap:
         """指定キャラクター・表情のアンチエイリアス丸形アイコン `QPixmap` を返す."""
         resolved_expr = normalize_expression(expression)
         expr_key = resolved_expr.value if resolved_expr is not None else None
+        preset_face_crop = (
+            _PRESET_AVATAR_FACE_CROPS.get(persona.persona_id)
+            if (face_zoom and not persona.is_custom)
+            else None
+        )
 
-        candidates: list[str] = []
+        candidates: list[tuple[str, bool]] = []
         expr_path = resolve_persona_expression_asset_path(persona, resolved_expr)
-        for p in (expr_path, persona.avatar_image_path, persona.standing_image_path):
-            if p and p not in candidates:
-                candidates.append(p)
+        for p, is_avatar_asset in (
+            (expr_path, True),
+            (persona.avatar_image_path, True),
+            (persona.standing_image_path, False),
+        ):
+            if p and all(existing_path != p for existing_path, _ in candidates):
+                candidates.append((p, is_avatar_asset))
 
-        for path_candidate in candidates:
+        for path_candidate, is_avatar_asset in candidates:
             sig = _file_cache_signature(path_candidate)
             if sig is None:
                 continue
-            file_key: tuple[object, ...] = ("file", expr_key, sig, diameter, dpr)
+            applied_crop = preset_face_crop if is_avatar_asset else None
+            file_key: tuple[object, ...] = ("file", expr_key, sig, diameter, dpr, applied_crop)
             cached = self._avatar_cache.get(file_key)
             if cached is not None:
                 return cached
             loaded = _load_pixmap_from_file(path_candidate)
             if not loaded.isNull():
-                pixmap = _make_circular_pixmap(loaded, diameter, dpr=dpr)
+                pixmap = _make_circular_pixmap(
+                    loaded,
+                    diameter,
+                    dpr=dpr,
+                    face_crop=applied_crop,
+                )
                 self._avatar_cache[file_key] = pixmap
                 return pixmap
 
