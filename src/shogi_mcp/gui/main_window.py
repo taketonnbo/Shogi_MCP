@@ -240,16 +240,18 @@ class ShogiMainWindow(QMainWindow):
         # Page 0: ホーム / スタート画面（起動時初期表示）
         initial_snapshot = service.get_snapshot()
         initial_coaching_settings = service.get_coaching_settings()
+        # 起動直後のモードカード選択と即開始チップ表示の参照元を一致させる
+        initial_mode = initial_snapshot.game_mode
         initial_last_config = HomeStartConfig(
             human_turn=initial_coaching_settings.last_human_turn,
-            game_mode=initial_coaching_settings.last_game_mode,
+            game_mode=initial_mode,
             support_frequency=self._support_frequency,
             strength_level=self._strength_level,
         )
         self.home_view = HomeView(
             mcp_info=mcp_info,
             default_turn=initial_coaching_settings.last_human_turn,
-            default_game_mode=initial_snapshot.game_mode,
+            default_game_mode=initial_mode,
             initial_support_frequency=self._support_frequency,
             initial_persona_settings=self._persona_settings,
             persona_store=self._persona_store,
@@ -1687,15 +1689,17 @@ class ShogiMainWindow(QMainWindow):
         return self._game_session_started or len(snap.move_history) > 0
 
     def _sync_home_last_start_config(self, snapshot: GameSnapshot) -> None:
-        """対局開始確定時にホーム Step 1 の即開始チップ表示を最新設定へ更新する."""
+        """対局開始確定時にホーム Step 1 の即開始チップ表示を最新設定へ更新する.
+
+        キャラクター表示は常に `home_view.persona_selector` を単一情報源として参照する。
+        """
         self.home_view.set_last_start_config(
             HomeStartConfig(
                 human_turn=snapshot.human_turn,
                 game_mode=snapshot.game_mode,
                 support_frequency=snapshot.support_frequency,
                 strength_level=snapshot.strength_level,
-            ),
-            persona=snapshot.agent_persona,
+            )
         )
 
     def _sync_home_resume_state(self) -> None:
