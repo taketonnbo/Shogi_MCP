@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QSize, Qt
@@ -36,14 +37,15 @@ def compute_face_crop_source_rect(
     face_crop: tuple[float, float, float],
 ) -> QRectF:
     """顔中心比率・辺比率 `(cx_ratio, cy_ratio, side_ratio)` からクランプ済み切り抜き矩形を返す."""
-    import math
-
     w = float(max(1, image_width))
     h = float(max(1, image_height))
     cx_ratio, cy_ratio, side_ratio = face_crop
-    if not (math.isfinite(cx_ratio) and math.isfinite(cy_ratio) and math.isfinite(side_ratio)):
+    if (
+        not (math.isfinite(cx_ratio) and math.isfinite(cy_ratio) and math.isfinite(side_ratio))
+        or side_ratio <= 0.0
+    ):
         return compute_crop_source_rect(image_width, image_height, AvatarCropRect())
-    safe_side_ratio = max(1e-3, min(1.0, float(side_ratio)))
+    safe_side_ratio = min(1.0, float(side_ratio))
     zoom = 1.0 / safe_side_ratio
     clamped_crop_probe = AvatarCropRect(zoom=zoom).clamped()
     crop_side = max(1.0, min(w, h) / clamped_crop_probe.zoom)
