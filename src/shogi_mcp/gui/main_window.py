@@ -239,8 +239,10 @@ class ShogiMainWindow(QMainWindow):
 
         # Page 0: ホーム / スタート画面（起動時初期表示）
         initial_snapshot = service.get_snapshot()
+        initial_coaching_settings = service.get_coaching_settings()
         self.home_view = HomeView(
             mcp_info=mcp_info,
+            default_turn=initial_coaching_settings.last_human_turn,
             default_game_mode=initial_snapshot.game_mode,
             initial_support_frequency=self._support_frequency,
             initial_persona_settings=self._persona_settings,
@@ -1328,6 +1330,8 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=resolved_strength,
             )
             self._game_session_started = True
+            if self.home_view.selected_turn is not resolved_turn:
+                self.home_view.set_selected_turn(resolved_turn)
             self._apply_snapshot(snapshot)
             self.show_game_view()
             self._audio_manager.play_se(SE_GAME_START)
@@ -1726,6 +1730,8 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=chosen_strength,
             )
             self._game_session_started = True
+            if self.home_view.selected_turn is not chosen_turn:
+                self.home_view.set_selected_turn(chosen_turn)
             self._apply_snapshot(snapshot)
             self.show_game_view()
             self._audio_manager.play_se(SE_GAME_START)
@@ -2020,6 +2026,8 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=self._strength_level,
             )
             self._game_session_started = True
+            if self.home_view.selected_turn is not chosen_turn:
+                self.home_view.set_selected_turn(chosen_turn)
             self._apply_snapshot(snapshot)
             self._audio_manager.play_se(SE_GAME_START)
             self.statusBar().showMessage(

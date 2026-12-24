@@ -146,7 +146,8 @@ sequenceDiagram
 
 ### 4.2 画面遷移・MCP モーダル管理・対話非干渉と操作保護
 - **画面遷移（`QStackedWidget`）と進行中対局保護**:
-  - `ShogiMainWindow` は中央に `QStackedWidget` を持ち、起動時は `HomeView`（ページ 0）を表示する。ホーム画面の「対局を開始する」または「進行中の対局に戻る」で対局画面（ページ 1）へ遷移し、対局画面左上の「← ホーム」で進行中の局面状態を保持したままホーム画面へ復帰する。
+  - `ShogiMainWindow` は中央に `QStackedWidget` を持ち、起動時は `HomeView`（ページ 0）を表示する。起動時は `service.get_coaching_settings().last_human_turn` を `HomeView(default_turn=...)` へ渡して前回担当手番を復元し、新規対局開始確定時（ホーム画面／新規対局ダイアログ／コーチング再戦）は `service.start_new_game()` 経由で `coaching_settings.json` へ永続化しつつ `home_view.set_selected_turn()` で同期する。ホーム画面の「対局を開始する」または「進行中の対局に戻る」で対局画面（ページ 1）へ遷移し、対局画面左上の「← ホーム」で進行中の局面状態を保持したままホーム画面へ復帰する。
+  - `home_view.py` には次期ウィザード UI と共通利用できる純粋ヘルパー（`format_home_persona_short_name()` / `format_home_start_summary()` / `format_quick_start_chip_text()`）を備え、`HomeStartConfig` の既存 4 フィールド互換を保ったまま通常対局・コーチングモード双方のサマリー文言を生成する（`instruction_prompt`・`プリセット`・推奨文言は非出力）。
   - ホーム画面から新規対局を開始する際も `service.is_game_in_progress()` を確認し、1 手以上進行中かつ未終局の場合は破棄確認ダイアログを経由する（`CN-APP-INV-003`）。
 - **MCP 接続モーダル（`McpConnectionDialog`）のライフサイクルとリアルタイム同期**:
   - `ShogiMainWindow.open_mcp_connection_dialog()` は親ウィンドウ配下の単一 `McpConnectionDialog` インスタンスを遅延生成・再利用し、ネストイベントループをブロックしない `open()`（ウィンドウモーダル）で表示する。これにより、モーダル表示中も `update_mcp_connection_info()` から 2 つのステータスカード（MCP サーバ／AI エージェント）を即座にリアルタイム更新でき、親ウィンドウ破棄時の二重解放・メモリリークも防止する。
