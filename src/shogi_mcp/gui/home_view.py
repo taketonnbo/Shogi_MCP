@@ -18,6 +18,11 @@ from PySide6.QtWidgets import (
 from shogi_mcp.application import (
     DEFAULT_STRENGTH_LEVEL,
     DEFAULT_SUPPORT_FREQUENCY,
+    PERSONA_ID_ALICE,
+    PERSONA_ID_DEFAULT,
+    PERSONA_ID_KANADE,
+    PERSONA_ID_SEBASTIAN,
+    AgentPersona,
     PersonaSettings,
     PersonaSettingsStore,
     StrengthLevel,
@@ -44,6 +49,65 @@ class HomeStartConfig:
     game_mode: GameMode
     support_frequency: SupportFrequency
     strength_level: StrengthLevel
+
+
+_PERSONA_SHORT_NAMES: dict[str, str] = {
+    PERSONA_ID_ALICE: "アリス",
+    PERSONA_ID_SEBASTIAN: "セバスチャン",
+    PERSONA_ID_KANADE: "かなで",
+    PERSONA_ID_DEFAULT: "標準 AI",
+}
+
+
+def format_home_persona_short_name(persona: AgentPersona | str) -> str:
+    """ホーム画面の即開始チップ・最終サマリー帯向けの短いキャラクター表示名を返す."""
+    if isinstance(persona, AgentPersona):
+        mapped = _PERSONA_SHORT_NAMES.get(persona.persona_id)
+        if mapped is not None:
+            return mapped
+        raw_name = persona.display_name
+        fallback = "カスタム" if persona.is_custom else "標準 AI"
+    else:
+        raw_name = persona
+        fallback = "標準 AI"
+
+    normalized = " ".join(raw_name.split())
+    if not normalized:
+        return fallback
+    if not isinstance(persona, AgentPersona) and "・" in normalized:
+        head = normalized.split("・", 1)[0].strip()
+        if head:
+            normalized = head
+    if len(normalized) <= 12:
+        return normalized
+    return f"{normalized[:11]}…"
+
+
+def format_home_start_summary(
+    config: HomeStartConfig,
+    persona: AgentPersona | str,
+) -> str:
+    """通常対局／コーチングモード双方の最終サマリー文言を生成する純粋ヘルパー.
+
+    LLM 内部プロンプトや「プリセット」文言・推奨バッジ文言は一切含めない。
+    """
+    short_name = format_home_persona_short_name(persona)
+    turn_mark = "☗" if config.human_turn is Turn.SENTE else "☖"
+    turn_label = f"{turn_mark} あなた{config.human_turn.display_ja}"
+    if config.game_mode is GameMode.COACHING:
+        return (
+            f"あなた ＋ {short_name} vs {config.strength_level.short_ja} BOT / "
+            f"{turn_label}・サポート：{config.support_frequency.display_ja}"
+        )
+    return f"あなた vs {short_name}（{config.strength_level.short_ja}） / {turn_label}"
+
+
+def format_quick_start_chip_text(
+    config: HomeStartConfig,
+    persona: AgentPersona | str,
+) -> str:
+    """Step 1 の「同じ設定ですぐ開始」チップ向け表示文言を生成する純粋ヘルパー."""
+    return f"同じ設定ですぐ開始：{format_home_start_summary(config, persona)}"
 
 
 class HomeView(QWidget):
