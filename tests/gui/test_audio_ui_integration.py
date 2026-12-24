@@ -196,20 +196,47 @@ def test_bgm_transitions_coaching_mode_uses_coaching_track(qtbot: Any, tmp_path:
     assert svc.get_snapshot().game_mode is GameMode.NORMAL
     assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_NORMAL, True)
 
-    # 再度コーチングモードを開始し、60 手到達時の climax BGM・終局 BGM 切替を確認
+    # 再度コーチングモードを開始し、王手・60 手到達時の climax BGM・終局 BGM 切替を確認
+    audio.bgm_calls.clear()
     window.show_home_view()
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
     qtbot.mouseClick(hv.coaching_mode_card, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
     assert svc.get_snapshot().game_mode is GameMode.COACHING
     assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_COACHING, True)
 
+    # 王手発生時は 60 手未満でも climax BGM へ切替
     audio.bgm_calls.clear()
     base_snap = svc.get_snapshot()
+    check_pos = Position(
+        board=_board_with(
+            {
+                Square(5, 9): Piece(Turn.SENTE, PieceType.KING),
+                Square(5, 1): Piece(Turn.GOTE, PieceType.KING),
+                Square(5, 2): Piece(Turn.SENTE, PieceType.GOLD),
+            }
+        ),
+        turn=Turn.GOTE,
+        sente_captured=CapturedPieces.empty(),
+        gote_captured=CapturedPieces.empty(),
+    )
+    check_snap = replace(
+        base_snap,
+        revision=base_snap.revision + 1,
+        position=check_pos,
+        move_history=(Move(from_square=Square(5, 3), to_square=Square(5, 2)),),
+        last_move=Move(from_square=Square(5, 3), to_square=Square(5, 2)),
+    )
+    window._apply_snapshot(check_snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_CLIMAX, True)
+
+    # 60 手到達時もコーチングモードで climax BGM へ切替
+    audio.bgm_calls.clear()
     dummy_moves = tuple(Move(from_square=Square(7, 7), to_square=Square(7, 6)) for _ in range(60))
     climax_snap = replace(
         base_snap,
-        revision=base_snap.revision + 1,
+        revision=base_snap.revision + 2,
         move_history=dummy_moves,
         last_move=dummy_moves[-1],
     )
@@ -220,7 +247,7 @@ def test_bgm_transitions_coaching_mode_uses_coaching_track(qtbot: Any, tmp_path:
     audio.bgm_calls.clear()
     win_snap = replace(
         base_snap,
-        revision=base_snap.revision + 2,
+        revision=base_snap.revision + 3,
         result=GameResult(winner=base_snap.human_turn, reason=GameEndReason.RESIGNATION),
     )
     window._apply_snapshot(win_snap)
