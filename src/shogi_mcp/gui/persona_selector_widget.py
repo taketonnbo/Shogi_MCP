@@ -520,7 +520,7 @@ class PersonaSelectorWidget(QWidget):
         self.settings_changed.emit(self._settings)
 
     def create_custom_persona_dialog(self) -> CustomPersonaDialog:
-        """現在の設定を引き継いだ `CustomPersonaDialog` を構築する."""
+        """現在の設定および未確定ステージング画像を引き継いだ `CustomPersonaDialog` を構築する."""
         dialog = CustomPersonaDialog(
             self._settings,
             persona_store=self._store,
@@ -528,6 +528,8 @@ class PersonaSelectorWidget(QWidget):
             image_file_picker=self._image_file_picker,
             crop_dialog_runner=self._crop_dialog_runner,
             defer_store_writes=self._defer_store_writes,
+            initial_staged_standing_source=self._staged_standing_source,
+            initial_staged_avatar_image=self._staged_avatar_image,
             parent=self,
         )
         dialog.voice_preview_requested.connect(self.voice_preview_requested.emit)
