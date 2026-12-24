@@ -10,8 +10,8 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィ�
 
 ```mermaid
 flowchart LR
-    Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局／コーチング開始」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
-    Home -->|"Step 2 カスタム「編集…」"| CustomModal["カスタムキャラクター編集モーダル<br/>(CustomPersonaDialog)"]
+    Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局を開始する」／「コーチング対局を開始する」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home -->|"Step 2 カスタム「カスタムキャラクターを編集…」"| CustomModal["カスタムキャラクター編集モーダル<br/>(CustomPersonaDialog)"]
     CustomModal -->|"「立ち絵画像を選択…」 / 「アイコン位置を調整」"| CropModal["丸形アイコントリミングモーダル<br/>(AvatarCropDialog)"]
     CropModal -->|"決定 / キャンセル"| CustomModal
     CustomModal -->|"保存 / キャンセル"| Home
