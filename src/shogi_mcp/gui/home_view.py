@@ -74,7 +74,7 @@ def format_home_persona_short_name(persona: AgentPersona | str) -> str:
     normalized = " ".join(raw_name.split())
     if not normalized:
         return fallback
-    if not isinstance(persona, AgentPersona) and "・" in normalized:
+    if (not isinstance(persona, AgentPersona) or not persona.is_custom) and "・" in normalized:
         head = normalized.split("・", 1)[0].strip()
         if head:
             normalized = head
