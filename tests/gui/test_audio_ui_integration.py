@@ -20,6 +20,7 @@ from shogi_mcp.domain import (
     Board,
     CapturedPieces,
     GameEndReason,
+    GameMode,
     GameResult,
     Move,
     Participant,
@@ -32,6 +33,7 @@ from shogi_mcp.domain import (
 from shogi_mcp.gui import (
     BGM_TRACK_HOME,
     BGM_TRACK_MATCH_CLIMAX,
+    BGM_TRACK_MATCH_COACHING,
     BGM_TRACK_MATCH_NORMAL,
     BGM_TRACK_RESULT_LOSE,
     BGM_TRACK_RESULT_WIN,
@@ -169,6 +171,87 @@ def test_climax_bgm_triggered_by_move_threshold(qtbot: Any, tmp_path: Path) -> N
     )
     window._apply_snapshot(climax_snap)
     assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_CLIMAX, True)
+
+
+def test_bgm_transitions_coaching_mode_uses_coaching_track(qtbot: Any, tmp_path: Path) -> None:
+    window, svc, audio, _store = _make_window(qtbot, tmp_path)
+
+    # コーチングモード開始 → コーチング用 BGM（ループ）+ game_start SE
+    audio.bgm_calls.clear()
+    audio.se_calls.clear()
+    hv = window.home_view
+    qtbot.mouseClick(hv.coaching_mode_card, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
+    assert window.is_game_view_active
+    assert svc.get_snapshot().game_mode is GameMode.COACHING
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_COACHING, True)
+    assert SE_GAME_START in audio.se_calls
+
+    # 通常対局へ切り替えると match_normal BGM（Refined Festive Salon）へ遷移
+    audio.bgm_calls.clear()
+    window.show_home_view()
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
+    _start_game_from_home(qtbot, window)
+    assert svc.get_snapshot().game_mode is GameMode.NORMAL
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_NORMAL, True)
+
+    # 再度コーチングモードを開始し、王手・60 手到達時の climax BGM・終局 BGM 切替を確認
+    audio.bgm_calls.clear()
+    window.show_home_view()
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
+    qtbot.mouseClick(hv.coaching_mode_card, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
+    assert svc.get_snapshot().game_mode is GameMode.COACHING
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_COACHING, True)
+
+    # 王手発生時は 60 手未満でも climax BGM へ切替
+    audio.bgm_calls.clear()
+    base_snap = svc.get_snapshot()
+    check_pos = Position(
+        board=_board_with(
+            {
+                Square(5, 9): Piece(Turn.SENTE, PieceType.KING),
+                Square(5, 1): Piece(Turn.GOTE, PieceType.KING),
+                Square(5, 2): Piece(Turn.SENTE, PieceType.GOLD),
+            }
+        ),
+        turn=Turn.GOTE,
+        sente_captured=CapturedPieces.empty(),
+        gote_captured=CapturedPieces.empty(),
+    )
+    check_snap = replace(
+        base_snap,
+        revision=base_snap.revision + 1,
+        position=check_pos,
+        move_history=(Move(from_square=Square(5, 3), to_square=Square(5, 2)),),
+        last_move=Move(from_square=Square(5, 3), to_square=Square(5, 2)),
+    )
+    window._apply_snapshot(check_snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_CLIMAX, True)
+
+    # 60 手到達時もコーチングモードで climax BGM へ切替
+    audio.bgm_calls.clear()
+    dummy_moves = tuple(Move(from_square=Square(7, 7), to_square=Square(7, 6)) for _ in range(60))
+    climax_snap = replace(
+        base_snap,
+        revision=base_snap.revision + 2,
+        move_history=dummy_moves,
+        last_move=dummy_moves[-1],
+    )
+    window._apply_snapshot(climax_snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_CLIMAX, True)
+
+    # 終局（人間勝利）→ result_win BGM（ワンショット）
+    audio.bgm_calls.clear()
+    win_snap = replace(
+        base_snap,
+        revision=base_snap.revision + 3,
+        result=GameResult(winner=base_snap.human_turn, reason=GameEndReason.RESIGNATION),
+    )
+    window._apply_snapshot(win_snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_WIN, False)
 
 
 def test_board_selection_normal_move_and_invalid_se(qtbot: Any, tmp_path: Path) -> None:

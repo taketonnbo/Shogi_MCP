@@ -5,7 +5,7 @@
 `shogi-mcp-engine.exe`（内蔵 Rust 将棋エンジン）を単一の `--onedir` フォルダ
 `dist/Shogi_MCP/` へまとめ、PySide6 / Qt 6（`QtMultimedia` 含む）の LGPL-3.0 動的リンクを維持しつつ
 不要な `QtWebEngine*` / `QtPdf*` モジュールを明示除外する。
-また、BGM 5 曲・SE 9 音および存在時の内蔵 TTS モデル（Kokoro-82M）・非 GPL TTS ランタイムを収集する。
+また、BGM 6 曲・SE 9 音および存在時の内蔵 TTS モデル（Kokoro-82M）・非 GPL TTS ランタイムを収集する。
 """
 
 import importlib.util

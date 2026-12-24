@@ -1,14 +1,15 @@
 Shogi_MCP - Audio Assets & Built-in TTS Model License Notice
 ==============================================================
-Last updated: 2026-12-20
+Last updated: 2026-12-24
 References: CN-APP-004, CN-APP-005, CN-AUD-INV-003
 
 1. BGM Assets (EXCLUDED from the MIT License)
 ---------------------------------------------
 Location: shogi_mcp/assets/audio/bgm/
-Files (5 tracks):
+Files (6 tracks):
   - bgm_home.ogg
   - bgm_match_normal.ogg
+  - bgm_match_coaching.ogg
   - bgm_match_climax.ogg
   - bgm_result_win.ogg
   - bgm_result_lose.ogg

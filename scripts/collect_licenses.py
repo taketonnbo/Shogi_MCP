@@ -46,6 +46,7 @@ AUDIO_ASSETS_NOTICE_FILENAME = "AUDIO_ASSETS_NOTICE.txt"
 REQUIRED_BGM_FILENAMES: tuple[str, ...] = (
     "bgm_home.ogg",
     "bgm_match_normal.ogg",
+    "bgm_match_coaching.ogg",
     "bgm_match_climax.ogg",
     "bgm_result_win.ogg",
     "bgm_result_lose.ogg",
@@ -314,9 +315,9 @@ def generate_license_bundle(
         "3. Audio Assets & Built-in TTS Model Notice",
         "-------------------------------------------",
         "Detailed notice file: licenses/audio-assets/AUDIO_ASSETS_NOTICE.txt",
-        "- BGM Assets (5 tracks under shogi_mcp/assets/audio/bgm/):",
-        "  bgm_home.ogg, bgm_match_normal.ogg, bgm_match_climax.ogg,",
-        "  bgm_result_win.ogg, bgm_result_lose.ogg.",
+        "- BGM Assets (6 tracks under shogi_mcp/assets/audio/bgm/):",
+        "  bgm_home.ogg, bgm_match_normal.ogg, bgm_match_coaching.ogg,",
+        "  bgm_match_climax.ogg, bgm_result_win.ogg, bgm_result_lose.ogg.",
         "  These tracks are project-specific assets generated under a paid Suno Pro",
         "  plan and bundled with Shogi_MCP. They are NOT covered by the MIT License",
         "  that governs the Shogi_MCP source code.",
@@ -487,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         "--require-audio-assets",
         action="store_true",
         help=(
-            "--verify-dir 検証時に BGM 5 曲・SE 9 音の同梱"
+            "--verify-dir 検証時に BGM 6 曲・SE 9 音の同梱"
             "（および exe 要求時は QtMultimedia）を必須とする"
         ),
     )

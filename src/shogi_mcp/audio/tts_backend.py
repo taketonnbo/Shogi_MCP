@@ -52,7 +52,7 @@ MAX_PHONEME_LENGTH = 510
 # ボイス出力ラウドネス正規化・ソフトリミッティング定数 (CN-AUD-003)
 # Kokoro 実モデル全 5 日本語ボイスの生出力は全体 RMS 約 -20.6〜-21.6 dBFS
 # （jm_kumo は生最大ピーク +0.85 dBFS でクリップ発生）。
-# BGM 5 曲は -16.00 LUFS 統一済み・SE 9 音はアクティブ RMS 約 -14.8〜-19.9 dBFS のため、
+# BGM 6 曲は -16.00 LUFS 統一済み・SE 9 音はアクティブ RMS 約 -14.8〜-19.9 dBFS のため、
 # 全体 RMS を -15.0 dBFS 目標へ正規化しつつ -1.0 dBFS 上限の tanh ソフトリミッタで保護する。
 VOICE_TARGET_RMS = 0.1778  # -15.0 dBFS (10 ** (-15.0 / 20.0))
 VOICE_PEAK_CEILING = 0.89125  # -1.0 dBFS (10 ** (-1.0 / 20.0))
