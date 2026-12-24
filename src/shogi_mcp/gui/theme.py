@@ -1766,4 +1766,330 @@ def build_app_stylesheet() -> str:
         font-size: 12px;
         background-color: transparent;
     }}
+
+    /* ホーム画面 3 ステップ・ウィザード（案B）用スタイル */
+    QFrame[panelRole="wizardStepper"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 12px;
+    }}
+
+    QPushButton[btnRole="wizardStep"] {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-muted"]};
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 16px;
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"] {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-muted"]};
+        border: 1px solid {t["border-subtle"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+        border-color: {t["border-default"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="active"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+        border: 1px solid {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="active"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
+        border-color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="active"]:pressed {{
+        background-color: {t["accent-primary-pressed"]};
+        color: {t["text-on-accent"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="active"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="done"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="done"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border-color: {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="done"]:pressed {{
+        background-color: {t["status-connected-border"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="done"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+    QPushButton[btnRole="wizardStep"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="wizardStepConnector"] {{
+        color: {t["border-default"]};
+        font-size: 13px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="wizardStepConnector"][done="true"] {{
+        color: {t["accent-primary"]};
+    }}
+
+    QPushButton[btnRole="modeCardLarge"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 14px;
+        padding: 18px 20px;
+        font-weight: bold;
+        font-size: 15px;
+    }}
+    QPushButton[btnRole="modeCardLarge"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="modeCardLarge"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="modeCardLarge"][selected="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+        padding: 17px 19px;
+    }}
+    QPushButton[btnRole="modeCardLarge"][selected="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="modeCardLarge"][selected="true"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="modeCardLarge"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="modeCardTitle"] {{
+        color: {t["text-primary"]};
+        font-size: 16px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="modeCardTitle"][selected="true"] {{
+        color: {t["status-connected-text"]};
+    }}
+
+    QLabel[labelRole="modeCardSubtitle"] {{
+        color: {t["text-secondary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="modeCardSubtitle"][selected="true"] {{
+        color: {t["status-connected-text"]};
+    }}
+
+    /* 案B Step 2: キャラクターギャラリーカード（5状態＋選択中ホバー分離） */
+    QPushButton[btnRole="personaGalleryCard"] {{
+        background-color: {t["persona-card-bg"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 12px;
+        padding: 4px 4px;
+    }}
+    QPushButton[btnRole="personaGalleryCard"]:hover {{
+        background-color: {t["persona-card-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="personaGalleryCard"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="personaGalleryCard"][selected="true"] {{
+        background-color: {t["persona-card-selected-bg"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary"]};
+        padding: 3px 3px;
+    }}
+    QPushButton[btnRole="personaGalleryCard"][selected="true"]:hover {{
+        background-color: {t["persona-card-selected-hover"]};
+        color: {t["status-connected-text"]};
+        border: 2px solid {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="personaGalleryCard"][selected="true"]:pressed {{
+        background-color: {t["persona-card-selected-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="personaGalleryCard"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="personaGalleryName"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="personaGalleryName"][selected="true"] {{
+        color: {t["status-connected-text"]};
+    }}
+
+    /* 主役立ち絵パネル（左カラム） */
+    QFrame[panelRole="personaHeroPanel"] {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+            stop:0 {t["surface-elevated"]}, stop:1 {t["surface-subtle"]});
+        border: 1px solid {t["border-subtle"]};
+        border-radius: 14px;
+    }}
+    QLabel[labelRole="personaHeroStanding"] {{
+        background-color: {t["surface-elevated"]};
+        border: 2px solid {t["cutin-gold"]};
+        border-radius: 12px;
+    }}
+    QLabel[labelRole="personaHeroName"] {{
+        color: {t["text-primary"]};
+        font-size: 17px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="personaHeroSubtitle"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="personaGalleryTagline"] {{
+        color: {t["text-secondary"]};
+        font-size: 10px;
+        background-color: transparent;
+    }}
+    QLabel[labelRole="personaGalleryTagline"][selected="true"] {{
+        color: {t["status-connected-text"]};
+    }}
+
+    /* 最終サマリー帯・前回設定即開始チップ・進行中復帰ストリップ・オフライン安心案内 */
+    QFrame[panelRole="wizardSummaryBar"] {{
+        background-color: {t["accent-primary-soft"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="wizardSummaryTitle"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="wizardSummaryDetail"] {{
+        color: {t["text-primary"]};
+        font-size: 13px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="quickStartChip"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QPushButton[btnRole="quickStartChip"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 14px;
+        padding: 5px 14px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="quickStartChip"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["status-connected-text"]};
+        border-color: {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="quickStartChip"]:pressed {{
+        background-color: {t["status-connected-border"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="quickStartChip"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[labelRole="quickStartCaption"] {{
+        color: {t["text-secondary"]};
+        font-size: 11px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QLabel[labelRole="quickStartSummary"] {{
+        color: {t["text-primary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="activeGameStrip"] {{
+        background-color: {t["status-waiting-bg"]};
+        border: 1px solid {t["status-waiting-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="activeGameStripText"] {{
+        color: {t["status-waiting-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="offlineNotice"] {{
+        background-color: {t["coaching-hint-bg"]};
+        border: 1px solid {t["coaching-hint-border"]};
+        border-radius: 8px;
+    }}
+
+    QLabel[labelRole="offlineNoticeText"] {{
+        color: {t["coaching-hint-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="customPersonaSection"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="customPersonaHint"] {{
+        color: {t["text-muted"]};
+        font-size: 11px;
+        background-color: transparent;
+    }}
     """

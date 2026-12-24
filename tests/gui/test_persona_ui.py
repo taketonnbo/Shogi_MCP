@@ -187,14 +187,20 @@ def test_custom_standing_image_picker_and_persistence_roundtrip(
     selector._image_file_picker = lambda _parent: str(sample_path)
     selector._crop_dialog_runner = fake_crop_runner
 
-    # カスタムを選択して名前・紹介文・立ち絵を設定
+    # カスタムを選択して編集ダイアログで名前・紹介文・立ち絵を設定・保存
+    window.home_view.go_to_step(1)
     qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
-    selector.custom_name_edit.setText("将棋の魔女")
-    selector.custom_profile_edit.setPlainText("不思議な言い回しでヒントをくれる魔女。")
-    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+    dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(dlg)
+    dlg.name_edit.setText("将棋の魔女")
+    dlg.profile_edit.setPlainText("不思議な言い回しでヒントをくれる魔女。")
+    qtbot.mouseClick(dlg.select_standing_button, Qt.MouseButton.LeftButton)
 
     assert len(crop_invocations) == 1
-    assert selector.adjust_crop_button.isEnabled()
+    assert dlg.adjust_crop_button.isEnabled()
+    qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+    selector._asset_loader.clear_cache()
+    selector.set_settings(dlg.result_settings, emit=True)
 
     # サービスおよび永続化ストアへ即時反映されていること
     active = service.get_persona()
@@ -213,15 +219,23 @@ def test_custom_standing_image_picker_and_persistence_roundtrip(
     restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
     qtbot.addWidget(restarted_window)
     assert restarted_window.persona_settings.selected_persona_id == PERSONA_ID_CUSTOM
-    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == "将棋の魔女"
-    assert restarted_window.home_view.persona_selector.adjust_crop_button.isEnabled()
+    assert (
+        restarted_window.home_view.persona_selector.gallery_custom_name_label.text() == "将棋の魔女"
+    )
+    restarted_dlg = restarted_window.home_view.persona_selector.create_custom_persona_dialog()
+    qtbot.addWidget(restarted_dlg)
+    assert restarted_dlg.name_edit.text() == "将棋の魔女"
+    assert restarted_dlg.adjust_crop_button.isEnabled()
 
     # 破損・読込不可ファイル選択時は既存画像を破壊せずエラーを表示する
     bad_file = tmp_path / "broken.png"
     bad_file.write_bytes(b"not-a-valid-png")
     selector._image_file_picker = lambda _parent: str(bad_file)
-    qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
-    assert selector.custom_error_label.isVisible()
+    bad_dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(bad_dlg)
+    bad_dlg.show()
+    qtbot.mouseClick(bad_dlg.select_standing_button, Qt.MouseButton.LeftButton)
+    assert bad_dlg.error_label.isVisible()
     assert selector.settings.custom.standing_image_path == active.standing_image_path
 
 
@@ -270,6 +284,7 @@ def test_new_persona_gui_modules_do_not_hardcode_hex_colors() -> None:
     for name in (
         "persona_assets.py",
         "avatar_crop_dialog.py",
+        "custom_persona_dialog.py",
         "persona_selector_widget.py",
         "persona_profile_dialog.py",
     ):
@@ -288,29 +303,34 @@ def test_custom_text_editing_survives_bridge_echo_and_empty_name_restarts(
     qtbot.addWidget(window)
     window.show()
 
+    window.home_view.go_to_step(1)
     selector = window.home_view.persona_selector
     qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
 
-    # 名前を入力したあと空欄へ戻してもイベントループ処理後に空欄のまま保たれること
-    selector.custom_name_edit.setText("一時名")
+    # 編集ダイアログ内で名前を空欄化し、紹介文へ末尾改行を入力して保存しても保持されること
+    dlg = selector.create_custom_persona_dialog()
+    qtbot.addWidget(dlg)
+    dlg.name_edit.setText("一時名")
     qtbot.wait(30)
-    selector.custom_name_edit.clear()
+    dlg.name_edit.clear()
     qtbot.wait(30)
-    assert selector.custom_name_edit.text() == ""
+    assert dlg.name_edit.text() == ""
 
-    # 紹介文へ末尾改行を入力してもエコーバックで改行が消去されないこと
-    selector.custom_profile_edit.setPlainText("1行目\n")
+    dlg.profile_edit.setPlainText("1行目\n")
     qtbot.wait(30)
-    assert selector.custom_profile_edit.toPlainText() == "1行目\n"
+    assert dlg.profile_edit.toPlainText() == "1行目\n"
+    qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+    selector.set_settings(dlg.result_settings, emit=True)
+    qtbot.wait(30)
 
     # 空名のまま再起動相当の復元を行っても "カスタムキャラクター" で入力欄が上書きされないこと
     restarted_service = GameApplicationService(initial_persona=store.resolve_active_persona())
     restarted_window = ShogiMainWindow(restarted_service, persona_store=store)
     qtbot.addWidget(restarted_window)
-    assert restarted_window.home_view.persona_selector.custom_name_edit.text() == ""
-    assert (
-        restarted_window.home_view.persona_selector.custom_profile_edit.toPlainText() == "1行目\n"
-    )
+    restarted_dlg = restarted_window.home_view.persona_selector.create_custom_persona_dialog()
+    qtbot.addWidget(restarted_dlg)
+    assert restarted_dlg.name_edit.text() == ""
+    assert restarted_dlg.profile_edit.toPlainText() == "1行目\n"
 
 
 def test_new_game_dialog_cancel_preserves_disk_images_and_readjust_crop_works(
@@ -824,3 +844,457 @@ def test_custom_and_default_personas_handle_expression_messages_without_crash(
         profile_dlg = PersonaProfileDialog(persona)
         qtbot.addWidget(profile_dlg)
         assert not profile_dlg.standing_label.pixmap().isNull()
+
+
+def test_custom_persona_dialog_save_cancel_crop_and_voice_preview(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """CustomPersonaDialog の保存・キャンセル非破壊・トリミング・試し聴きを検証する (Issue 179)."""
+    from shogi_mcp.application import VOICE_ID_JF_NEZUMI
+    from shogi_mcp.gui import CustomPersonaDialog
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "custom_dlg_store")
+    orig_png = tmp_path / "orig.png"
+    new_png = tmp_path / "new.png"
+    _create_sample_standing_image(orig_png, width=200, height=260)
+    new_img = QImage(200, 260, QImage.Format.Format_ARGB32)
+    new_img.fill(QColor(220, 40, 40))
+    assert new_img.save(str(new_png))
+
+    saved_standing = store.import_custom_standing_image(orig_png)
+    saved_avatar = store.save_custom_avatar_bytes(qimage_to_png_bytes(new_img))
+    orig_standing_bytes = saved_standing.read_bytes()
+    orig_avatar_bytes = saved_avatar.read_bytes()
+
+    initial = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="元の名前",
+            profile_text="元の紹介文",
+            standing_image_path=str(saved_standing),
+            avatar_image_path=str(saved_avatar),
+            crop=AvatarCropRect(0.0, 0.0, 1.0),
+        ),
+    )
+    store.save(initial)
+
+    crop_calls: list[AvatarCropRect] = []
+
+    def fake_crop(
+        _parent: QWidget,
+        src: QImage,
+        init_crop: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        crop_calls.append(init_crop)
+        dlg_crop = AvatarCropDialog(
+            src, initial_crop=AvatarCropRect(0.2, -0.3, 1.5), output_size=128
+        )
+        qtbot.addWidget(dlg_crop)
+        qtbot.mouseClick(dlg_crop.confirm_button, Qt.MouseButton.LeftButton)
+        assert dlg_crop.cropped_avatar_image is not None
+        return (dlg_crop.current_crop, dlg_crop.cropped_avatar_image)
+
+    # 1. キャンセル時は元 PersonaSettings およびディスク上の既存画像を一切破壊しないこと
+    dlg_cancel = CustomPersonaDialog(
+        initial,
+        persona_store=store,
+        image_file_picker=lambda _p: str(new_png),
+        crop_dialog_runner=fake_crop,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_cancel)
+    dlg_cancel.show()
+    assert "プリセット" not in _collect_all_visible_text(dlg_cancel)
+
+    dlg_cancel.name_edit.setText("変更後の名前")
+    dlg_cancel.profile_edit.setPlainText("変更後の紹介文")
+    qtbot.mouseClick(dlg_cancel.select_standing_button, Qt.MouseButton.LeftButton)
+    assert len(crop_calls) == 1
+
+    # 試し聴きシグナルが現在のボイス・話速で発火すること
+    preview_events: list[tuple[str, float]] = []
+    dlg_cancel.voice_preview_requested.connect(lambda vid, spd: preview_events.append((vid, spd)))
+    voice_idx = dlg_cancel.voice_combo.findData(VOICE_ID_JF_NEZUMI)
+    assert voice_idx >= 0
+    dlg_cancel.voice_combo.setCurrentIndex(voice_idx)
+    dlg_cancel.speed_slider.setValue(125)
+    assert dlg_cancel.speed_value_label.text() == "1.25x"
+    qtbot.mouseClick(dlg_cancel.preview_voice_button, Qt.MouseButton.LeftButton)
+    assert preview_events == [(VOICE_ID_JF_NEZUMI, 1.25)]
+
+    qtbot.mouseClick(dlg_cancel.cancel_button, Qt.MouseButton.LeftButton)
+    assert dlg_cancel.result_settings == initial
+    assert store.load() == initial
+    assert saved_standing.read_bytes() == orig_standing_bytes
+    assert saved_avatar.read_bytes() == orig_avatar_bytes
+
+    # 2. 保存時は設定と画像が永続化されること
+    dlg_save = CustomPersonaDialog(
+        initial,
+        persona_store=store,
+        image_file_picker=lambda _p: str(new_png),
+        crop_dialog_runner=fake_crop,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_save)
+    dlg_save.name_edit.setText("黒猫の師匠")
+    dlg_save.profile_edit.setPlainText("静かに一手を示す師匠。")
+    dlg_save.voice_combo.setCurrentIndex(dlg_save.voice_combo.findData(VOICE_ID_JF_NEZUMI))
+    dlg_save.speed_slider.setValue(115)
+    qtbot.mouseClick(dlg_save.select_standing_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(dlg_save.save_button, Qt.MouseButton.LeftButton)
+
+    saved = store.load()
+    assert dlg_save.result_settings == saved
+    assert saved.selected_persona_id == PERSONA_ID_CUSTOM
+    assert saved.custom.display_name == "黒猫の師匠"
+    assert saved.custom.profile_text == "静かに一手を示す師匠。"
+    assert saved.custom.voice_id == VOICE_ID_JF_NEZUMI
+    assert saved.custom.voice_speed == 1.15
+    assert saved.custom.crop == AvatarCropRect(0.2, -0.3, 1.5)
+    assert saved.custom.standing_image_path is not None
+    assert Path(saved.custom.standing_image_path).read_bytes() == new_png.read_bytes()
+    assert saved.custom.avatar_image_path is not None
+    saved_avatar_path = Path(saved.custom.avatar_image_path)
+    assert saved_avatar_path.is_file()
+    assert saved_avatar_path.read_bytes() != orig_avatar_bytes
+    assert not QImage(str(saved_avatar_path)).isNull()
+
+    # 3. 未対応画像形式エラー・トリミングキャンセル非破壊・再トリミング連携
+    gif_path = tmp_path / "unsupported.gif"
+    gif_path.write_bytes(b"GIF89a")
+    dlg_edge = CustomPersonaDialog(
+        saved,
+        persona_store=store,
+        image_file_picker=lambda _p: str(gif_path),
+        crop_dialog_runner=lambda _p, _src, _crop: None,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_edge)
+    dlg_edge.show()
+    qtbot.mouseClick(dlg_edge.select_standing_button, Qt.MouseButton.LeftButton)
+    assert dlg_edge.error_label.isVisible()
+    assert "未対応の画像形式" in dlg_edge.error_label.text()
+    assert not dlg_edge.has_staged_images
+
+    # トリミング画面キャンセル時はステージングされず既存設定も維持されること
+    dlg_crop_cancel = CustomPersonaDialog(
+        saved,
+        persona_store=store,
+        image_file_picker=lambda _p: str(orig_png),
+        crop_dialog_runner=lambda _p, _src, _crop: None,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_crop_cancel)
+    qtbot.mouseClick(dlg_crop_cancel.select_standing_button, Qt.MouseButton.LeftButton)
+    assert not dlg_crop_cancel.has_staged_images
+    assert dlg_crop_cancel.result_settings == saved
+
+    # adjust_crop_button からの再トリミングで前回 crop が初期値として渡ること
+    recrop_inputs: list[AvatarCropRect] = []
+
+    def recrop_runner(
+        _parent: QWidget,
+        src: QImage,
+        init_crop: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        recrop_inputs.append(init_crop)
+        dlg_crop = AvatarCropDialog(
+            src, initial_crop=AvatarCropRect(-0.1, 0.2, 2.0), output_size=128
+        )
+        qtbot.addWidget(dlg_crop)
+        qtbot.mouseClick(dlg_crop.confirm_button, Qt.MouseButton.LeftButton)
+        assert dlg_crop.cropped_avatar_image is not None
+        return (dlg_crop.current_crop, dlg_crop.cropped_avatar_image)
+
+    dlg_recrop = CustomPersonaDialog(
+        saved,
+        persona_store=store,
+        crop_dialog_runner=recrop_runner,
+        defer_store_writes=True,
+    )
+    qtbot.addWidget(dlg_recrop)
+    qtbot.mouseClick(dlg_recrop.adjust_crop_button, Qt.MouseButton.LeftButton)
+    assert recrop_inputs == [AvatarCropRect(0.2, -0.3, 1.5)]
+    assert dlg_recrop.has_staged_images
+
+    # 4. defer_store_writes=True の場合は保存押下後もディスクへ書き込まずステージング保持すること
+    dlg_defer = CustomPersonaDialog(
+        saved,
+        persona_store=store,
+        image_file_picker=lambda _p: str(orig_png),
+        crop_dialog_runner=fake_crop,
+        defer_store_writes=True,
+    )
+    qtbot.addWidget(dlg_defer)
+    dlg_defer.name_edit.setText("遅延保存テスト")
+    qtbot.mouseClick(dlg_defer.select_standing_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(dlg_defer.save_button, Qt.MouseButton.LeftButton)
+    assert dlg_defer.has_staged_images
+    assert dlg_defer.result_settings.custom.display_name == "遅延保存テスト"
+    assert store.load().custom.display_name == "黒猫の師匠"
+
+
+def test_persona_selector_gallery_mode_and_custom_dialog_launch(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """PersonaSelectorWidget(gallery=True) のギャラリー・試し聴き・編集ダイアログ連携を検証する."""
+    from shogi_mcp.gui import CustomPersonaDialog, build_app_stylesheet
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "gallery_store")
+    selector = PersonaSelectorWidget(
+        persona_store=store,
+        gallery=True,
+    )
+    selector.setStyleSheet(build_app_stylesheet())
+    qtbot.addWidget(selector)
+    selector.resize(680, 320)
+    selector.show()
+
+    assert selector.is_gallery is True
+    assert selector.findChildren(QLineEdit) == []
+    assert selector.findChildren(QPlainTextEdit) == []
+
+    # 5 択切替とボイス試し聴きシグナル
+    preview_events: list[tuple[str, float]] = []
+    selector.voice_preview_requested.connect(lambda vid, spd: preview_events.append((vid, spd)))
+
+    for preset in list_preset_personas():
+        qtbot.mouseClick(selector.persona_buttons[preset.persona_id], Qt.MouseButton.LeftButton)
+        assert selector.settings.selected_persona_id == preset.persona_id
+        assert selector.detail_stack.currentWidget() is selector.info_page
+        assert selector.detail_name_label.text() == preset.display_name
+        assert selector.persona_buttons[preset.persona_id].property("selected") == "true"
+        assert "プリセット" not in _collect_all_visible_text(selector)
+        assert preset.instruction_prompt not in _collect_all_visible_text(selector)
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_ALICE], Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(selector.info_preview_voice_button, Qt.MouseButton.LeftButton)
+    assert preview_events[-1] == (alice.voice_id, alice.voice_speed)
+
+    # カスタム選択時は埋め込みフォームを出さず、コンパクト要約＋編集ダイアログ起動ボタンを表示
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+    assert selector.detail_stack.currentWidget() is selector.gallery_custom_page
+    assert selector.edit_custom_button.isVisible()
+    assert selector.findChildren(QLineEdit) == []
+    assert selector.findChildren(QPlainTextEdit) == []
+    assert "プリセット" not in _collect_all_visible_text(selector)
+
+    # 編集ダイアログのキャンセル時は変更されないこと
+    monkeypatch.setattr(
+        CustomPersonaDialog,
+        "exec",
+        lambda dlg: (
+            dlg.name_edit.setText("キャンセル予定"),
+            int(CustomPersonaDialog.DialogCode.Rejected),
+        )[1],
+    )
+    qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
+    assert selector.settings.custom.display_name == ""
+
+    # 編集ダイアログの保存時は名前・紹介文・声色が反映・永続化されること
+    def accept_edit(dlg: CustomPersonaDialog) -> int:
+        dlg.name_edit.setText("ギャラリー師匠")
+        dlg.profile_edit.setPlainText("穏やかに教えてくれる。")
+        dlg.speed_slider.setValue(90)
+        qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+        return int(dlg.result())
+
+    monkeypatch.setattr(CustomPersonaDialog, "exec", accept_edit)
+    qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
+    assert selector.settings.custom.display_name == "ギャラリー師匠"
+    assert selector.gallery_custom_name_label.text() == "ギャラリー師匠"
+    assert selector.gallery_custom_profile_label.text() == "穏やかに教えてくれる。"
+    assert store.load().custom.display_name == "ギャラリー師匠"
+
+    # ギャラリーカスタムカードからの試し聴き
+    qtbot.mouseClick(selector.gallery_custom_preview_voice_button, Qt.MouseButton.LeftButton)
+    assert preview_events[-1][1] == 0.90
+
+
+def test_persona_selector_defer_store_writes_preserves_staged_images_on_reopen(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """defer_store_writes=True で画像保存後に名前のみ再編集・保存しても画像が失われない."""
+    from shogi_mcp.gui import CustomPersonaDialog
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "defer_reopen_store")
+    new_png = tmp_path / "reopen_standing.png"
+    standing_img = QImage(180, 240, QImage.Format.Format_ARGB32)
+    standing_img.fill(QColor(40, 140, 220))
+    assert standing_img.save(str(new_png))
+
+    def fake_crop(
+        _parent: QWidget,
+        src: QImage,
+        _init_crop: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        cropped = QImage(128, 128, QImage.Format.Format_ARGB32)
+        cropped.fill(QColor(15, 200, 120))
+        return (AvatarCropRect(0.1, -0.2, 1.4), cropped)
+
+    selector = PersonaSelectorWidget(
+        persona_store=store,
+        gallery=True,
+        defer_store_writes=True,
+        image_file_picker=lambda _p: str(new_png),
+        crop_dialog_runner=fake_crop,
+    )
+    qtbot.addWidget(selector)
+    qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+
+    # 1 回目: 立ち絵・切り抜き画像を選んで保存（ディスク未書込）
+    def first_edit(dlg: CustomPersonaDialog) -> int:
+        dlg.name_edit.setText("仮名")
+        qtbot.mouseClick(dlg.select_standing_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+        return int(dlg.result())
+
+    monkeypatch.setattr(CustomPersonaDialog, "exec", first_edit)
+    qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
+    assert selector.has_staged_images
+    assert store.load().custom.standing_image_path is None
+
+    # 2 回目: commit_staged_images() 前に再オープンして名前だけ変更・保存
+    def second_edit(dlg: CustomPersonaDialog) -> int:
+        assert dlg.has_staged_images
+        dlg.name_edit.setText("確定名")
+        qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+        return int(dlg.result())
+
+    monkeypatch.setattr(CustomPersonaDialog, "exec", second_edit)
+    qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
+    assert selector.has_staged_images
+    assert selector.settings.custom.display_name == "確定名"
+
+    committed = selector.commit_staged_images(store)
+    store.save(committed)
+    loaded = store.load()
+    assert loaded.custom.display_name == "確定名"
+    assert loaded.custom.standing_image_path is not None
+    assert Path(loaded.custom.standing_image_path).read_bytes() == new_png.read_bytes()
+    assert loaded.custom.avatar_image_path is not None
+    assert Path(loaded.custom.avatar_image_path).is_file()
+    assert not QImage(loaded.custom.avatar_image_path).isNull()
+
+
+def test_custom_persona_dialog_rollback_on_save_failure(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """保存途中で失敗した場合、ディスク上の既存画像とステージング状態が復元される."""
+    from shogi_mcp.gui import CustomPersonaDialog
+
+    store = PersonaSettingsStore(base_dir=tmp_path / "rollback_store")
+    orig_png = tmp_path / "orig_rb.png"
+    new_jpg = tmp_path / "new_rb.jpg"
+    _create_sample_standing_image(orig_png, width=180, height=240)
+    new_img = QImage(180, 240, QImage.Format.Format_ARGB32)
+    new_img.fill(QColor(210, 80, 30))
+    assert new_img.save(str(new_jpg))
+
+    saved_standing = store.import_custom_standing_image(orig_png)
+    saved_avatar = store.save_custom_avatar_bytes(qimage_to_png_bytes(new_img))
+    orig_standing_bytes = saved_standing.read_bytes()
+    orig_avatar_bytes = saved_avatar.read_bytes()
+
+    initial = PersonaSettings(
+        selected_persona_id=PERSONA_ID_CUSTOM,
+        custom=CustomPersonaConfig(
+            display_name="保持名",
+            profile_text="保持紹介文",
+            standing_image_path=str(saved_standing),
+            avatar_image_path=str(saved_avatar),
+            crop=AvatarCropRect(0.0, 0.0, 1.0),
+        ),
+    )
+    store.save(initial)
+
+    def fake_crop(
+        _parent: QWidget,
+        _src: QImage,
+        _init_crop: AvatarCropRect,
+    ) -> tuple[AvatarCropRect, QImage] | None:
+        cropped = QImage(128, 128, QImage.Format.Format_ARGB32)
+        cropped.fill(QColor(20, 220, 60))
+        return (AvatarCropRect(0.1, 0.1, 1.3), cropped)
+
+    # 1. save_custom_avatar_bytes が途中失敗した場合（立ち絵拡張子 .png -> .jpg 切替直後）
+    dlg_avatar_fail = CustomPersonaDialog(
+        initial,
+        persona_store=store,
+        image_file_picker=lambda _p: str(new_jpg),
+        crop_dialog_runner=fake_crop,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_avatar_fail)
+    dlg_avatar_fail.show()
+    dlg_avatar_fail.name_edit.setText("失敗予定")
+    qtbot.mouseClick(dlg_avatar_fail.select_standing_button, Qt.MouseButton.LeftButton)
+
+    def fail_avatar(_png_bytes: bytes) -> Path:
+        raise OSError("avatar disk full")
+
+    monkeypatch.setattr(store, "save_custom_avatar_bytes", fail_avatar)
+    qtbot.mouseClick(dlg_avatar_fail.save_button, Qt.MouseButton.LeftButton)
+    assert dlg_avatar_fail.error_label.isVisible()
+    assert "avatar disk full" in dlg_avatar_fail.error_label.text()
+    assert dlg_avatar_fail.has_staged_images
+    assert saved_standing.read_bytes() == orig_standing_bytes
+    assert saved_avatar.read_bytes() == orig_avatar_bytes
+    assert not (store.custom_assets_dir / "custom_standing.jpg").exists()
+
+    # キャンセルしても元状態・既存画像が完全維持されること
+    qtbot.mouseClick(dlg_avatar_fail.cancel_button, Qt.MouseButton.LeftButton)
+    assert dlg_avatar_fail.result_settings == initial
+    assert store.load() == initial
+    monkeypatch.undo()
+
+    # 2. 画像コミット完了後に store.save() が失敗した場合
+    dlg_save_fail = CustomPersonaDialog(
+        initial,
+        persona_store=store,
+        image_file_picker=lambda _p: str(new_jpg),
+        crop_dialog_runner=fake_crop,
+        defer_store_writes=False,
+    )
+    qtbot.addWidget(dlg_save_fail)
+    dlg_save_fail.show()
+    dlg_save_fail.name_edit.setText("JSON保存失敗")
+    qtbot.mouseClick(dlg_save_fail.select_standing_button, Qt.MouseButton.LeftButton)
+
+    def fail_store_save(_settings: PersonaSettings) -> None:
+        raise OSError("json write failed")
+
+    monkeypatch.setattr(store, "save", fail_store_save)
+    qtbot.mouseClick(dlg_save_fail.save_button, Qt.MouseButton.LeftButton)
+    assert dlg_save_fail.error_label.isVisible()
+    assert "json write failed" in dlg_save_fail.error_label.text()
+    assert dlg_save_fail.has_staged_images
+    assert saved_standing.read_bytes() == orig_standing_bytes
+    assert saved_avatar.read_bytes() == orig_avatar_bytes
+    assert not (store.custom_assets_dir / "custom_standing.jpg").exists()
+    monkeypatch.undo()
+    assert store.load() == initial
+
+
+def test_wizard_step_qss_disabled_specificity_and_pending_states() -> None:
+    """wizardStep の各状態 (:disabled および pending の hover/pressed) が定義されていること."""
+    from shogi_mcp.gui import build_app_stylesheet
+
+    qss = build_app_stylesheet()
+    for selector in (
+        'QPushButton[btnRole="wizardStep"][stepState="pending"]:hover',
+        'QPushButton[btnRole="wizardStep"][stepState="pending"]:pressed',
+        'QPushButton[btnRole="wizardStep"][stepState="pending"]:disabled',
+        'QPushButton[btnRole="wizardStep"][stepState="active"]:disabled',
+        'QPushButton[btnRole="wizardStep"][stepState="done"]:disabled',
+    ):
+        assert selector in qss, f"Missing QSS selector: {selector}"

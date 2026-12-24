@@ -239,14 +239,25 @@ class ShogiMainWindow(QMainWindow):
 
         # Page 0: ホーム / スタート画面（起動時初期表示）
         initial_snapshot = service.get_snapshot()
+        initial_coaching_settings = service.get_coaching_settings()
+        # 起動直後のモードカード選択と即開始チップ表示の参照元を一致させる
+        initial_mode = initial_snapshot.game_mode
+        initial_last_config = HomeStartConfig(
+            human_turn=initial_coaching_settings.last_human_turn,
+            game_mode=initial_mode,
+            support_frequency=self._support_frequency,
+            strength_level=self._strength_level,
+        )
         self.home_view = HomeView(
             mcp_info=mcp_info,
-            default_game_mode=initial_snapshot.game_mode,
+            default_turn=initial_coaching_settings.last_human_turn,
+            default_game_mode=initial_mode,
             initial_support_frequency=self._support_frequency,
             initial_persona_settings=self._persona_settings,
             persona_store=self._persona_store,
             asset_loader=self._persona_asset_loader,
             initial_strength_level=self._strength_level,
+            initial_last_start_config=initial_last_config,
             parent=self.view_stack,
         )
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
@@ -1328,6 +1339,9 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=resolved_strength,
             )
             self._game_session_started = True
+            if self.home_view.selected_turn is not resolved_turn:
+                self.home_view.set_selected_turn(resolved_turn)
+            self._sync_home_last_start_config(snapshot)
             self._apply_snapshot(snapshot)
             self.show_game_view()
             self._audio_manager.play_se(SE_GAME_START)
@@ -1598,6 +1612,7 @@ class ShogiMainWindow(QMainWindow):
         self._reset_post_game_review_state()
         self._voice_controller.cancel()
         self._sync_home_resume_state()
+        self.home_view.go_to_step(0, reset_progress=True)
         self.view_stack.setCurrentWidget(self.home_view)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
 
@@ -1673,6 +1688,20 @@ class ShogiMainWindow(QMainWindow):
             return False
         return self._game_session_started or len(snap.move_history) > 0
 
+    def _sync_home_last_start_config(self, snapshot: GameSnapshot) -> None:
+        """対局開始確定時にホーム Step 1 の即開始チップ表示を最新設定へ更新する.
+
+        キャラクター表示は常に `home_view.persona_selector` を単一情報源として参照する。
+        """
+        self.home_view.set_last_start_config(
+            HomeStartConfig(
+                human_turn=snapshot.human_turn,
+                game_mode=snapshot.game_mode,
+                support_frequency=snapshot.support_frequency,
+                strength_level=snapshot.strength_level,
+            )
+        )
+
     def _sync_home_resume_state(self) -> None:
         """ホーム画面の「進行中の対局に戻る」ボタン表示を最新スナップショットへ同期する."""
         snap = self._current_snapshot
@@ -1726,6 +1755,11 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=chosen_strength,
             )
             self._game_session_started = True
+            if self.home_view.selected_game_mode is not chosen_mode:
+                self.home_view.set_selected_game_mode(chosen_mode, emit=False)
+            if self.home_view.selected_turn is not chosen_turn:
+                self.home_view.set_selected_turn(chosen_turn)
+            self._sync_home_last_start_config(snapshot)
             self._apply_snapshot(snapshot)
             self.show_game_view()
             self._audio_manager.play_se(SE_GAME_START)
@@ -2020,6 +2054,9 @@ class ShogiMainWindow(QMainWindow):
                 strength_level=self._strength_level,
             )
             self._game_session_started = True
+            if self.home_view.selected_turn is not chosen_turn:
+                self.home_view.set_selected_turn(chosen_turn)
+            self._sync_home_last_start_config(snapshot)
             self._apply_snapshot(snapshot)
             self._audio_manager.play_se(SE_GAME_START)
             self.statusBar().showMessage(

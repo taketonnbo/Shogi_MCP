@@ -19,14 +19,33 @@ from typing import Any
 
 from shogi_mcp.application.coaching import DEFAULT_SUPPORT_FREQUENCY, SupportFrequency
 from shogi_mcp.application.persona_store import default_persona_storage_dir
-from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode
+from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
 from shogi_mcp.engine import DEFAULT_STRENGTH_LEVEL, StrengthLevel
 
 logger = logging.getLogger(__name__)
 
 COACHING_SETTINGS_FILENAME = "coaching_settings.json"
 DEFAULT_COACH_STRENGTH_LEVEL: StrengthLevel = StrengthLevel.MATSU
+DEFAULT_HUMAN_TURN: Turn = Turn.SENTE
 _COACHING_SETTINGS_SCHEMA_VERSION = 1
+
+_HUMAN_TURN_RAW_MAP: dict[str, Turn] = {
+    "sente": Turn.SENTE,
+    "b": Turn.SENTE,
+    "先手": Turn.SENTE,
+    "gote": Turn.GOTE,
+    "w": Turn.GOTE,
+    "後手": Turn.GOTE,
+}
+
+
+def _normalize_human_turn(raw: object, *, default: Turn = DEFAULT_HUMAN_TURN) -> Turn:
+    """任意入力から担当手番 `Turn` を安全に復元する。不正値時は既定値へフォールバック."""
+    if isinstance(raw, Turn):
+        return raw
+    if not isinstance(raw, str):
+        return default
+    return _HUMAN_TURN_RAW_MAP.get(raw.strip().lower(), default)
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,7 @@ class CoachingSettings:
     last_game_mode: GameMode = DEFAULT_GAME_MODE
     bot_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL
     coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
+    last_human_turn: Turn = DEFAULT_HUMAN_TURN
 
     def normalized(self) -> CoachingSettings:
         """各フィールドを安全な許容値へ正規化した `CoachingSettings` を返す.
@@ -57,6 +77,10 @@ class CoachingSettings:
                 default=DEFAULT_STRENGTH_LEVEL,
             ),
             coach_strength_level=DEFAULT_COACH_STRENGTH_LEVEL,
+            last_human_turn=_normalize_human_turn(
+                self.last_human_turn,
+                default=DEFAULT_HUMAN_TURN,
+            ),
         )
 
 
@@ -110,6 +134,10 @@ class CoachingSettingsStore:
                 default=DEFAULT_STRENGTH_LEVEL,
             ),
             coach_strength_level=DEFAULT_COACH_STRENGTH_LEVEL,
+            last_human_turn=_normalize_human_turn(
+                data.get("last_human_turn"),
+                default=DEFAULT_HUMAN_TURN,
+            ),
         )
 
     def save(self, settings: CoachingSettings) -> None:
@@ -122,6 +150,7 @@ class CoachingSettingsStore:
             "last_game_mode": normalized.last_game_mode.value,
             "bot_strength_level": normalized.bot_strength_level.value,
             "coach_strength_level": normalized.coach_strength_level.value,
+            "last_human_turn": normalized.last_human_turn.value,
         }
         serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
@@ -147,3 +176,7 @@ class CoachingSettingsStore:
     def resolve_last_game_mode(self) -> GameMode:
         """保存済み設定を読み込み、最後に選択した `GameMode` を返す."""
         return self.load().last_game_mode
+
+    def resolve_last_human_turn(self) -> Turn:
+        """保存済み設定を読み込み、最後に選択した担当手番 `Turn` を返す."""
+        return self.load().last_human_turn

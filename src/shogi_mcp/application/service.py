@@ -122,6 +122,7 @@ class GameApplicationService:
         # コーチ側の解析強さ（ヒント・悪手検知・おまかせ・MCP 局面確認）は常に松（最大）固定
         _ = coach_strength_level
         self._coach_strength_level: StrengthLevel = DEFAULT_COACH_STRENGTH_LEVEL
+        self._last_human_turn: Turn = loaded.last_human_turn
         self._bot_min_move_delay_sec: float = max(0.0, float(bot_min_move_delay_sec))
 
         self._game = Game.new_game(human_turn=initial_human_turn, mode=resolved_mode)
@@ -352,6 +353,7 @@ class GameApplicationService:
                 last_game_mode=self._game.mode,
                 bot_strength_level=self._strength_level,
                 coach_strength_level=self._coach_strength_level,
+                last_human_turn=self._last_human_turn,
             )
 
     def set_support_frequency(self, frequency: SupportFrequency | str) -> GameSnapshot:
@@ -368,6 +370,7 @@ class GameApplicationService:
                 last_game_mode=self._game.mode,
                 bot_strength_level=self._strength_level,
                 coach_strength_level=self._coach_strength_level,
+                last_human_turn=self._last_human_turn,
             )
             self._enqueue_locked(
                 [GameEvent(kind=GameEventKind.SUPPORT_FREQUENCY_CHANGED, snapshot=snapshot)]
@@ -492,6 +495,7 @@ class GameApplicationService:
                 self._strength_level = resolved_strength
 
             self._game = Game.new_game(human_turn=human_turn, mode=resolved_mode)
+            self._last_human_turn = human_turn
             self._coaching.reset()
             self._last_human_move_was_check = False
             self._last_human_move_captured_major = False
@@ -516,6 +520,7 @@ class GameApplicationService:
                 last_game_mode=self._game.mode,
                 bot_strength_level=self._strength_level,
                 coach_strength_level=self._coach_strength_level,
+                last_human_turn=self._last_human_turn,
             )
             self._enqueue_locked([GameEvent(kind=GameEventKind.GAME_STARTED, snapshot=snapshot)])
             self._turn_cond.notify_all()

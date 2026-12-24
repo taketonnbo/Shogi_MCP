@@ -1,16 +1,20 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-009`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
 
 ## 1. 画面概要・画面遷移
 
-Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィジェットに `QStackedWidget` を採用し、和モダンテーマのもとで **ホーム／スタート画面（`HomeView`）** と **対局画面（`game_view`）** を切り替える 2 画面構成を提供する。
-アプリ起動時は `HomeView` を初期表示し、MCP 接続設定および 2 段ステータス詳細確認はヘッダー右上の 3 段階ステータスバッジ（`McpStatusBadge`）またはホーム画面バナーから開く **MCP 接続・エージェント状態モーダル（`McpConnectionDialog`）** へ集約する。
+Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィジェットに `QStackedWidget` を採用し、和モダンテーマのもとで **ホーム／スタート画面（`HomeView`：3 ステップ・ウィザード型）** と **対局画面（`game_view`）** を切り替える 2 画面構成を提供する。
+アプリ起動時・対局画面の「← ホーム」押下時・終局オーバーレイの「ホームへ戻る」押下時は `HomeView` の Step 1 を表示し、MCP 接続設定および 2 段ステータス詳細確認はヘッダー右上の 3 段階ステータスバッジ（`McpStatusBadge`）または Step 1 バナーから開く **MCP 接続・エージェント状態モーダル（`McpConnectionDialog`）** へ集約する。
 
 ```mermaid
 flowchart LR
-    Home["ホーム / スタート画面<br/>(HomeView / 初期表示)"] -->|"「対局を開始する」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局を開始する」／「コーチング対局を開始する」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home -->|"Step 2 カスタム「カスタムキャラクターを編集…」"| CustomModal["カスタムキャラクター編集モーダル<br/>(CustomPersonaDialog)"]
+    CustomModal -->|"「立ち絵画像を選択…」 / 「アイコン位置を調整」"| CropModal["丸形アイコントリミングモーダル<br/>(AvatarCropDialog)"]
+    CropModal -->|"決定 / キャンセル"| CustomModal
+    CustomModal -->|"保存 / キャンセル"| Home
     Game -->|"「← ホーム」"| Home
     Game -->|"終局時自動表示"| Overlay["終局リザルトオーバーレイ<br/>(GameOverOverlay)"]
     Overlay -->|"「閉じる」 / 「← 対局画面に戻る」 / Escape"| Game
@@ -37,52 +41,52 @@ flowchart LR
 
 ## 2. レイアウト構成（As-Is ASCII モックアップ）
 
-### 2.1 ホーム / スタート画面（起動時初期表示）
+### 2.1 ホーム / スタート画面（`HomeView`：3 ステップ・ウィザード型）
+
+上部スリムヘッダー（アプリアイコン・タイトル・クイックミュート・「音声設定」・`McpStatusBadge`）と、中央カード内のプログレスステッパー（`① モード › ② 相手選択（コーチング時: ② コーチ選択） › ③ 手番・強さ・確認`）および `QStackedWidget` 3 ページで構成し、通常サイズ（1120×760）および狭小幅（960px）で縦スクロール不要で収まる。
 
 ```text
 +---------------------------------------------------------------------------------+
 | [☗] Shogi_MCP — AI 対話将棋              [🔊] [音声設定] [● AI 接続待ち / 接続済み] |
 +---------------------------------------------------------------------------------+
 |                                                                                 |
-|                 +---------------------------------------------+                 |
-|                 |                  Shogi_MCP                  |                 |
-|                 |   AI エージェントと MCP 経由で対話しながら  |                 |
-|                 |                 楽しむ本将棋                |                 |
-|                 | +-----------------------------------------+ |                 |
-|                 | | AI エージェントの接続を待っています     | |                 |
-|                 | | MCP サーバ稼働中 (127.0.0.1:8765)       | |                 |
-|                 | |                       [接続設定を開く]  | |                 |
-|                 | +-----------------------------------------+ |                 |
-|                 | 対局モードを選択（対等2択・優劣バッジなし） |                 |
-|                 | +-------------------+ +-------------------+ |                 |
-|                 | | ⚔️ 通常対局        | | 🎓 コーチングモード | |                 |
-|                 | | あなた vs AIキャラ | | あなた＋コーチvsBOT| |                 |
-|                 | +-------------------+ +-------------------+ |                 |
-|                 | あなたの担当手番を選択                      |                 |
-|                 | +-------------------+ +-------------------+ |                 |
-|                 | | ☗ 先手（あなた）  | | ☖ 後手（あなた）  | |                 |
-|                 | | 初手を指します    | | AI が初手を指す   | |                 |
-|                 | +-------------------+ +-------------------+ |                 |
-|                 | 対局相手を選択                              |                 |
-|                 | [アリス][セバスチャン][かなで][カスタム][標準]|                 |
-|                 | +-----------------------------------------+ |                 |
-|                 | | [立ち絵] キャラクター名・肩書き         | |                 |
-|                 | |          確定キャラクター紹介文         | |                 |
-|                 | |  ※カスタム時は立ち絵選択・トリミング・  | |                 |
-|                 | |    名前／設定テキスト入力欄へ切替       | |                 |
-|                 | +-----------------------------------------+ |                 |
-|                 | AI / 対戦相手 BOT の強さを選択              |                 |
-|                 | [ 梅（初級） ] [ 竹（中級） ] [ 松（上級） ] |                 |
-|                 | サポート頻度を選択（コーチング時のみ表示）  |                 |
-|                 | [   控えめ   ] [   標準   ] [   手厚い   ]  |                 |
-|                 | [       対局／コーチング対局を開始する      ] |                 |
-|                 | [  進行中の対局に戻る（未終局時のみ表示） ] |                 |
-|                 +---------------------------------------------+                 |
+|           +---------------------------------------------------------+           |
+|           |  ( ① モード ) › ( ② 相手 / コーチ選択 ) › ( ③ 手番・強さ・確認 )  |           |
+|           +---------------------------------------------------------+           |
+|           | [Step 1: モード選択]                                     |           |
+|           |   Shogi_MCP / サブタイトル                               |           |
+|           |   [MCP 接続バナー（接続済み時は1行コンパクト）][接続設定] |           |
+|           |   [進行中の対局があります（未終局時のみ）][進行中の対局へ]|           |
+|           |   +------------------------+  +------------------------+ |           |
+|           |   | ⚔️ 通常対局             |  | 🎓 コーチングモード     | |           |
+|           |   | あなた vs AI キャラ    |  | あなた＋コーチvs将棋BOT| |           |
+|           |   +------------------------+  +------------------------+ |           |
+|           |   [前回の設定: サマリー]        [同じ設定ですぐ開始 →]   |           |
+|           +---------------------------------------------------------+           |
+|           | [Step 2: 相手 / コーチ選択（左右 2 カラム・主役立ち絵）] |           |
+|           |   +-----------------+  [アリス][セバスチャン][かなで][カ][標準] |   |
+|           |   |                 |  +----------------------------------+ |   |
+|           |   |   主役立ち絵    |  | キャラ名・肩書き [ボイス試し聴き] | |   |
+|           |   |   (270 × 360)   |  | 紹介文（カスタム時は要約＋       | |   |
+|           |   | 肩書き・キャラ名|  | [カスタムキャラクターを編集…]）  | |   |
+|           |   +-----------------+  +----------------------------------+ |   |
+|           |   [← モードに戻る]              [次へ：手番・強さを選ぶ→]|           |
+|           +---------------------------------------------------------+           |
+|           | [Step 3: 手番・強さ・確認]                               |           |
+|           |   [ ☗ 先手（あなた） ]       [ ☖ 後手（あなた） ]        |           |
+|           |   [ 梅（初級） ] [ 竹（中級） ] [ 松（上級） ]           |           |
+|           |   [ 控えめ ] [ 標準 ] [ 手厚い ]（コーチング時のみ）     |           |
+|           |   [対局内容の確認: 最終サマリー帯]                       |           |
+|           |   [MCP 未接続時の安心案内（未接続時のみ）]               |           |
+|           |   [← 戻る]                      [対局／コーチング開始]   |           |
+|           +---------------------------------------------------------+           |
 |                                                                                 |
 +---------------------------------------------------------------------------------+
 | ステータスバー（通知・エラー表示）                                              |
 +---------------------------------------------------------------------------------+
 ```
+
+> **前回設定復元・即開始チップ契約**: アプリ起動時は `coaching_settings.json` の前回担当手番（`last_human_turn`）と初期スナップショットの対局モード（既定: 通常対局）を既定選択へ反映し、Step 1 の「同じ設定ですぐ開始」チップおよび Step 3 の最終サマリー帯へ `format_home_start_summary()` / `format_quick_start_chip_text()` の出力を表示する。キャラクター表示は常に `persona_selector` を単一情報源とし、対局開始確定時に `set_last_start_config()` で最新設定へ更新する。
 
 ### 2.2 対局画面（`game_view`：スリムヘッダー + 2 カラム約 58%:42% + 終局オーバーレイ）
 
@@ -140,9 +144,9 @@ flowchart LR
 | スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`） | ホーム画面はアイコン＋タイトル＋クイックミュート＋「音声設定」＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
 | AI 強さレベル選択（ホーム＆対局ヘッダー） | `StrengthSelectorWidget` (`QFrame` + `QPushButton` + `QLabel`) | `panelRole="strengthSegment"`, `labelRole="strengthPrefix"`, `btnRole="strengthCard" / "strengthSeg"`（`selected="true" / "false"`、`accent-primary*`, `surface-elevated`, `surface-subtle`） | ホーム画面は特徴説明付き 3 枚カード（梅・竹・松）、対局ヘッダーは `強さ: [ 梅 | 竹 | 松 ]` の常時視認コンパクトセグメント。対局中でも 1 クリック非破壊切替・双方向同期・永続化 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
-| ホーム中央カード・接続バナー | `HomeView` (`QFrame` + `QLabel` + `QPushButton`) | `panelRole="homeCard"`, `labelRole="heroTitle" / "heroSubtitle"`, `statusCardRole="connected" / "waiting" / "error"`, `statusTextRole`, `statusSubtextRole`, `btnRole="secondary"` | 3 状態の接続状態案内と「接続設定を開く」導線をリアルタイム同期 |
-| 手番選択・モード2択カード・頻度・開始／復帰ボタン | `HomeView`, `SupportFrequencySelectorWidget` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="modeCard" / "turnCard" / "freqCard"`（`selected="true" / "false"`）, `btnRole="primary"`, `btnRole="secondary"` | 選択中 × ホバー分離。通常対局とコーチングモードは優劣・推奨バッジなしの対等 2 択カード。コーチング選択時のみサポート頻度 3 枚カード（控えめ／標準／手厚い）を表示。縦スクロール対応。「進行中の対局に戻る」は未終局の進行中対局があるときのみ表示 |
-| キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`, `QComboBox`, `QSlider`) | `btnRole="personaCard"`（`selected="true" / "false"`）, `btnRole="ghost"`（「試し聴き」）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile" / "cardCaption"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（短縮名: アリス／セバスチャン／かなで／カスタム／標準、選択時は枠線 2px 化に伴うパディング補正で外形サイズ維持）＋詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）。内部プロンプトや「プリセット」文言は非表示。カスタム時は立ち絵選択→自動トリミング起動＋名前／紹介文入力に加え、日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested` シグナル）を提供 |
+| ホーム中央カード・ステッパー・接続バナー・即開始チップ・サマリー帯・安心案内 | `HomeView` (`QFrame` + `QStackedWidget` + `QLabel` + `QPushButton`) | `panelRole="homeCard" / "wizardStepper" / "activeGameStrip" / "quickStartChip" / "wizardSummaryBar" / "offlineNotice"`, `btnRole="wizardStep"`（`stepState="active" / "done" / "pending"`）, `labelRole="wizardStepConnector"`（`done="true" / "false"`）, `labelRole="heroTitle" / "heroSubtitle" / "activeGameStripText" / "quickStartCaption" / "quickStartSummary" / "wizardSummaryTitle" / "wizardSummaryDetail" / "offlineNoticeText"`, `statusCardRole="connected" / "waiting" / "error"`, `btnRole="quickStartChip" / "secondary"` | 接続済み時はバナーを 1 行コンパクト化し、未接続・停止時は詳細＋設定導線を表示。到達済みステップはステッパーからクリック戻り可能、未到達ステップは disabled 表示。Step 3 のオフライン安心案内は未接続時のみモード別文言で表示 |
+| モード2択大型カード・手番選択・頻度・開始／復帰ボタン | `HomeView`, `SupportFrequencySelectorWidget` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="modeCardLarge" / "turnCard" / "freqCard"`（`selected="true" / "false"`）, `labelRole="modeCardTitle" / "modeCardSubtitle"`（`selected="true" / "false"`）, `btnRole="primary"`, `btnRole="secondary"` | 通常対局とコーチングモードは優劣・推奨バッジなしの対等大型 2 択カードで、クリック時にモード確定して Step 2 へ自動遷移する。コーチング選択時のみ Step 3 にサポート頻度 3 枚カード（控えめ／標準／手厚い）を表示。未終局の進行中対局があるときのみ Step 1 上部に復帰ストリップと「進行中の対局に戻る」を表示 |
+| キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`, `QComboBox`, `QSlider`) | `btnRole="personaCard" / "personaGalleryCard"`（`selected="true" / "false"`）, `btnRole="ghost"`（「ボイス試し聴き」／「試し聴き」）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile" / "personaGalleryName" / "personaGalleryTagline" / "cardCaption"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（短縮名: アリス／セバスチャン／かなで／カスタム／標準、選択時は枠線 2px 化に伴うパディング補正で外形サイズ維持）＋詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）。内部プロンプトや「プリセット」文言は非表示。既定モード（`gallery=False`）のカスタム時は埋め込み編集 UI を表示し、ギャラリーモード（`gallery=True`）時は大きめの丸形アイコン・一言肩書き付き 5 択カード＋通常キャラ「ボイス試し聴き」＋カスタム要約カード（「カスタムキャラクターを編集…」ボタンから `CustomPersonaDialog` を起動）を表示 |
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
 | レスポンシブ将棋盤・五角形駒・相手軌跡・コーチングオーバーレイ | `ShogiBoardWidget` + `piece_renderer` | `panelRole="boardFrame"`, `board-frame*`, `board-surface*`, `board-grid-border`, `board-coord-text`, `board-cell-*`, `board-cell-opponent-trail*`, `piece-*`, `accent-warning`, `overlay-offense*`, `overlay-defense*`, `overlay-danger*`, `overlay-chance*`, `overlay-outline`, `overlay-preview-border` | `QPainter` によるアスペクト比維持・中央拡大描画、4 箇所の星、段筋座標反転追従、五角形黄楊風駒、人間直前手アンバー・相手手（BOT／通常対局 AI 双方）の全経路薄い赤背景軌跡（案 1）・合法手ガイドに加え、コーチング用マス強調枠・攻め(青)/守り(緑)候補矢印・赤点線矢印（行き先のみ・固定原因ラベル非描画）・振り返り用読み取り専用プレビュー（入力完全遮断）を描画 |
 | コーチング相手 BOT バー・警告／好機バナー・プレビュー復帰バー・盤面下アクションバー | `BotOpponentBar`, `BlunderBannerWidget`, `ChanceBannerWidget`, `PreviewReturnBar`, `CoachingActionBar`, `SupportFrequencySelectorWidget` | `panelRole="botStatusBar" / "blunderBanner" / "chanceBanner" / "previewReturnBar" / "coachingActionBar" / "coachingHintSummary" / "freqSegment"`, `labelRole="botStatusTitle" / "botThinkingBadge" / "blunderTitle" / "blunderDetail" / "chanceTitle" / "chanceDetail" / "previewReturnTitle" / "previewReturnDetail" / "coachingHintText"`, `btnRole="coachingAction" / "freqSeg" / "primary" / "secondary"`, `statusRole="blunder_hold"`, `coaching-*`, `banner-blunder-*`, `banner-chance-*`, `accent-primary-soft`, `status-connected-*` | コーチングモード時のみ表示。上部相手 BOT 情報＋思考中インジケータ、終局 3 局面プレビュー中のみ表示される「📌 振り返りプレビュー中（読み取り専用）」復帰バー（「振り返りへ戻る」ボタン）、非ブロッキングな「⚠️ ちょっと待った！」（`↩ やり直す`/`そのまま指す`・固定原因ラベルなし）および「✨ チャンス到来！」バナー、盤面下アクションバー（段階ヒント `💡 ヒント ○○○`→`💡 方針 ●○○`→`💡 駒 ●●○`→`💡 矢印 ●●●`〔Lv 表記なし〕・`↩ 待った`・`？ 相手の狙いは`・`✨ 1手おまかせ`・頻度セグメント・マスク済みヒント要約）を提供 |
@@ -167,6 +171,9 @@ flowchart LR
   - 対局画面の「新規対局」ボタン押下時に表示。人間の担当手番を選択するラジオボタン（先手／後手）、コンパクト構成のキャラクター選択ウィジェット（`PersonaSelectorWidget(compact=True)`）、AI の強さコンパクトセレクタ（`StrengthSelectorWidget(compact=True)`）、`btnRole="primary"`「対局開始」、`btnRole="secondary"`「キャンセル」を配置。
 - **丸形アイコントリミングダイアログ（`AvatarCropDialog`, `dialogRole="modal"`）**:
   - カスタムキャラクターの「立ち絵画像を選択…」直後または「アイコン位置を調整」押下時に表示。左カラムに `AvatarCropCanvas`（`crop-canvas-bg`, `surface-overlay` 半透明マスク, `crop-guide-ring` 円枠）と拡大率スライダー（`1.00x〜3.00x`）・「リセット」ボタン、右カラムに `panelRole="personaPreviewBox"`（ホーム 64px / チャット 36px のリアルタイム仕上がり丸形プレビュー）、フッターに「キャンセル」「この位置で決定」を配置。
+- **カスタムキャラクター編集ダイアログ（`CustomPersonaDialog`, `dialogRole="modal"`）**:
+  - `PersonaSelectorWidget(gallery=True)` でカスタム選択時の「カスタムキャラクターを編集…」ボタン押下時に表示。`panelRole="customPersonaSection"` 内に、左カラム（立ち絵・丸形アイコンプレビュー、「立ち絵画像を選択…」→ `AvatarCropDialog` 自動起動、「アイコン位置を調整」、対応形式案内 `labelRole="customPersonaHint"`）と右カラム（キャラクター名、紹介文、日本語 5 ボイス選択コンボ、「試し聴き」ボタン〔`voice_preview_requested` シグナル〕、話速スライダー `0.60x〜1.60x`、エラー表示 `statusSubtextRole="error"`）、フッターに「キャンセル」「保存」を配置。
+  - キャンセル時は元の `PersonaSettings` およびディスク上の既存画像を一切破壊せず、保存時のみ反映・永続化する（`defer_store_writes=True` 時はメモリ上にステージングして呼び出し側確定時に保存）。UI 上に「プリセット」文言・LLM 向け内部プロンプトを表示しない。
 - **閲覧専用キャラクタープロフィールモーダル（`PersonaProfileDialog`, `dialogRole="modal"`）**:
   - チャット上部ヘッダーのキャラチップ・AI 吹き出し左横の丸形アイコン・相手駒台のミニ丸形アイコンをクリックした際に非ブロッキング（ウィンドウモーダル）で表示。
   - 和モダン 2 カラム構成：左カラムに `panelRole="personaProfileStanding"`（220×294 の立ち絵表示）、右カラムに `labelRole="personaProfileTitle"`（キャラクター名）・`labelRole="personaSubtitle"`（一言肩書き、空時は非表示）・`scrollRole="personaProfileScroll"`（スクロール対応のキャラクター紹介文）、フッターに `btnRole="primary"`「閉じる」ボタンのみを配置。
@@ -204,7 +211,7 @@ flowchart LR
 
 ## 6. インタラクション・画面固有トリガー
 
-- **画面遷移・キャラクター選択・カスタム丸形トリミング（`HomeView` / `PersonaSelectorWidget` / `AvatarCropDialog` ⇄ `game_view`）**: ホーム画面で手番カードと対局相手キャラクターを選択し「対局を開始する」を押すと、選択内容・カスタム設定をローカルへ永続化・サービス反映したうえで新規対局を開始して対局画面へ切り替わる（進行中対局がある場合は破棄確認ダイアログを挟む）。カスタム選択時に立ち絵画像を選ぶと `AvatarCropDialog` が自動起動し、マウスドラッグ（円内空白防止クランプ付き）と拡大率スライダーで丸形アイコン位置を決定できる（キャンセル時は既存設定を非破壊）。対局画面左上の「← ホーム」で進行中対局を保持したままホーム画面へ戻り、未終局時は「進行中の対局に戻る」から元の局面へ復帰できる。
+- **画面遷移・3 ステップ・ウィザード操作・カスタム丸形トリミング（`HomeView` / `PersonaSelectorWidget` / `CustomPersonaDialog` / `AvatarCropDialog` ⇄ `game_view`）**: アプリ起動時・対局画面の「← ホーム」押下時・終局オーバーレイの「ホームへ戻る」押下時は `HomeView` の Step 1 を表示する。Step 1 で対等な大型 2 択モードカードを押すと Step 2（ギャラリー構成の相手／コーチ選択・ボイス試し聴き・`CustomPersonaDialog` 編集）へ自動遷移し、「次へ：手番・強さを選ぶ →」で Step 3（手番・強さ・コーチング時のみサポート頻度・最終サマリー帯・未接続時安心案内）へ進む。上部ステッパーまたは「← 戻る」で到達済みステップへ戻りつつ選択状態を保持できる。Step 1 の「同じ設定ですぐ開始」ボタンは前回設定のまま 1 クリックで開始要求を発火し、進行中対局がある場合は破棄確認ダイアログを経由する（キャンセル時は進行中対局および前回設定を非破壊）。未終局時は Step 1 の復帰ストリップ「進行中の対局に戻る」から元の局面へ復帰できる。
 - **AI 強さレベル切替（`StrengthSelectorWidget`）**: ホーム画面の 3 枚カードまたは対局画面スリムヘッダーのコンパクト 3 段セグメント（梅・竹・松）を 1 クリックすると、盤面・持ち駒・手番・対話履歴を一切破壊せず現在設定のみ即時更新・永続化し、ホーム／対局ヘッダー／MCP 応答へ同期反映する（`CN-PLAY-008`, `CN-PLAY-INV-004`）。
 - **終局リザルトオーバーレイ操作（`GameOverOverlay` / `PreviewReturnBar`）**: 終局遷移時に自動表示され、暗幕クリックの背面貫通を遮断する。AI 接続時は応答待ちローディング（20 秒タイムアウト付き）→感想／総評到着で本文差し替え・チャット記録・1 回読み上げ、AI 未接続／停止時またはタイムアウト時はモード別・キャラ別定型感想／タッグ総評へフォールバック＋終局 SE 後 700ms 遅延読み上げを行う。感想エリアの「読み上げ」ボタンで再生／停止を切り替えられる（文分割先行合成のチャンク間ギャップで表示をチラつかせない）。通常対局時は「もう一度対局する」で新規対局ダイアログを開き確定時に再戦開始・自動非表示（キャンセル時は維持）、「閉じる」または `Escape` で閉じて背面の終局盤面・チャットを確認可能（以後 AI 感想が届いても再表示しない）、「ホームへ戻る」でタイマー・音声を停止しオーバーレイを閉じてホーム画面へ遷移する。コーチングモード時は「この対局で大事だった 3 局面」カード押下でオーバーレイを一時非表示にして該当手数の盤面＋上下持ち駒を読み取り専用プレビュー表示し、上部の `PreviewReturnBar`「振り返りへ戻る」から総評状態を保持したまま終局オーバーレイへ即復帰できる。「ヒント控えめで再戦」で同 BOT 強さ・サポート頻度 `控えめ` にて即時再戦、「次は「竹/松 BOT」に挑戦 →」（松時は「もう一度「松 BOT（上級）」に挑戦 →」）で次段階 BOT へステップアップ再戦、「← 対局画面に戻る」でプレビュー解除のうえ対局画面確認、「🏠 ホームに戻る」でプレビュー・音声・タイマーをすべて安全解放してホーム画面へ復帰する。
 - **MCP 接続モーダル起動・コピー**: ホーム画面・対局画面の右上 `McpStatusBadge`、ホームバナーのボタン、またはチャット未接続案内バーの「接続設定」ボタン押下で `McpConnectionDialog` を開き、URL・`stdio` コマンドの「コピー」押下でクリップボードへ格納しフィードバックを表示する（次回再オープン時にフィードバックをクリア）。

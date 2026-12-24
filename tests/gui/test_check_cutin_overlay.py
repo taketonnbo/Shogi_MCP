@@ -250,10 +250,18 @@ def test_cutin_overlay_fallback_without_standing_and_corrupted_file(
     overlay2.shutdown()
 
 
+def _start_game_from_home(qtbot: Any, window: ShogiMainWindow) -> None:
+    """ホーム画面のウィザード Step 1 -> 2 -> 3 を辿って対局を開始する."""
+    hv = window.home_view
+    qtbot.mouseClick(hv.normal_mode_card, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
+
+
 def test_main_window_check_cutin_sync_and_guards(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
     window.show()
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     assert window.is_game_view_active
 
     # 1. 人間の王手: SE_CHECK と同期してカットイン表示（attacker_is_human=True）
@@ -341,7 +349,7 @@ def test_main_window_cutin_disabled_setting_suppresses_and_dismisses(
 ) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
     window.show()
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
 
     base_rev = window._current_snapshot.revision if window._current_snapshot else 1
     alice = get_preset_persona("alice")
@@ -382,7 +390,7 @@ def test_main_window_cutin_dismissed_when_game_changed_by_service(
 ) -> None:
     window, svc, _audio, _store = _make_window(qtbot, tmp_path)
     window.show()
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     alice = get_preset_persona("alice")
     base_rev = window._current_snapshot.revision if window._current_snapshot else 1
     window._apply_snapshot(

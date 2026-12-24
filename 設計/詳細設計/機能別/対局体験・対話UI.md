@@ -20,7 +20,7 @@ flowchart TD
 
     McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
-    MainWin --> HomeView["HomeView<br/>(ホーム画面・モード2択＆手番＆キャラ＆強さ＆頻度)"]
+    MainWin --> HomeView["HomeView<br/>(3ステップ・ウィザード：モード→相手/コーチ→手番・強さ・確認)"]
     MainWin --> CoachCtrl["CoachingUiController<br/>(コーチング状態同期・非ブロッキング操作調停)"]
     MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・プレビュー復帰バー・アクションバー・頻度UI)"]
     CoachCtrl --> CoachWidgets
@@ -52,8 +52,12 @@ flowchart TD
     HomeView --> StrengthSel
     NewGameDlg --> PersonaSel
     NewGameDlg --> StrengthSel
+    PersonaSel --> CustomDlg["CustomPersonaDialog<br/>(カスタムキャラ編集モーダル)"]
     PersonaSel --> CropDlg["AvatarCropDialog<br/>(PySide6丸形トリミング)"]
     PersonaSel --> PersonaAssets["PersonaAssetLoader<br/>(立ち絵・丸形アイコンキャッシュ)"]
+    CustomDlg --> CropDlg
+    CustomDlg --> PersonaAssets
+    CustomDlg --> TtsBackend
     ProfileDlg --> PersonaAssets
     Chat --> PersonaAssets
     CutIn --> PersonaAssets
@@ -141,9 +145,11 @@ sequenceDiagram
 - **破棄安全**: 両ブリッジとも `dispose()` の明示呼び出し（冪等）に加え、`QObject.destroyed` シグナルへ `self` を強参照しない `_BridgeLifetime.dispose()` を接続し、親破棄時の購読リークと `RuntimeError` 競合を防止する。
 
 ### 4.2 画面遷移・MCP モーダル管理・対話非干渉と操作保護
-- **画面遷移（`QStackedWidget`）と進行中対局保護**:
-  - `ShogiMainWindow` は中央に `QStackedWidget` を持ち、起動時は `HomeView`（ページ 0）を表示する。ホーム画面の「対局を開始する」または「進行中の対局に戻る」で対局画面（ページ 1）へ遷移し、対局画面左上の「← ホーム」で進行中の局面状態を保持したままホーム画面へ復帰する。
-  - ホーム画面から新規対局を開始する際も `service.is_game_in_progress()` を確認し、1 手以上進行中かつ未終局の場合は破棄確認ダイアログを経由する（`CN-APP-INV-003`）。
+- **画面遷移（`QStackedWidget`）・3 ステップ・ウィザード（`HomeView`）および進行中対局保護**:
+  - `ShogiMainWindow` は中央に `QStackedWidget` を持ち、起動時は `HomeView`（ページ 0、Step 1）を表示する。`HomeView` は内部にプログレスステッパー（`panelRole="wizardStepper"`, `btnRole="wizardStep"`, `stepState="active"|"done"|"pending"`）と 3 ページの `QStackedWidget`（Step 1: モード選択・接続バナー・復帰ストリップ・即開始チップ / Step 2: `PersonaSelectorWidget(gallery=True)` / Step 3: 手番・強さ・コーチング時のみ頻度・最終サマリー帯・未接続安心案内）を備え、`current_step` / `go_to_step(step, reset_progress=...)` / `set_last_start_config(config, persona=...)` を公開する。到達済みステップ（`<= _max_visited_step`）はステッパーから戻り・再前進可能とし、未到達ステップは disabled とする。
+  - 起動時は `service.get_coaching_settings()` の `last_human_turn` と `initial_snapshot.game_mode` を `HomeView`（`default_turn`, `default_game_mode`, `initial_last_start_config`）へ渡して起動直後のモード選択と即開始チップの参照元を一致させ、対局開始確定時（ホーム画面／即開始チップ／新規対局ダイアログ／コーチング再戦）は `service.start_new_game()` 経由で `coaching_settings.json` へ永続化しつつ `_sync_home_last_start_config()` で Step 1 即開始チップ表示を更新する（キャラクター表示は常に `home_view.persona_selector` を単一情報源とし、Step 2 で変更後に Step 1 へ戻った際も表示と実開始キャラを一致させる）。対局画面の「← ホーム」および終局オーバーレイの「ホームへ戻る」では `show_home_view()` が `home_view.go_to_step(0, reset_progress=True)` を呼んで Step 1 を表示する。
+  - `home_view.py` の純粋ヘルパー（`format_home_persona_short_name()` / `format_home_start_summary()` / `format_quick_start_chip_text()`）は `HomeStartConfig` の 4 フィールド互換を保ったまま通常対局・コーチングモード双方のサマリー文言を生成する（`instruction_prompt`・`プリセット`・推奨文言は非出力）。
+  - ホーム画面の開始ボタンおよび Step 1 即開始チップからの開始要求はいずれも `ShogiMainWindow._on_home_start_game()` で `service.is_game_in_progress()` を確認し、1 手以上進行中かつ未終局の場合は破棄確認ダイアログを経由する（キャンセル時は進行中対局および前回設定を非破壊: `CN-APP-INV-003`）。
 - **MCP 接続モーダル（`McpConnectionDialog`）のライフサイクルとリアルタイム同期**:
   - `ShogiMainWindow.open_mcp_connection_dialog()` は親ウィンドウ配下の単一 `McpConnectionDialog` インスタンスを遅延生成・再利用し、ネストイベントループをブロックしない `open()`（ウィンドウモーダル）で表示する。これにより、モーダル表示中も `update_mcp_connection_info()` から 2 つのステータスカード（MCP サーバ／AI エージェント）を即座にリアルタイム更新でき、親ウィンドウ破棄時の二重解放・メモリリークも防止する。
 - **対局画面 2 カラムレイアウト・駒台幅整列・終局オーバーレイ管理**:
@@ -155,10 +161,11 @@ sequenceDiagram
   - ヘッダー右上に「表示」ポップアップボタン（`btnRole="displaySettings"`, `open="true" / "false"`, パネル幅 `>= 350px` 時は `表示 アイコン:中/文字:中 ▾`・`350px` 未満の超狭幅時は `表示 ▾` へ自動縮退）を配置し、押下で `_ChatDisplayPopover`（`Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint`, `panelRole="chatDisplayPopover"`, アンカー再押下トグル抑止および画面領域クランプ付き）を開閉する。ポップアップ内に `ChatAvatarSize`（`panelRole="avatarSizeSegment"`, `btnRole="avatarSizeOption"`, `QSettings` キー `chat/avatar_size`）および `ChatFontSize`（`SMALL`=13px / `MEDIUM`=15px〔既定〕 / `LARGE`=17px / `XLARGE`=20px、メタ情報 `max(11, round(body_px * 0.78))`、`panelRole="fontSizeSegment"`, `btnRole="fontSizeOption"`, `QSettings` キー `chat/font_size`）を格納し、`set_avatar_size()` / `set_font_size()` で既存・新規ウィジェット即時更新・永続化・シグナル発火（`avatar_size_changed` / `font_size_changed`）を行う（未保存・不正値時はいずれも `MEDIUM` へフォールバック）。
   - 下部入力領域は `QFrame[panelRole="chatComposer"]` 内に `ChatInputEdit`（`QPlainTextEdit` 派生、`inputMethodEvent` で IME 変換未確定中を追跡し `Enter` 送信・`Shift+Enter` 改行・フォーカス通知を実装）・水平区切り線（`panelRole="chatComposerDivider"`）・ヒントラベル（`labelRole="composerHint"`）・`QPainter` 高 DPI 紙飛行機アイコン付き「送信」ピルボタン（`btnRole="chatSend"`, `token_color("text-on-accent")` / `token_color("text-disabled")` 使用）を一体配置し、フォーカス連動で `composer_frame` の `focused` プロパティを切り替えて枠線を強調する。
 - **チャット更新時の選択維持（`CN-PLAY-INV-003`）**: `ShogiBoardWidget.update_snapshot()` は `game_id`・`position`・`human_turn`・`is_finished`・`current_participant` が不変（チャット追加のみ）の場合、盤上・持ち駒の選択状態と合法手ハイライトを保持する。局面・対局が変化した場合のみ選択をクリアし `selection_cleared` を発火して持ち駒パネルと同期する。
-- **キャラクター選択・カスタム画像ローダー・丸形トリミングおよび閲覧専用プロフィールモーダル（`PersonaAssetLoader` / `AvatarCropDialog` / `PersonaSelectorWidget` / `PersonaProfileDialog`）**:
+- **キャラクター選択・カスタム画像ローダー・丸形トリミング・カスタム編集モーダルおよび閲覧専用プロフィールモーダル（`PersonaAssetLoader` / `AvatarCropDialog` / `CustomPersonaDialog` / `PersonaSelectorWidget` / `PersonaProfileDialog`）**:
   - `PersonaAssetLoader`（`persona_assets.py`）は Qt グローバル `QPixmapCache` 干渉を避ける `QImage` 経由読込（`_load_pixmap_from_file()`）を用いて、立ち絵・終局結果ポートレートおよび表情別アンチエイリアス丸形アイコン `QPixmap` を生成・キャッシュする。`load_avatar_pixmap(..., expression=None)` は `resolve_persona_expression_asset_path()` → `avatar_image_path` → `standing_image_path` → 和モダンフォールバック描画の順で安全に解決し、キャッシュキーに `expression` とファイル署名を含めて表情間の誤共有を防止する。`load_result_portrait_pixmap(persona, outcome, size)` は `resolve_persona_result_asset_path()` で勝敗別専用スチル（`{id}_result_{agent_win|human_win|draw}.png`）を優先読込し、未配置・破損時は `load_standing_pixmap()` へ安全にフォールバックする。
   - `AvatarCropDialog` / `AvatarCropCanvas`（`avatar_crop_dialog.py`）は外部画像ライブラリ非依存の純粋 PySide6 実装（`QImage` / `QPainter` / `QPainterPath` + `OddEvenFill`）とし、`compute_crop_source_rect()` によるクランプ計算で円内への画像外空白混入を構造的に防止する。確定時は 256×256 透過 PNG 向け `QImage` を返し、キャンセル時は既存設定を変更しない。
-  - `PersonaSelectorWidget`（`persona_selector_widget.py`）は `HomeView` および `NewGameDialog`（遅延ステージングモード `defer_store_writes=True` でキャンセル時ディスク非破壊）で共有され、5 択カード（短縮ラベル: アリス／セバスチャン／かなで／カスタム／標準）切替と詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）を提供する（内部プロンプトと「プリセット」文言は UI 非露出）。変更時は `ShogiMainWindow._on_persona_settings_changed()` が `PersonaSettingsStore.save()` および `GameApplicationService.set_persona()` へ即時反映し、`ShogiMainWindow._sync_persona_widgets()` と `GameSignalBridge.persona_changed` 経由でホーム画面・`ChatPanel`・相手駒台（タイトルおよびミニ丸形アイコン）・開いているプロフィールモーダルを同期する。
+  - `PersonaSelectorWidget`（`persona_selector_widget.py`）は `HomeView`（ウィザード Step 2 用の `gallery=True` ギャラリーカード表示 `btnRole="personaGalleryCard"`、通常キャラ試し聴き・`CustomPersonaDialog` 起動）および `NewGameDialog`（`compact=True`・遅延ステージングモード `defer_store_writes=True` でキャンセル時ディスク非破壊）で共有され、5 択カード（短縮ラベル: アリス／セバスチャン／かなで／カスタム／標準）切替と詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）を提供する（内部プロンプトと「プリセット」文言は UI 非露出）。変更時は `ShogiMainWindow._on_persona_settings_changed()` が `PersonaSettingsStore.save()` および `GameApplicationService.set_persona()` へ即時反映し、`ShogiMainWindow._sync_persona_widgets()` と `GameSignalBridge.persona_changed` 経由でホーム画面・`ChatPanel`・相手駒台（タイトルおよびミニ丸形アイコン）・開いているプロフィールモーダルを同期する。
+  - `CustomPersonaDialog`（`custom_persona_dialog.py`）は `gallery=True` 時の「カスタムキャラクターを編集…」ボタンから開くカスタム編集モーダルであり、立ち絵画像選択（PNG/JPG/WebP/BMP）直後の `AvatarCropDialog` 自動起動、名前・紹介文・日本語 5 ボイス選択・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」（`voice_preview_requested` シグナル）を分離提供する。画像変更は保存押下までメモリ上へステージングされ、キャンセル時は元の `PersonaSettings` およびディスク上の既存画像を一切破壊しない（`defer_store_writes=True` 時は呼び出し側確定時まで永続化を遅延し、再オープン時も `initial_staged_standing_source` / `initial_staged_avatar_image` 経由でステージング状態を引き継ぎ、`commit_staged_images()` で確定保存する。即時保存モードで画像書込・`store.save()` が途中失敗した場合は、退避した既存カスタム画像を復元しステージング状態を保持したままエラー表示する）。また、既定の `default_image_file_picker` / `default_crop_dialog_runner` を `custom_persona_dialog.py` で一元定義して `PersonaSelectorWidget` と共有する。
   - `PersonaProfileDialog`（`persona_profile_dialog.py`）は `ShogiMainWindow.open_persona_profile_dialog()` から親ウィンドウ配下の単一インスタンスを非ブロッキング（`open()` ウィンドウモーダル）で表示する閲覧専用モーダルであり、立ち絵・キャラクター名・肩書き・スクロール対応紹介文・「閉じる」ボタンのみを表示して対局進行・MCP 自動応答を一切妨害しない（`CN-PLAY-INV-002`, `CN-PLAY-INV-003`）。
 - **AI 強さレベル選択ウィジェット・対局中非破壊切替（`StrengthSelectorWidget`）**:
   - `StrengthSelectorWidget`（`strength_selector_widget.py`）は `compact=False`（ホーム画面用 3 枚カード `btnRole="strengthCard"`）と `compact=True`（対局ヘッダーおよび新規対局ダイアログ用 3 段セグメント `panelRole="strengthSegment"` + `btnRole="strengthSeg"`）の 2 表示モードを提供する。
@@ -234,5 +241,5 @@ sequenceDiagram
   - 連続発話時は世代番号を更新して古い未再生チャンクを破棄し最新メッセージを優先再生する。`cancel()` / `shutdown()` で即座にキュー破棄・進行中結果無効化・`AudioManager.stop_voice()` を呼び、エラー・ミュート・TTS OFF・モデル欠損時は安全にスキップする（音声デバイス不在で `play_voice_bytes()` が `False` でも合成成功時は `synthesis_finished` を発火）。
 - **ペルソナ声色連携**:
   - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: 如月 かなで=`jf_alpha`/`1.05`、アリス・白鷺=`jf_tebukuro`/`1.1`、セバスチャン・桐生=`jm_kumo`/`1.05`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
-  - `PersonaSelectorWidget` のカスタム編集パネルは日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
+  - `PersonaSelectorWidget` のカスタム編集パネルおよび `CustomPersonaDialog` は日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
   - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時・対局再開時・`NewGameDialog` クローズ時は `VoiceController.cancel()`、`closeEvent()` 時は例外保護付きで `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。

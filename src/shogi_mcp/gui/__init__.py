@@ -55,6 +55,7 @@ from shogi_mcp.gui.coaching_widgets import (
     PreviewReturnBar,
     SupportFrequencySelectorWidget,
 )
+from shogi_mcp.gui.custom_persona_dialog import CustomPersonaDialog
 from shogi_mcp.gui.game_over_overlay import (
     GameOverOverlay,
     format_coaching_overlay_headlines_ja,
@@ -63,7 +64,13 @@ from shogi_mcp.gui.game_over_overlay import (
     format_review_highlight_label_ja,
     next_bot_strength_level,
 )
-from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
+from shogi_mcp.gui.home_view import (
+    HomeStartConfig,
+    HomeView,
+    format_home_persona_short_name,
+    format_home_start_summary,
+    format_quick_start_chip_text,
+)
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
     NewGameChooser,
@@ -142,6 +149,7 @@ __all__ = [
     "ConnectionInfoListener",
     "ConnectionInfoSubscriber",
     "CropDialogRunner",
+    "CustomPersonaDialog",
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
@@ -174,8 +182,11 @@ __all__ = [
     "draw_shogi_piece",
     "format_coaching_overlay_headlines_ja",
     "format_game_result_ja",
+    "format_home_persona_short_name",
+    "format_home_start_summary",
     "format_next_level_button_text",
     "format_overlay_headline_ja",
+    "format_quick_start_chip_text",
     "format_review_highlight_label_ja",
     "has_audio_output_device",
     "next_bot_strength_level",
