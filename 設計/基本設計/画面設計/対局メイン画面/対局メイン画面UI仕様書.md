@@ -79,7 +79,7 @@ flowchart LR
 +---------------------------------------------------------------------------------+
 ```
 
-> **前回設定復元・即開始チップ契約**: アプリ起動時は `coaching_settings.json` の前回担当手番（`last_human_turn`）・前回モード（`last_game_mode`）を復元し、Step 1 の「同じ設定ですぐ開始」チップおよび Step 3 の最終サマリー帯へ `format_home_start_summary()` / `format_quick_start_chip_text()` の出力を表示する。対局開始確定時に `set_last_start_config()` で最新設定（カスタムキャラクター名含む）へ更新する。
+> **前回設定復元・即開始チップ契約**: アプリ起動時は `coaching_settings.json` の前回担当手番（`last_human_turn`）と現在スナップショットのモードを復元し、Step 1 の「同じ設定ですぐ開始」チップおよび Step 3 の最終サマリー帯へ `format_home_start_summary()` / `format_quick_start_chip_text()` の出力を表示する。キャラクター表示は常に `persona_selector` を単一情報源とし、対局開始確定時に `set_last_start_config()` で最新設定へ更新する。
 
 ### 2.2 対局画面（`game_view`：スリムヘッダー + 2 カラム約 58%:42% + 終局オーバーレイ）
 
