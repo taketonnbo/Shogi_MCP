@@ -105,6 +105,14 @@ def _make_window(
     return window, svc, audio, store
 
 
+def _start_game_from_home(qtbot: Any, window: ShogiMainWindow) -> None:
+    """ホーム画面のウィザード Step 1 -> 2 -> 3 を辿って対局を開始する."""
+    hv = window.home_view
+    qtbot.mouseClick(hv.normal_mode_card, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.next_to_confirm_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
+
+
 def test_bgm_transitions_home_match_result_and_shutdown(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
 
@@ -115,7 +123,7 @@ def test_bgm_transitions_home_match_result_and_shutdown(qtbot: Any, tmp_path: Pa
     # 対局開始 → 通常対局 BGM（ループ）+ game_start SE
     audio.bgm_calls.clear()
     audio.se_calls.clear()
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     assert window.is_game_view_active
     assert audio.bgm_calls[-1] == (BGM_TRACK_MATCH_NORMAL, True)
     assert SE_GAME_START in audio.se_calls
@@ -133,7 +141,7 @@ def test_bgm_transitions_home_match_result_and_shutdown(qtbot: Any, tmp_path: Pa
     assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
 
     # 新規対局を開始して AI 側投了（人間の勝利）→ result_win BGM（ワンショット）
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     audio.bgm_calls.clear()
     audio.se_calls.clear()
     snap = svc.resign(Participant.AGENT)
@@ -148,7 +156,7 @@ def test_bgm_transitions_home_match_result_and_shutdown(qtbot: Any, tmp_path: Pa
 
 def test_climax_bgm_triggered_by_move_threshold(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     audio.bgm_calls.clear()
 
     base_snap = svc.get_snapshot()
@@ -165,7 +173,7 @@ def test_climax_bgm_triggered_by_move_threshold(qtbot: Any, tmp_path: Path) -> N
 
 def test_board_selection_normal_move_and_invalid_se(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     audio.se_calls.clear()
 
     # 自分の駒（7七歩）選択 → select SE
@@ -207,7 +215,7 @@ def _board_with(pieces: dict[Square, Piece]) -> Board:
 
 def test_capture_promote_check_and_drop_se(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
 
     kings = {
         Square(5, 1): Piece(Turn.GOTE, PieceType.KING),
@@ -347,7 +355,7 @@ def test_capture_promote_check_and_drop_se(qtbot: Any, tmp_path: Path) -> None:
 
 def test_chat_receive_se_only_for_agent_and_not_during_voice(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     audio.se_calls.clear()
 
     # 人間の発言では chat_receive は鳴らない
@@ -405,7 +413,7 @@ def test_audio_settings_dialog_and_quick_mute_persist(qtbot: Any, tmp_path: Path
     assert window.active_audio_settings_dialog is None
 
     # 対局画面のクイックミュートで全ミュート ⇄ 解除がホームとも同期し永続化される
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     qtbot.mouseClick(window.game_audio_mute_button, Qt.MouseButton.LeftButton)
     assert audio.settings.bgm_muted is True
     assert audio.settings.se_muted is True
@@ -453,7 +461,7 @@ def test_main_window_without_audio_di_works_safely(qtbot: Any) -> None:
 
 def test_draw_result_plays_lose_bgm_oneshot(qtbot: Any, tmp_path: Path) -> None:
     window, svc, audio, _store = _make_window(qtbot, tmp_path)
-    qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
+    _start_game_from_home(qtbot, window)
     audio.bgm_calls.clear()
 
     base = svc.get_snapshot()

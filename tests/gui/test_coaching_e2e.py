@@ -242,6 +242,9 @@ def test_coaching_e2e_full_gameplay_review_preview_and_rematch_flows(
         # 1. HOME 2 択選択（コーチングモード・梅 BOT・標準頻度・先手）→ 開局
         assert window.is_home_view_active
         qtbot.mouseClick(window.home_view.coaching_mode_card, Qt.MouseButton.LeftButton)
+        assert window.home_view.current_step == 1
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
+        assert window.home_view.current_step == 2
         qtbot.mouseClick(
             window.home_view.strength_selector.button_for(StrengthLevel.UME),
             Qt.MouseButton.LeftButton,
@@ -640,6 +643,8 @@ def test_normal_mode_game_over_overlay_non_regression_e2e(qtbot: Any) -> None:
     try:
         # HOME で通常対局を開始
         assert window.home_view.selected_game_mode is GameMode.NORMAL
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert window.is_game_view_active
 

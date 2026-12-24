@@ -377,6 +377,8 @@ def test_coaching_mode_ui_hint_cycle_and_normal_mode_non_regression(qtbot: Any) 
 
     try:
         # 1. 通常対局を開始 → コーチング専用 UI はすべて非表示
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert window.is_game_view_active
         assert not window.bot_opponent_bar.isVisible()
@@ -390,6 +392,7 @@ def test_coaching_mode_ui_hint_cycle_and_normal_mode_non_regression(qtbot: Any) 
         # 2. ホームへ戻りコーチングモードを選択して開始
         window.show_home_view()
         qtbot.mouseClick(window.home_view.coaching_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
 
         assert window.is_game_view_active
@@ -1169,6 +1172,8 @@ def test_main_window_restores_and_persists_last_human_turn(
     window.show()
     try:
         assert window.home_view.selected_turn is Turn.GOTE
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         assert window.home_view.gote_card.property("selected") == "true"
 
         # ホーム画面で先手に切り替えて開始 -> 永続化されること
@@ -1179,6 +1184,8 @@ def test_main_window_restores_and_persists_last_human_turn(
 
         # 再度後手にして開始 -> 永続化されること
         qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.normal_mode_card, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.gote_card, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert store.resolve_last_human_turn() is Turn.GOTE
