@@ -9,6 +9,9 @@ UI 表示ポリシー（厳守）:
 
 from __future__ import annotations
 
+import contextlib
+import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -87,6 +90,50 @@ def default_crop_dialog_runner(
     return None
 
 
+def _backup_custom_asset_files(assets_dir: Path) -> dict[Path, bytes]:
+    """既存のカスタム立ち絵・アイコンファイルをメモリへ退避する."""
+    backups: dict[Path, bytes] = {}
+    if not assets_dir.is_dir():
+        return backups
+    for path in assets_dir.glob("custom_standing.*"):
+        if path.is_file():
+            backups[path] = path.read_bytes()
+    avatar_path = assets_dir / "custom_avatar.png"
+    if avatar_path.is_file():
+        backups[avatar_path] = avatar_path.read_bytes()
+    return backups
+
+
+def _restore_custom_asset_files(assets_dir: Path, backups: dict[Path, bytes]) -> None:
+    """保存失敗時に退避済みカスタム画像ファイルを復元し、途中作成ファイルを削除する."""
+    backup_resolved = {path.resolve() for path in backups}
+    if assets_dir.is_dir():
+        current_paths = [
+            *assets_dir.glob("custom_standing.*"),
+            assets_dir / "custom_avatar.png",
+        ]
+        for path in current_paths:
+            if path.is_file() and path.resolve() not in backup_resolved:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+    for path, content in backups.items():
+        with contextlib.suppress(OSError):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".restore_{path.stem}_",
+                suffix=".tmp",
+                dir=str(path.parent),
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(content)
+                os.replace(tmp_path, path)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+
+
 class CustomPersonaDialog(QDialog):
     """カスタムキャラクター（立ち絵・アイコン・名前・紹介文・声色・話速）を編集するモーダル."""
 
@@ -101,6 +148,8 @@ class CustomPersonaDialog(QDialog):
         image_file_picker: ImageFilePicker | None = None,
         crop_dialog_runner: CropDialogRunner | None = None,
         defer_store_writes: bool = False,
+        initial_staged_standing_source: Path | None = None,
+        initial_staged_avatar_image: QImage | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -119,8 +168,12 @@ class CustomPersonaDialog(QDialog):
         self._crop_dialog_runner: CropDialogRunner = (
             crop_dialog_runner or default_crop_dialog_runner
         )
-        self._staged_standing_source: Path | None = None
-        self._staged_avatar_image: QImage | None = None
+        self._staged_standing_source: Path | None = initial_staged_standing_source
+        self._staged_avatar_image: QImage | None = (
+            initial_staged_avatar_image.copy()
+            if initial_staged_avatar_image is not None and not initial_staged_avatar_image.isNull()
+            else None
+        )
         self._syncing = False
 
         root = QVBoxLayout(self)
@@ -349,7 +402,20 @@ class CustomPersonaDialog(QDialog):
         )
 
     def _refresh_previews(self) -> None:
-        custom_persona = build_custom_persona(self._working_custom)
+        standing_path = self._working_custom.standing_image_path
+        if self._staged_standing_source is not None and self._staged_standing_source.is_file():
+            standing_path = str(self._staged_standing_source)
+        custom_persona = build_custom_persona(
+            CustomPersonaConfig(
+                display_name=self._working_custom.display_name,
+                profile_text=self._working_custom.profile_text,
+                standing_image_path=standing_path,
+                avatar_image_path=self._working_custom.avatar_image_path,
+                crop=self._working_custom.crop,
+                voice_id=self._working_custom.voice_id,
+                voice_speed=self._working_custom.voice_speed,
+            )
+        )
         standing_pix = self._asset_loader.load_standing_pixmap(
             custom_persona,
             _STANDING_PREVIEW_SIZE,
@@ -522,12 +588,26 @@ class CustomPersonaDialog(QDialog):
         )
 
         if not self._defer_store_writes and self._store is not None:
+            prev_staged_standing = self._staged_standing_source
+            prev_staged_avatar = self._staged_avatar_image
+            prev_working_custom = self._working_custom
+            prev_result_settings = self._result_settings
+            asset_backups: dict[Path, bytes] | None = None
             try:
                 if self.has_staged_images:
+                    asset_backups = _backup_custom_asset_files(self._store.custom_assets_dir)
                     self._result_settings = candidate
                     candidate = self.commit_staged_images(self._store)
                 self._store.save(candidate)
             except (OSError, ValueError) as exc:
+                if asset_backups is not None:
+                    _restore_custom_asset_files(self._store.custom_assets_dir, asset_backups)
+                self._staged_standing_source = prev_staged_standing
+                self._staged_avatar_image = prev_staged_avatar
+                self._working_custom = prev_working_custom
+                self._result_settings = prev_result_settings
+                self._asset_loader.clear_cache()
+                self._refresh_previews()
                 self._show_error(f"設定の保存に失敗しました: {exc}")
                 return
 
