@@ -55,6 +55,7 @@ from shogi_mcp.gui.coaching_widgets import (
     PreviewReturnBar,
     SupportFrequencySelectorWidget,
 )
+from shogi_mcp.gui.custom_persona_dialog import CustomPersonaDialog
 from shogi_mcp.gui.game_over_overlay import (
     GameOverOverlay,
     format_coaching_overlay_headlines_ja,
@@ -142,6 +143,7 @@ __all__ = [
     "ConnectionInfoListener",
     "ConnectionInfoSubscriber",
     "CropDialogRunner",
+    "CustomPersonaDialog",
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
