@@ -683,10 +683,13 @@ class HomeView(QWidget):
         config: HomeStartConfig,
         persona: AgentPersona | str | None = None,
     ) -> None:
-        """前回対局開始設定を Step 1 の「同じ設定ですぐ開始」チップへ即座に反映する."""
+        """前回対局開始設定を Step 1 の即開始チップへ反映する.
+
+        キャラクター表示の単一情報源は `self.persona_selector` とし、
+        明示 `persona` 引数は次のキャラクター変更までの暫定表示上書きとしてのみ扱う。
+        """
         self._last_start_config = config
-        if persona is not None:
-            self._last_start_persona = persona
+        self._last_start_persona = persona
         self._refresh_quick_start_chip()
 
     def _resolve_last_start_persona(self) -> AgentPersona | str:
@@ -751,9 +754,9 @@ class HomeView(QWidget):
         self.go_to_step(WIZARD_STEP_PERSONA)
 
     def _on_persona_settings_changed(self, settings: object) -> None:
+        self._last_start_persona = None
         self._refresh_summary_bar()
-        if self._last_start_persona is None:
-            self._refresh_quick_start_chip()
+        self._refresh_quick_start_chip()
         self.persona_settings_changed.emit(settings)
 
     def _on_strength_level_changed(self, level: object) -> None:
@@ -865,10 +868,10 @@ class HomeView(QWidget):
 
     def set_persona_settings(self, settings: PersonaSettings) -> None:
         """外部からのキャラクター変更をホーム画面の選択 UI へ同期する."""
+        self._last_start_persona = None
         self.persona_selector.set_settings(settings, emit=False)
         self._refresh_summary_bar()
-        if self._last_start_persona is None:
-            self._refresh_quick_start_chip()
+        self._refresh_quick_start_chip()
 
     @property
     def strength_level(self) -> StrengthLevel:
@@ -901,11 +904,10 @@ class HomeView(QWidget):
     def set_has_active_game(self, has_active: bool, *, summary: str | None = None) -> None:
         """進行中対局の有無に応じて Step 1 の復帰ストリップとボタン表示を切り替える."""
         self._has_active_game = has_active
+        self.active_game_strip_label.setText("進行中の対局があります")
         if has_active and summary:
-            self.active_game_strip_label.setText(f"進行中の対局があります（{summary}）")
             self.resume_game_button.setText(f"進行中の対局に戻る（{summary}）")
         else:
-            self.active_game_strip_label.setText("進行中の対局があります")
             self.resume_game_button.setText("進行中の対局に戻る")
         self.active_game_strip.setVisible(has_active)
         self.resume_game_button.setVisible(has_active)
