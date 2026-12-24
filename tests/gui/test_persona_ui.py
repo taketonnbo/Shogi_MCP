@@ -1298,3 +1298,102 @@ def test_wizard_step_qss_disabled_specificity_and_pending_states() -> None:
         'QPushButton[btnRole="wizardStep"][stepState="done"]:disabled',
     ):
         assert selector in qss, f"Missing QSS selector: {selector}"
+
+
+def test_preset_avatar_face_zoom_crop_clamping_cache_and_custom_no_double_zoom(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """プリセット 3 キャラ×4 表情の顔寄りズーム・境界クランプ・キャッシュ分離を検証."""
+    _ = qtbot
+    from shogi_mcp.application import build_custom_persona
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui.persona_assets import (
+        _PRESET_AVATAR_FACE_CROPS,
+        compute_face_crop_source_rect,
+    )
+
+    # 1. 境界クランプ・異常値安全フォールバック
+    for pid in (PERSONA_ID_ALICE, PERSONA_ID_KANADE, PERSONA_ID_SEBASTIAN):
+        assert pid in _PRESET_AVATAR_FACE_CROPS
+        rect = compute_face_crop_source_rect(256, 256, _PRESET_AVATAR_FACE_CROPS[pid])
+        assert rect.left() >= 0.0 and rect.top() >= 0.0
+        assert rect.right() <= 256.0 and rect.bottom() <= 256.0
+        assert 100.0 <= rect.width() <= 160.0
+        assert abs(rect.width() - rect.height()) < 1e-6
+
+    edge_rect = compute_face_crop_source_rect(256, 256, (-1.0, 2.0, 0.5))
+    assert edge_rect.left() >= 0.0 and edge_rect.top() >= 0.0
+    assert edge_rect.right() <= 256.0 and edge_rect.bottom() <= 256.0
+
+    nan_rect = compute_face_crop_source_rect(256, 256, (float("nan"), 0.5, 0.5))
+    assert nan_rect.left() == 0.0 and nan_rect.top() == 0.0
+    assert nan_rect.width() == 256.0 and nan_rect.height() == 256.0
+
+    # 2. 3 キャラ×4 表情で顔寄りズームと通常クロップのキャッシュ分離・画素差分を検証
+    loader = PersonaAssetLoader()
+    for pid in (PERSONA_ID_ALICE, PERSONA_ID_KANADE, PERSONA_ID_SEBASTIAN):
+        persona = get_preset_persona(pid)
+        for expr in (
+            PersonaExpression.NORMAL,
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        ):
+            zoomed = loader.load_avatar_pixmap(
+                persona, diameter=52, expression=expr, dpr=2.0, face_zoom=True
+            )
+            full = loader.load_avatar_pixmap(
+                persona, diameter=52, expression=expr, dpr=2.0, face_zoom=False
+            )
+            assert not zoomed.isNull() and not full.isNull()
+            assert zoomed.width() == 104 and full.width() == 104
+            assert zoomed is not full
+            assert zoomed.toImage() != full.toImage()
+            assert (
+                loader.load_avatar_pixmap(
+                    persona, diameter=52, expression=expr, dpr=2.0, face_zoom=True
+                )
+                is zoomed
+            )
+            assert (
+                loader.load_avatar_pixmap(
+                    persona, diameter=52, expression=expr, dpr=2.0, face_zoom=False
+                )
+                is full
+            )
+
+    # 3. 20/26/36/52/72px の各サイズで正しく描画されること
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    for d in (20, 26, 36, 52, 72):
+        pix = loader.load_avatar_pixmap(
+            alice, diameter=d, expression=PersonaExpression.SMUG, dpr=2.0, face_zoom=True
+        )
+        assert not pix.isNull()
+        assert pix.width() == d * 2
+        assert pix.height() == d * 2
+
+    # 4. カスタムキャラクターはユーザー指定トリミング済み画像へ二重ズームしない
+    custom_avatar_path = tmp_path / "custom_avatar.png"
+    custom_img = QImage(128, 128, QImage.Format.Format_ARGB32)
+    custom_img.fill(QColor(20, 200, 60))
+    for y in range(44, 84):
+        for x in range(44, 84):
+            custom_img.setPixelColor(x, y, QColor(220, 40, 40))
+    assert custom_img.save(str(custom_avatar_path))
+
+    custom_persona = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="カスタムテスト",
+            avatar_image_path=str(custom_avatar_path),
+            crop=AvatarCropRect(0.0, 0.0, 1.5),
+        )
+    )
+    custom_zoom_true = loader.load_avatar_pixmap(
+        custom_persona, diameter=52, dpr=2.0, face_zoom=True
+    )
+    custom_zoom_false = loader.load_avatar_pixmap(
+        custom_persona, diameter=52, dpr=2.0, face_zoom=False
+    )
+    assert custom_zoom_true is custom_zoom_false
+    assert custom_zoom_true.toImage() == custom_zoom_false.toImage()
