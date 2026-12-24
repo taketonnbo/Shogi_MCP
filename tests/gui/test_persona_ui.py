@@ -1730,3 +1730,81 @@ def test_expression_badge_and_ring_rendering_and_cache(
         edge = d - 1
         badge_corner_alpha = low_dpi.pixelColor(edge, edge).alpha()
         assert badge_corner_alpha == 0
+
+
+def test_komadai_avatar_ring_only_and_coaching_hides_it_with_safe_fallback(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """相手駒台 20px が枠色のみ・コーチング非表示・標準/カスタム/欠損フォールバック維持を検証."""
+    from PySide6.QtCore import QSize
+
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.domain import GameMode, Participant, PersonaExpression
+
+    ref_loader = PersonaAssetLoader()
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    win.show_game_view()
+    win.show()
+
+    # 1. 通常対局: 相手駒台 20px は顔寄りズームあり・バッジなし（枠色のみ）
+    svc.send_chat(Participant.AGENT, "お見通しでございますわ。", expression="smug")
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "smug",
+        timeout=3000,
+    )
+    komadai_btn = win.agent_captured_widget.persona_avatar_button
+    assert komadai_btn.isVisible()
+    expected_komadai_smug = ref_loader.load_avatar_pixmap(
+        alice,
+        diameter=20,
+        expression=PersonaExpression.SMUG,
+        face_zoom=True,
+        expression_ring=False,
+        show_expression_badge=False,
+    ).toImage()
+    assert komadai_btn.icon().pixmap(QSize(20, 20), 2.0).toImage() == expected_komadai_smug
+
+    # 2. コーチングモード: 相手駒台アイコンは非表示・属性クリア、チャット側は案A・B維持
+    svc.start_new_game(human_turn=Turn.SENTE, game_mode=GameMode.COACHING, force=True)
+    qtbot.waitUntil(
+        lambda: not win.agent_captured_widget.persona_avatar_button.isVisible(),
+        timeout=3000,
+    )
+    assert komadai_btn.property("expression") == ""
+    assert komadai_btn.accessibleName() == ""
+    svc.send_chat(Participant.AGENT, "いい手ですね。", expression="surprised")
+    qtbot.waitUntil(
+        lambda: win.chat_panel.header_persona_button.property("expression") == "surprised",
+        timeout=3000,
+    )
+    assert not komadai_btn.isVisible()
+
+    # 3. 通常対局へ戻し、標準キャラ・画像欠損カスタムでも安全にフォールバック動作する
+    svc.start_new_game(human_turn=Turn.SENTE, game_mode=GameMode.NORMAL, force=True)
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.isVisible(),
+        timeout=3000,
+    )
+    for fallback_persona in (
+        get_default_persona(),
+        build_custom_persona(
+            CustomPersonaConfig(
+                display_name="欠損カスタム",
+                avatar_image_path=str(tmp_path / "missing_avatar.png"),
+            )
+        ),
+    ):
+        svc.set_persona(fallback_persona)
+        svc.send_chat(Participant.AGENT, "むむ……。", expression="frustrated")
+        qtbot.waitUntil(
+            lambda p=fallback_persona: (
+                win.chat_panel.header_persona_button.property("expression") == "frustrated"
+                and not win.agent_captured_widget.persona_avatar_button.icon().isNull()
+                and p.display_name in win.agent_captured_widget.toolTip()
+            ),
+            timeout=3000,
+        )
