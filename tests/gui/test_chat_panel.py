@@ -766,3 +766,122 @@ def test_chat_panel_preserves_past_bubble_expressions_and_syncs_latest_to_header
         timeout=3000,
     )
     assert _latest(win.chat_panel) is PersonaExpression.NORMAL
+
+
+def test_chat_panel_bubble_and_header_match_badge_and_face_zoom_options(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """吹き出し(36/52/72px)とヘッダー(26px)が顔寄りズーム＋バッジ＋リング仕様通り描画されること."""
+    from PySide6.QtCore import QSize
+
+    from shogi_mcp.application import PERSONA_ID_ALICE, PERSONA_ID_KANADE, get_preset_persona
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui import PersonaAssetLoader
+
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    kanade = get_preset_persona(PERSONA_ID_KANADE)
+    ref_loader = PersonaAssetLoader()
+
+    panel = ChatPanel(
+        settings=_make_settings(tmp_path, "badge_verify.ini"),
+        initial_persona=alice,
+    )
+    qtbot.addWidget(panel)
+    panel.show()
+
+    # 1. smug → surprised 連続追加後も 1 件目の吹き出し画像・表情が上書きされない
+    panel.append_message(
+        ChatMessage(
+            sender=Participant.AGENT,
+            text="お見事ですわ。",
+            timestamp=datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC),
+            expression=PersonaExpression.SMUG,
+        )
+    )
+    first_smug_img = panel.agent_avatar_buttons[0].icon().pixmap(QSize(52, 52), 2.0).toImage()
+    expected_smug_52 = ref_loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        face_zoom=True,
+        expression_ring=False,
+        show_expression_badge=True,
+    ).toImage()
+    assert first_smug_img == expected_smug_52
+
+    panel.append_message(
+        ChatMessage(
+            sender=Participant.AGENT,
+            text="えっ、その手は！",
+            timestamp=datetime(2026, 12, 24, 12, 0, 5, tzinfo=UTC),
+            expression=PersonaExpression.SURPRISED,
+        )
+    )
+    assert panel.agent_avatar_buttons[0].property("expression") == "smug"
+    assert (
+        panel.agent_avatar_buttons[0].icon().pixmap(QSize(52, 52), 2.0).toImage() == first_smug_img
+    )
+    assert panel.header_persona_button.property("expression") == "surprised"
+    expected_header = ref_loader.load_avatar_pixmap(
+        alice,
+        diameter=26,
+        expression=PersonaExpression.SURPRISED,
+        face_zoom=True,
+        expression_ring=True,
+        show_expression_badge=True,
+    ).toImage()
+    assert (
+        panel.header_persona_button.icon().pixmap(QSize(26, 26), 2.0).toImage() == expected_header
+    )
+
+    # 2. スコープ外のテキスト感情ラベルが吹き出し内に含まれないこと
+    for bubble in panel.bubbles:
+        for forbidden_label in ("得意", "驚き", "悔しさ"):
+            assert forbidden_label not in bubble.sender_label.text()
+
+    # 3. アイコンサイズ変更 (小 36px / 中 52px / 大 72px) でも各発言のバッジ＋顔ズームを維持
+    for target_size in (ChatAvatarSize.SMALL, ChatAvatarSize.LARGE, ChatAvatarSize.MEDIUM):
+        panel.set_avatar_size(target_size)
+        d = target_size.image_px
+        expected_first = ref_loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SMUG,
+            face_zoom=True,
+            expression_ring=False,
+            show_expression_badge=True,
+        ).toImage()
+        expected_second = ref_loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SURPRISED,
+            face_zoom=True,
+            expression_ring=False,
+            show_expression_badge=True,
+        ).toImage()
+        assert (
+            panel.agent_avatar_buttons[0].icon().pixmap(QSize(d, d), 2.0).toImage()
+            == expected_first
+        )
+        assert (
+            panel.agent_avatar_buttons[1].icon().pixmap(QSize(d, d), 2.0).toImage()
+            == expected_second
+        )
+
+    # 4. キャラ切替時も各過去吹き出しの表情・バッジを維持したまま新キャラ画像へ再適用
+    panel.set_persona(kanade)
+    expected_kanade_smug = ref_loader.load_avatar_pixmap(
+        kanade,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        face_zoom=True,
+        expression_ring=False,
+        show_expression_badge=True,
+    ).toImage()
+    assert (
+        panel.agent_avatar_buttons[0].icon().pixmap(QSize(52, 52), 2.0).toImage()
+        == expected_kanade_smug
+    )
+    assert panel.agent_avatar_buttons[0].property("expression") == "smug"
+    assert panel.header_persona_button.property("expression") == "surprised"

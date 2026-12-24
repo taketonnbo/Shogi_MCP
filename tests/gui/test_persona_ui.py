@@ -1298,3 +1298,513 @@ def test_wizard_step_qss_disabled_specificity_and_pending_states() -> None:
         'QPushButton[btnRole="wizardStep"][stepState="done"]:disabled',
     ):
         assert selector in qss, f"Missing QSS selector: {selector}"
+
+
+def test_preset_avatar_face_zoom_crop_clamping_cache_and_custom_no_double_zoom(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """プリセット 3 キャラ×4 表情の顔寄りズーム・境界クランプ・キャッシュ分離を検証."""
+    _ = qtbot
+    from shogi_mcp.application import build_custom_persona
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui.persona_assets import (
+        _PRESET_AVATAR_FACE_CROPS,
+        compute_face_crop_source_rect,
+    )
+
+    # 1. 境界クランプ・異常値安全フォールバック
+    for pid in (PERSONA_ID_ALICE, PERSONA_ID_KANADE, PERSONA_ID_SEBASTIAN):
+        assert pid in _PRESET_AVATAR_FACE_CROPS
+        rect = compute_face_crop_source_rect(256, 256, _PRESET_AVATAR_FACE_CROPS[pid])
+        assert rect.left() >= 0.0 and rect.top() >= 0.0
+        assert rect.right() <= 256.0 and rect.bottom() <= 256.0
+        assert 100.0 <= rect.width() <= 160.0
+        assert abs(rect.width() - rect.height()) < 1e-6
+
+    edge_rect = compute_face_crop_source_rect(256, 256, (-1.0, 2.0, 0.5))
+    assert edge_rect.left() >= 0.0 and edge_rect.top() >= 0.0
+    assert edge_rect.right() <= 256.0 and edge_rect.bottom() <= 256.0
+
+    nan_rect = compute_face_crop_source_rect(256, 256, (float("nan"), 0.5, 0.5))
+    assert nan_rect.left() == 0.0 and nan_rect.top() == 0.0
+    assert nan_rect.width() == 256.0 and nan_rect.height() == 256.0
+
+    # 非有限値 (inf/-inf)・side_ratio <= 0・極小値・非正方形・0x0/1x1 の境界安全性
+    for bad_crop in (
+        (float("inf"), 0.5, 0.5),
+        (0.5, float("-inf"), 0.5),
+        (0.5, 0.5, 0.0),
+        (0.5, 0.5, -0.5),
+    ):
+        fb = compute_face_crop_source_rect(256, 256, bad_crop)
+        assert fb.left() == 0.0 and fb.top() == 0.0
+        assert fb.width() == 256.0 and fb.height() == 256.0
+
+    tiny_ratio = compute_face_crop_source_rect(256, 256, (0.5, 0.5, 1e-6))
+    assert tiny_ratio.left() >= 0.0 and tiny_ratio.right() <= 256.0
+    assert tiny_ratio.width() == tiny_ratio.height()
+
+    non_sq = compute_face_crop_source_rect(400, 200, (0.5, 0.5, 0.5))
+    assert non_sq.left() >= 0.0 and non_sq.top() >= 0.0
+    assert non_sq.right() <= 400.0 and non_sq.bottom() <= 200.0
+    assert abs(non_sq.width() - non_sq.height()) < 1e-6
+
+    for dim in ((0, 0), (1, 1)):
+        deg = compute_face_crop_source_rect(dim[0], dim[1], (0.4, 0.49, 0.52))
+        assert deg.left() >= 0.0 and deg.top() >= 0.0
+        assert deg.width() == deg.height() == 1.0
+
+    # 2. 3 キャラ×4 表情で顔寄りズームと通常クロップのキャッシュ分離・画素差分を検証
+    loader = PersonaAssetLoader()
+    for pid in (PERSONA_ID_ALICE, PERSONA_ID_KANADE, PERSONA_ID_SEBASTIAN):
+        persona = get_preset_persona(pid)
+        for expr in (
+            PersonaExpression.NORMAL,
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        ):
+            zoomed = loader.load_avatar_pixmap(
+                persona, diameter=52, expression=expr, dpr=2.0, face_zoom=True
+            )
+            full = loader.load_avatar_pixmap(
+                persona, diameter=52, expression=expr, dpr=2.0, face_zoom=False
+            )
+            assert not zoomed.isNull() and not full.isNull()
+            assert zoomed.width() == 104 and full.width() == 104
+            assert zoomed is not full
+            assert zoomed.toImage() != full.toImage()
+            assert (
+                loader.load_avatar_pixmap(
+                    persona, diameter=52, expression=expr, dpr=2.0, face_zoom=True
+                )
+                is zoomed
+            )
+            assert (
+                loader.load_avatar_pixmap(
+                    persona, diameter=52, expression=expr, dpr=2.0, face_zoom=False
+                )
+                is full
+            )
+
+    # 3. 20/26/36/52/72px の各サイズで正しく描画されること
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    for d in (20, 26, 36, 52, 72):
+        pix = loader.load_avatar_pixmap(
+            alice, diameter=d, expression=PersonaExpression.SMUG, dpr=2.0, face_zoom=True
+        )
+        assert not pix.isNull()
+        assert pix.width() == d * 2
+        assert pix.height() == d * 2
+
+    # 4. カスタムキャラクターはユーザー指定トリミング済み画像へ二重ズームしない
+    custom_avatar_path = tmp_path / "custom_avatar.png"
+    custom_img = QImage(128, 128, QImage.Format.Format_ARGB32)
+    custom_img.fill(QColor(20, 200, 60))
+    for y in range(44, 84):
+        for x in range(44, 84):
+            custom_img.setPixelColor(x, y, QColor(220, 40, 40))
+    assert custom_img.save(str(custom_avatar_path))
+
+    custom_persona = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="カスタムテスト",
+            avatar_image_path=str(custom_avatar_path),
+            crop=AvatarCropRect(0.0, 0.0, 1.5),
+        )
+    )
+    custom_zoom_true = loader.load_avatar_pixmap(
+        custom_persona, diameter=52, dpr=2.0, face_zoom=True
+    )
+    custom_zoom_false = loader.load_avatar_pixmap(
+        custom_persona, diameter=52, dpr=2.0, face_zoom=False
+    )
+    assert custom_zoom_true is custom_zoom_false
+    assert custom_zoom_true.toImage() == custom_zoom_false.toImage()
+
+    # 5. 標準キャラ同一挙動・dpr 別キャッシュ分離・立ち絵フォールバック非顔ズームを検証
+    from dataclasses import replace
+
+    from shogi_mcp.application import get_default_persona
+
+    default_persona = get_default_persona()
+    default_t = loader.load_avatar_pixmap(default_persona, diameter=40, dpr=2.0, face_zoom=True)
+    default_f = loader.load_avatar_pixmap(default_persona, diameter=40, dpr=2.0, face_zoom=False)
+    assert default_t is default_f
+
+    dpr1 = loader.load_avatar_pixmap(
+        alice, diameter=40, expression=PersonaExpression.NORMAL, dpr=1.0, face_zoom=True
+    )
+    dpr2 = loader.load_avatar_pixmap(
+        alice, diameter=40, expression=PersonaExpression.NORMAL, dpr=2.0, face_zoom=True
+    )
+    assert dpr1 is not dpr2
+    assert dpr1.width() == 40 and dpr2.width() == 80
+
+    standing_only_path = tmp_path / "alice_standing_only.png"
+    standing_only_img = QImage(200, 260, QImage.Format.Format_ARGB32)
+    standing_only_img.fill(QColor(30, 120, 200))
+    for y in range(80, 140):
+        for x in range(60, 140):
+            standing_only_img.setPixelColor(x, y, QColor(230, 190, 60))
+    assert standing_only_img.save(str(standing_only_path))
+
+    missing_avatar_dir = tmp_path / "empty_personas"
+    missing_avatar_dir.mkdir()
+    standing_fallback_persona = replace(
+        alice,
+        avatar_image_path=None,
+        standing_image_path=str(standing_only_path),
+    )
+    from unittest.mock import patch
+
+    with patch(
+        "shogi_mcp.application.persona.resolve_persona_assets_dir",
+        return_value=missing_avatar_dir,
+    ):
+        st_zoom_true = loader.load_avatar_pixmap(
+            standing_fallback_persona,
+            diameter=48,
+            expression=PersonaExpression.NORMAL,
+            dpr=2.0,
+            face_zoom=True,
+        )
+        st_zoom_false = loader.load_avatar_pixmap(
+            standing_fallback_persona,
+            diameter=48,
+            expression=PersonaExpression.NORMAL,
+            dpr=2.0,
+            face_zoom=False,
+        )
+    assert st_zoom_true is st_zoom_false
+    assert st_zoom_true.toImage() == st_zoom_false.toImage()
+
+
+def test_theme_expression_tokens_and_qss_selectors() -> None:
+    """theme.py の全表情トークン定義・ヘルパー・QSS セレクタ順序を検証."""
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui import build_app_stylesheet
+    from shogi_mcp.gui.theme import (
+        THEME_TOKENS,
+        expression_badge_bg_token,
+        expression_ring_token,
+    )
+
+    for key in (
+        "expression-normal-ring",
+        "expression-smug-ring",
+        "expression-smug-badge-bg",
+        "expression-surprised-ring",
+        "expression-surprised-badge-bg",
+        "expression-frustrated-ring",
+        "expression-frustrated-badge-bg",
+        "expression-badge-fg",
+    ):
+        assert key in THEME_TOKENS
+        assert THEME_TOKENS[key].startswith("#")
+
+    assert expression_ring_token(PersonaExpression.NORMAL) == "expression-normal-ring"
+    assert expression_ring_token(PersonaExpression.SMUG) == "expression-smug-ring"
+    assert expression_ring_token("surprised") == "expression-surprised-ring"
+    assert expression_ring_token("frustrated") == "expression-frustrated-ring"
+    assert expression_ring_token("unknown") == "expression-normal-ring"
+    assert expression_ring_token(None) == "expression-normal-ring"
+
+    assert expression_badge_bg_token(PersonaExpression.NORMAL) is None
+    assert expression_badge_bg_token(None) is None
+    assert expression_badge_bg_token("unknown") is None
+    assert expression_badge_bg_token(PersonaExpression.SMUG) == "expression-smug-badge-bg"
+    assert expression_badge_bg_token("surprised") == "expression-surprised-badge-bg"
+    assert expression_badge_bg_token("frustrated") == "expression-frustrated-badge-bg"
+
+    qss = build_app_stylesheet()
+    for role in ("personaAvatar", "komadaiAvatar"):
+        last_expr_idx = -1
+        for expr_val in ("normal", "smug", "surprised", "frustrated"):
+            sel = f'QPushButton[btnRole="{role}"][expression="{expr_val}"]'
+            idx = qss.find(sel)
+            assert idx != -1, f"Missing QSS selector: {sel}"
+            last_expr_idx = max(last_expr_idx, idx)
+        for pseudo in (":hover", ":pressed", ":disabled"):
+            p_sel = f'QPushButton[btnRole="{role}"]{pseudo}'
+            p_idx = qss.find(p_sel)
+            assert p_idx > last_expr_idx, f"{p_sel} must appear after [expression=...] selectors"
+
+    # smug バッジ背景と白前景色で WCAG AA (4.5:1 以上) のコントラストを確保していること
+    def _rel_lum(hex_color: str) -> float:
+        channels = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    fg_lum = _rel_lum(THEME_TOKENS["expression-badge-fg"])
+    for bg_key in (
+        "expression-smug-badge-bg",
+        "expression-surprised-badge-bg",
+        "expression-frustrated-badge-bg",
+    ):
+        bg_lum = _rel_lum(THEME_TOKENS[bg_key])
+        high, low = max(fg_lum, bg_lum), min(fg_lum, bg_lum)
+        assert (high + 0.05) / (low + 0.05) >= 4.5, f"Low contrast for {bg_key}"
+
+
+def test_expression_badge_and_ring_rendering_and_cache(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """ベクターバッジ描画・normal 非表示・リング色反映・キャッシュ分離を検証."""
+    _ = qtbot
+    from shogi_mcp.application import build_custom_persona
+    from shogi_mcp.domain import PersonaExpression
+
+    loader = PersonaAssetLoader()
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+
+    # normal はバッジ ON/OFF で画素変化なし（バッジ非表示）
+    n_off = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    n_on = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=True,
+    )
+    assert n_off is not n_on
+    assert n_off.toImage() == n_on.toImage()
+
+    # smug / surprised / frustrated はバッジ ON で右下領域に明確な描画差分が生じる
+    for expr in (
+        PersonaExpression.SMUG,
+        PersonaExpression.SURPRISED,
+        PersonaExpression.FRUSTRATED,
+    ):
+        b_off = loader.load_avatar_pixmap(
+            alice,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=False,
+        )
+        b_on = loader.load_avatar_pixmap(
+            alice,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        )
+        assert b_off is not b_on
+        assert b_off.toImage() != b_on.toImage()
+
+    # expression_ring の有無でキャッシュが分離され、非 normal では画素差分が生じる
+    r_off = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=False,
+        show_expression_badge=False,
+    )
+    r_on = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    assert r_off is not r_on
+    assert r_off.toImage() != r_on.toImage()
+
+    # 各アイコンサイズ (20/26/36/52/72) の高 DPI 寸法維持
+    for d in (20, 26, 36, 52, 72):
+        pix = loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SURPRISED,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=(d >= 26),
+        )
+        assert not pix.isNull()
+        assert pix.width() == d * 2 and pix.height() == d * 2
+
+    # 画像欠損フォールバック時でもリング・バッジ付きで安全描画されること
+    missing_persona = build_custom_persona(
+        CustomPersonaConfig(
+            display_name="欠損テスト",
+            avatar_image_path=str(tmp_path / "does_not_exist.png"),
+        )
+    )
+    fb_off = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    fb_on = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.SMUG,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=True,
+    )
+    assert not fb_on.isNull()
+    assert fb_off.toImage() != fb_on.toImage()
+
+    # 欠損フォールバックのリング有無キャッシュ分離・画像差分を検証
+    fb_ring_off = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=False,
+        show_expression_badge=False,
+    )
+    fb_ring_on = loader.load_avatar_pixmap(
+        missing_persona,
+        diameter=52,
+        expression=PersonaExpression.FRUSTRATED,
+        dpr=2.0,
+        expression_ring=True,
+        show_expression_badge=False,
+    )
+    assert fb_ring_off is not fb_ring_on
+    assert fb_ring_off.toImage() != fb_ring_on.toImage()
+
+    # 3 種の非 normal バッジ形状・背景色が互いに異なること（同一元画像相当で比較）
+    badge_images = {
+        expr: loader.load_avatar_pixmap(
+            missing_persona,
+            diameter=52,
+            expression=expr,
+            dpr=2.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        ).toImage()
+        for expr in (
+            PersonaExpression.SMUG,
+            PersonaExpression.SURPRISED,
+            PersonaExpression.FRUSTRATED,
+        )
+    }
+    assert badge_images[PersonaExpression.SMUG] != badge_images[PersonaExpression.SURPRISED]
+    assert badge_images[PersonaExpression.SURPRISED] != badge_images[PersonaExpression.FRUSTRATED]
+    assert badge_images[PersonaExpression.SMUG] != badge_images[PersonaExpression.FRUSTRATED]
+
+    # expression=None と PersonaExpression.NORMAL は同一キャッシュエントリを共有すること
+    none_pix = loader.load_avatar_pixmap(
+        alice, diameter=52, expression=None, dpr=2.0, expression_ring=True
+    )
+    norm_pix = loader.load_avatar_pixmap(
+        alice,
+        diameter=52,
+        expression=PersonaExpression.NORMAL,
+        dpr=2.0,
+        expression_ring=True,
+    )
+    assert none_pix is norm_pix
+
+    # 低 DPI (dpr=1.0) の 26px / 36px でバッジ外枠が端ピクセルにクリッピングされないこと
+    for d in (26, 36):
+        low_dpi = loader.load_avatar_pixmap(
+            alice,
+            diameter=d,
+            expression=PersonaExpression.SURPRISED,
+            dpr=1.0,
+            expression_ring=True,
+            show_expression_badge=True,
+        ).toImage()
+        edge = d - 1
+        badge_corner_alpha = low_dpi.pixelColor(edge, edge).alpha()
+        assert badge_corner_alpha == 0
+
+
+def test_komadai_avatar_ring_only_and_coaching_hides_it_with_safe_fallback(
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """相手駒台 20px が枠色のみ・コーチング非表示・標準/カスタム/欠損フォールバック維持を検証."""
+    from PySide6.QtCore import QSize
+
+    from shogi_mcp.application import build_custom_persona, get_default_persona
+    from shogi_mcp.domain import GameMode, Participant, PersonaExpression
+
+    ref_loader = PersonaAssetLoader()
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, initial_persona=alice)
+    win = ShogiMainWindow(svc)
+    qtbot.addWidget(win)
+    win.show_game_view()
+    win.show()
+
+    # 1. 通常対局: 相手駒台 20px は顔寄りズームあり・バッジなし（枠色のみ）
+    svc.send_chat(Participant.AGENT, "お見通しでございますわ。", expression="smug")
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.property("expression") == "smug",
+        timeout=3000,
+    )
+    komadai_btn = win.agent_captured_widget.persona_avatar_button
+    assert komadai_btn.isVisible()
+    expected_komadai_smug = ref_loader.load_avatar_pixmap(
+        alice,
+        diameter=20,
+        expression=PersonaExpression.SMUG,
+        face_zoom=True,
+        expression_ring=False,
+        show_expression_badge=False,
+    ).toImage()
+    assert komadai_btn.icon().pixmap(QSize(20, 20), 2.0).toImage() == expected_komadai_smug
+
+    # 2. コーチングモード: 相手駒台アイコンは非表示・属性クリア、チャット側は案A・B維持
+    svc.start_new_game(human_turn=Turn.SENTE, game_mode=GameMode.COACHING, force=True)
+    qtbot.waitUntil(
+        lambda: not win.agent_captured_widget.persona_avatar_button.isVisible(),
+        timeout=3000,
+    )
+    assert komadai_btn.property("expression") == ""
+    assert komadai_btn.accessibleName() == ""
+    svc.send_chat(Participant.AGENT, "いい手ですね。", expression="surprised")
+    qtbot.waitUntil(
+        lambda: win.chat_panel.header_persona_button.property("expression") == "surprised",
+        timeout=3000,
+    )
+    assert not komadai_btn.isVisible()
+
+    # 3. 通常対局へ戻し、標準キャラ・画像欠損カスタムでも安全にフォールバック動作する
+    svc.start_new_game(human_turn=Turn.SENTE, game_mode=GameMode.NORMAL, force=True)
+    qtbot.waitUntil(
+        lambda: win.agent_captured_widget.persona_avatar_button.isVisible(),
+        timeout=3000,
+    )
+    for fallback_persona in (
+        get_default_persona(),
+        build_custom_persona(
+            CustomPersonaConfig(
+                display_name="欠損カスタム",
+                avatar_image_path=str(tmp_path / "missing_avatar.png"),
+            )
+        ),
+    ):
+        svc.set_persona(fallback_persona)
+        svc.send_chat(Participant.AGENT, "むむ……。", expression="frustrated")
+        qtbot.waitUntil(
+            lambda p=fallback_persona: (
+                win.chat_panel.header_persona_button.property("expression") == "frustrated"
+                and not win.agent_captured_widget.persona_avatar_button.icon().isNull()
+                and p.display_name in win.agent_captured_widget.toolTip()
+            ),
+            timeout=3000,
+        )

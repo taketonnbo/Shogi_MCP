@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from shogi_mcp.domain import HAND_PIECE_ORDER, CapturedPieces, PieceType
+from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.piece_renderer import draw_shogi_piece
 from shogi_mcp.gui.theme import token_color
 
@@ -265,13 +266,16 @@ class CapturedPiecesWidget(QFrame):
         if pixmap is None or pixmap.isNull():
             self.persona_avatar_button.setIcon(QIcon())
             self.persona_avatar_button.setToolTip("")
+            self.persona_avatar_button.setAccessibleName("")
             self.persona_avatar_button.setProperty("expression", "")
+            refresh_widget_style(self.persona_avatar_button)
             self.persona_avatar_button.setVisible(False)
             return
         self.persona_avatar_button.setIcon(QIcon(pixmap))
         self.persona_avatar_button.setToolTip(tooltip)
         self.persona_avatar_button.setAccessibleName(tooltip)
         self.persona_avatar_button.setProperty("expression", expression or "")
+        refresh_widget_style(self.persona_avatar_button)
         self.persona_avatar_button.setVisible(True)
 
     def update_captured(

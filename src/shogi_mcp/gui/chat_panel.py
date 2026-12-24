@@ -860,9 +860,13 @@ class ChatPanel(QFrame):
             self._persona,
             diameter=26,
             expression=expression,
+            face_zoom=True,
+            expression_ring=True,
+            show_expression_badge=True,
         )
         self.header_persona_button.setIcon(QIcon(header_pix))
         self.header_persona_button.setProperty("expression", expression.value)
+        _repolish(self.header_persona_button)
         if changed:
             self.latest_expression_changed.emit(expression.value)
 
@@ -920,9 +924,13 @@ class ChatPanel(QFrame):
             persona,
             diameter=26,
             expression=self._latest_agent_expression,
+            face_zoom=True,
+            expression_ring=True,
+            show_expression_badge=True,
         )
         self.header_persona_button.setIcon(QIcon(header_pix))
         self.header_persona_button.setProperty("expression", self._latest_agent_expression.value)
+        _repolish(self.header_persona_button)
         self.header_persona_button.setToolTip(tooltip)
         self.header_persona_button.setAccessibleName(tooltip)
         self._update_header_persona_text()
@@ -933,8 +941,13 @@ class ChatPanel(QFrame):
                 persona,
                 diameter=img_px,
                 expression=msg_expr,
+                face_zoom=True,
+                expression_ring=False,
+                show_expression_badge=True,
             )
             avatar_btn.setIcon(QIcon(bubble_pix))
+            avatar_btn.setProperty("expression", msg_expr.value)
+            _repolish(avatar_btn)
             avatar_btn.setToolTip(tooltip)
             avatar_btn.setAccessibleName(tooltip)
 
@@ -971,11 +984,15 @@ class ChatPanel(QFrame):
                 self._persona,
                 diameter=img_px,
                 expression=msg_expr,
+                face_zoom=True,
+                expression_ring=False,
+                show_expression_badge=True,
             )
             avatar_btn.setFixedSize(btn_px, btn_px)
             avatar_btn.setIconSize(QSize(img_px, img_px))
             avatar_btn.setIcon(QIcon(bubble_pix))
             avatar_btn.setProperty("avatarSize", self._avatar_size.value)
+            avatar_btn.setProperty("expression", msg_expr.value)
             _repolish(avatar_btn)
         max_w = self._max_bubble_width()
         for bubble in self._bubbles:
@@ -1180,8 +1197,12 @@ class ChatPanel(QFrame):
             self._persona,
             diameter=img_px,
             expression=expression,
+            face_zoom=True,
+            expression_ring=False,
+            show_expression_badge=True,
         )
         btn.setIcon(QIcon(pix))
+        _repolish(btn)
         tooltip = f"{self._persona.display_name} のプロフィールを表示"
         btn.setToolTip(tooltip)
         btn.setAccessibleName(tooltip)
