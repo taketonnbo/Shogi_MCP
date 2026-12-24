@@ -1,4 +1,4 @@
-"""和モダン ホーム / スタート画面ウィジェット (CN-PLAY-005, 007, 008, CN-COACH-001)."""
+"""和モダン 3 ステップ・ウィザード型ホーム画面 (CN-PLAY-005, 007, 008, CN-COACH-001)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +40,11 @@ from shogi_mcp.gui.mcp_status_widget import (
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_selector_widget import PersonaSelectorWidget
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
+
+WIZARD_STEP_MODE = 0
+WIZARD_STEP_PERSONA = 1
+WIZARD_STEP_CONFIRM = 2
+_WIZARD_STEP_COUNT = 3
 
 
 @dataclass(frozen=True)
@@ -110,8 +116,47 @@ def format_quick_start_chip_text(
     return f"同じ設定ですぐ開始：{format_home_start_summary(config, persona)}"
 
 
+def _build_mode_card(
+    *,
+    title: str,
+    subtitle: str,
+    parent: QWidget,
+) -> tuple[QPushButton, QLabel, QLabel]:
+    """対等な大型 2 択モードカード（子ラベルでタイトル・サブタイトルを構成）を生成する."""
+    btn = QPushButton("", parent)
+    btn.setProperty("btnRole", "modeCardLarge")
+    btn.setProperty("selected", "false")
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setMinimumHeight(124)
+    clean_sub = subtitle.replace("\n", " ")
+    btn.setAccessibleName(f"{title}（{clean_sub}）")
+    btn.setToolTip(f"{title} — {clean_sub}")
+
+    layout = QVBoxLayout(btn)
+    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setSpacing(8)
+    layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    title_label = QLabel(title, btn)
+    title_label.setProperty("labelRole", "modeCardTitle")
+    title_label.setProperty("selected", "false")
+    title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    layout.addWidget(title_label)
+
+    subtitle_label = QLabel(subtitle, btn)
+    subtitle_label.setProperty("labelRole", "modeCardSubtitle")
+    subtitle_label.setProperty("selected", "false")
+    subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    subtitle_label.setWordWrap(True)
+    subtitle_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    layout.addWidget(subtitle_label)
+
+    return btn, title_label, subtitle_label
+
+
 class HomeView(QWidget):
-    """起動時ホーム画面（AI 接続バナー・対局モード2択・先後手番選択カード・対局開始／復帰導線）."""
+    """起動時ホーム画面（3 ステップ・ウィザード型：モード → 相手/コーチ → 手番・強さ・確認）."""
 
     start_game_requested = Signal(object)
     start_game_config_requested = Signal(object)
@@ -123,6 +168,7 @@ class HomeView(QWidget):
     strength_level_changed = Signal(object)
     game_mode_changed = Signal(object)
     support_frequency_changed = Signal(object)
+    step_changed = Signal(int)
 
     def __init__(
         self,
@@ -135,6 +181,7 @@ class HomeView(QWidget):
         persona_store: PersonaSettingsStore | None = None,
         asset_loader: PersonaAssetLoader | None = None,
         initial_strength_level: StrengthLevel = DEFAULT_STRENGTH_LEVEL,
+        initial_last_start_config: HomeStartConfig | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -145,12 +192,15 @@ class HomeView(QWidget):
         )
         self._info: McpConnectionInfo | None = None
         self._has_active_game = False
+        self._current_step = WIZARD_STEP_MODE
+        self._max_visited_step = WIZARD_STEP_MODE
+        self._last_start_persona: AgentPersona | str | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 上部スリムヘッダー: アプリアイコン + タイトル + クリック可能な 3 段階バッジ
+        # 上部スリムヘッダー: アプリアイコン + タイトル + クイックミュート + 音声設定 + MCP バッジ
         header = QFrame(self)
         header.setProperty("panelRole", "slimHeader")
         header_layout = QHBoxLayout(header)
@@ -186,7 +236,7 @@ class HomeView(QWidget):
         header_layout.addWidget(self.mcp_badge)
         root.addWidget(header)
 
-        # 中央カード領域（ウィンドウ高さに依存せず崩れないスクロール対応）
+        # 中央カード領域（通常サイズで縦スクロール不要、狭小環境のみ安全にスクロール）
         self.body_scroll = QScrollArea(self)
         self.body_scroll.setProperty("scrollRole", "homeScroll")
         self.body_scroll.setWidgetResizable(True)
@@ -195,7 +245,7 @@ class HomeView(QWidget):
 
         body_container = QWidget(self.body_scroll)
         body_outer = QVBoxLayout(body_container)
-        body_outer.setContentsMargins(24, 18, 24, 18)
+        body_outer.setContentsMargins(20, 12, 20, 12)
         body_outer.addStretch(1)
 
         center_row = QHBoxLayout()
@@ -204,38 +254,82 @@ class HomeView(QWidget):
         self.home_card = QFrame(body_container)
         self.home_card.setProperty("panelRole", "homeCard")
         self.home_card.setMinimumWidth(560)
-        self.home_card.setMaximumWidth(740)
+        self.home_card.setMaximumWidth(860)
         card_layout = QVBoxLayout(self.home_card)
-        card_layout.setContentsMargins(26, 22, 26, 22)
-        card_layout.setSpacing(16)
+        card_layout.setContentsMargins(24, 16, 24, 16)
+        card_layout.setSpacing(12)
 
-        # タイトル領域
+        # プログレスステッパー（クリック戻り対応・未到達ステップは明示的に disabled）
+        self.wizard_stepper = QFrame(self.home_card)
+        self.wizard_stepper.setProperty("panelRole", "wizardStepper")
+        stepper_layout = QHBoxLayout(self.wizard_stepper)
+        stepper_layout.setContentsMargins(12, 8, 12, 8)
+        stepper_layout.setSpacing(8)
+        stepper_layout.addStretch(1)
+
+        self.step_mode_button = QPushButton("① モード", self.wizard_stepper)
+        self.step_persona_button = QPushButton("② 相手選択", self.wizard_stepper)
+        self.step_confirm_button = QPushButton("③ 手番・強さ・確認", self.wizard_stepper)
+        self.step_buttons: tuple[QPushButton, QPushButton, QPushButton] = (
+            self.step_mode_button,
+            self.step_persona_button,
+            self.step_confirm_button,
+        )
+        connectors: list[QLabel] = []
+        for idx, btn in enumerate(self.step_buttons):
+            btn.setProperty("btnRole", "wizardStep")
+            btn.setProperty("stepState", "pending")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(
+                lambda _checked=False, target=idx: self._on_step_button_clicked(target)
+            )
+            stepper_layout.addWidget(btn)
+            if idx < _WIZARD_STEP_COUNT - 1:
+                conn = QLabel("›", self.wizard_stepper)
+                conn.setProperty("labelRole", "wizardStepConnector")
+                conn.setProperty("done", "false")
+                stepper_layout.addWidget(conn)
+                connectors.append(conn)
+        self.step_connectors: tuple[QLabel, QLabel] = (connectors[0], connectors[1])
+        stepper_layout.addStretch(1)
+        card_layout.addWidget(self.wizard_stepper)
+
+        # 3 ステップ本体（QStackedWidget）
+        self.wizard_stack = QStackedWidget(self.home_card)
+        card_layout.addWidget(self.wizard_stack)
+
+        # ===== Step 1: モード選択 =====
+        self.step_mode_page = QWidget(self.wizard_stack)
+        step1_layout = QVBoxLayout(self.step_mode_page)
+        step1_layout.setContentsMargins(0, 2, 0, 0)
+        step1_layout.setSpacing(12)
+
         title_box = QVBoxLayout()
-        title_box.setSpacing(4)
-        self.hero_title_label = QLabel("Shogi_MCP", self.home_card)
+        title_box.setSpacing(3)
+        self.hero_title_label = QLabel("Shogi_MCP", self.step_mode_page)
         self.hero_title_label.setProperty("labelRole", "heroTitle")
         self.hero_title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_box.addWidget(self.hero_title_label)
 
         self.hero_subtitle_label = QLabel(
             "AI エージェントと MCP 経由で対話しながら楽しむ本将棋",
-            self.home_card,
+            self.step_mode_page,
         )
         self.hero_subtitle_label.setProperty("labelRole", "heroSubtitle")
         self.hero_subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hero_subtitle_label.setWordWrap(True)
         title_box.addWidget(self.hero_subtitle_label)
-        card_layout.addLayout(title_box)
+        step1_layout.addLayout(title_box)
 
-        # カード上部: AI 接続ステータスバナー（琥珀／緑／赤）
-        self.connection_banner = QFrame(self.home_card)
+        # MCP 接続ステータスバナー（接続済み時はコンパクト化・待機/停止時は詳細表示）
+        self.connection_banner = QFrame(self.step_mode_page)
         self.connection_banner.setProperty("statusCardRole", "error")
-        banner_layout = QHBoxLayout(self.connection_banner)
-        banner_layout.setContentsMargins(16, 12, 16, 12)
-        banner_layout.setSpacing(12)
+        self._banner_layout = QHBoxLayout(self.connection_banner)
+        self._banner_layout.setContentsMargins(16, 10, 16, 10)
+        self._banner_layout.setSpacing(12)
 
         banner_text_col = QVBoxLayout()
-        banner_text_col.setSpacing(3)
+        banner_text_col.setSpacing(2)
         self.banner_title_label = QLabel("", self.connection_banner)
         self.banner_title_label.setProperty("statusTextRole", "error")
         self.banner_title_label.setWordWrap(True)
@@ -245,124 +339,221 @@ class HomeView(QWidget):
         self.banner_detail_label.setProperty("statusSubtextRole", "error")
         self.banner_detail_label.setWordWrap(True)
         banner_text_col.addWidget(self.banner_detail_label)
-        banner_layout.addLayout(banner_text_col, 1)
+        self._banner_layout.addLayout(banner_text_col, 1)
 
         self.open_mcp_button = QPushButton("接続設定を開く", self.connection_banner)
         self.open_mcp_button.setProperty("btnRole", "secondary")
         self.open_mcp_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_mcp_button.clicked.connect(self.open_mcp_settings_requested.emit)
-        banner_layout.addWidget(self.open_mcp_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._banner_layout.addWidget(self.open_mcp_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        step1_layout.addWidget(self.connection_banner)
 
-        card_layout.addWidget(self.connection_banner)
+        # 未終局の進行中対局がある場合の復帰ストリップ
+        self.active_game_strip = QFrame(self.step_mode_page)
+        self.active_game_strip.setProperty("panelRole", "activeGameStrip")
+        strip_layout = QHBoxLayout(self.active_game_strip)
+        strip_layout.setContentsMargins(14, 8, 14, 8)
+        strip_layout.setSpacing(10)
 
-        # 対局モード選択セクション（対等な 2 択カード・優劣／推奨バッジ禁止: CN-COACH-001）
+        self.active_game_strip_label = QLabel("進行中の対局があります", self.active_game_strip)
+        self.active_game_strip_label.setProperty("labelRole", "activeGameStripText")
+        self.active_game_strip_label.setWordWrap(True)
+        strip_layout.addWidget(self.active_game_strip_label, 1)
+
+        self.resume_game_button = QPushButton("進行中の対局に戻る", self.active_game_strip)
+        self.resume_game_button.setProperty("btnRole", "secondary")
+        self.resume_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resume_game_button.setMinimumHeight(32)
+        self.resume_game_button.setVisible(False)
+        self.resume_game_button.clicked.connect(self.resume_game_requested.emit)
+        strip_layout.addWidget(self.resume_game_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.active_game_strip.setVisible(False)
+        step1_layout.addWidget(self.active_game_strip)
+
+        # 対等な大型 2 択モードカード（優劣・推奨バッジ禁止: CN-COACH-001）
         mode_section = QVBoxLayout()
         mode_section.setSpacing(8)
-        self.mode_heading = QLabel("対局モードを選択", self.home_card)
+        self.mode_heading = QLabel("対局モードを選択", self.step_mode_page)
         self.mode_heading.setProperty("labelRole", "sectionTitle")
         mode_section.addWidget(self.mode_heading)
 
         mode_cards_row = QHBoxLayout()
-        mode_cards_row.setSpacing(12)
+        mode_cards_row.setSpacing(14)
 
-        self.normal_mode_card = QPushButton(
-            "⚔️ 通常対局\nあなた vs AI キャラ",
-            self.home_card,
+        (
+            self.normal_mode_card,
+            self._normal_mode_title_label,
+            self._normal_mode_subtitle_label,
+        ) = _build_mode_card(
+            title="⚔️ 通常対局",
+            subtitle="あなた vs AI キャラ\n自由に対話しながら真剣勝負",
+            parent=self.step_mode_page,
         )
-        self.normal_mode_card.setProperty("btnRole", "modeCard")
-        self.normal_mode_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.normal_mode_card.setMinimumHeight(76)
-        self.normal_mode_card.clicked.connect(
-            lambda: self.set_selected_game_mode(GameMode.NORMAL, emit=True)
-        )
+        self.normal_mode_card.clicked.connect(lambda: self._on_mode_card_clicked(GameMode.NORMAL))
         mode_cards_row.addWidget(self.normal_mode_card, 1)
 
-        self.coaching_mode_card = QPushButton(
-            "🎓 コーチングモード\nあなた ＋ コーチ vs 将棋 BOT",
-            self.home_card,
+        (
+            self.coaching_mode_card,
+            self._coaching_mode_title_label,
+            self._coaching_mode_subtitle_label,
+        ) = _build_mode_card(
+            title="🎓 コーチングモード",
+            subtitle="あなた ＋ コーチ vs 将棋 BOT\n悪手チェックやヒントで一緒に上達",
+            parent=self.step_mode_page,
         )
-        self.coaching_mode_card.setProperty("btnRole", "modeCard")
-        self.coaching_mode_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.coaching_mode_card.setMinimumHeight(76)
         self.coaching_mode_card.clicked.connect(
-            lambda: self.set_selected_game_mode(GameMode.COACHING, emit=True)
+            lambda: self._on_mode_card_clicked(GameMode.COACHING)
         )
         mode_cards_row.addWidget(self.coaching_mode_card, 1)
 
         mode_section.addLayout(mode_cards_row)
-        card_layout.addLayout(mode_section)
+        step1_layout.addLayout(mode_section)
 
-        # 手番選択セクション（2 枚のカードボタン）
+        # 「同じ設定ですぐ開始」チップ（前回設定を 1 クリック起動）
+        self.quick_start_frame = QFrame(self.step_mode_page)
+        self.quick_start_frame.setProperty("panelRole", "quickStartChip")
+        qs_layout = QHBoxLayout(self.quick_start_frame)
+        qs_layout.setContentsMargins(14, 9, 14, 9)
+        qs_layout.setSpacing(12)
+
+        qs_text_col = QVBoxLayout()
+        qs_text_col.setSpacing(2)
+        self.quick_start_caption_label = QLabel("前回の設定", self.quick_start_frame)
+        self.quick_start_caption_label.setProperty("labelRole", "quickStartCaption")
+        qs_text_col.addWidget(self.quick_start_caption_label)
+
+        self.quick_start_summary_label = QLabel("", self.quick_start_frame)
+        self.quick_start_summary_label.setProperty("labelRole", "quickStartSummary")
+        self.quick_start_summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.quick_start_summary_label.setWordWrap(True)
+        qs_text_col.addWidget(self.quick_start_summary_label)
+        qs_layout.addLayout(qs_text_col, 1)
+
+        self.quick_start_button = QPushButton("同じ設定ですぐ開始 →", self.quick_start_frame)
+        self.quick_start_button.setProperty("btnRole", "quickStartChip")
+        self.quick_start_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_start_button.clicked.connect(self._on_quick_start_clicked)
+        qs_layout.addWidget(self.quick_start_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        step1_layout.addWidget(self.quick_start_frame)
+        step1_layout.addStretch(1)
+
+        self.wizard_stack.addWidget(self.step_mode_page)
+
+        # ===== Step 2: 相手 / コーチ選択（ギャラリー構成） =====
+        self.step_persona_page = QWidget(self.wizard_stack)
+        step2_layout = QVBoxLayout(self.step_persona_page)
+        step2_layout.setContentsMargins(0, 2, 0, 0)
+        step2_layout.setSpacing(10)
+
+        persona_header_col = QVBoxLayout()
+        persona_header_col.setSpacing(2)
+        self.persona_heading = QLabel("対局相手を選択", self.step_persona_page)
+        self.persona_heading.setProperty("labelRole", "sectionTitle")
+        persona_header_col.addWidget(self.persona_heading)
+
+        self.persona_subtitle_label = QLabel(
+            "対話するキャラクターを選べます。声色の試し聴きやカスタム作成も可能です。",
+            self.step_persona_page,
+        )
+        self.persona_subtitle_label.setProperty("labelRole", "muted")
+        self.persona_subtitle_label.setWordWrap(True)
+        persona_header_col.addWidget(self.persona_subtitle_label)
+        step2_layout.addLayout(persona_header_col)
+
+        self.persona_selector = PersonaSelectorWidget(
+            initial_settings=initial_persona_settings,
+            persona_store=persona_store,
+            asset_loader=asset_loader,
+            gallery=True,
+            parent=self.step_persona_page,
+        )
+        self.persona_selector.settings_changed.connect(self._on_persona_settings_changed)
+        step2_layout.addWidget(self.persona_selector)
+        step2_layout.addStretch(1)
+
+        step2_footer = QHBoxLayout()
+        step2_footer.setSpacing(10)
+        self.back_to_mode_button = QPushButton("← モードに戻る", self.step_persona_page)
+        self.back_to_mode_button.setProperty("btnRole", "secondary")
+        self.back_to_mode_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_to_mode_button.setMinimumHeight(38)
+        self.back_to_mode_button.clicked.connect(lambda: self.go_to_step(WIZARD_STEP_MODE))
+        step2_footer.addWidget(self.back_to_mode_button)
+        step2_footer.addStretch(1)
+
+        self.next_to_confirm_button = QPushButton(
+            "次へ：手番・強さを選ぶ →",
+            self.step_persona_page,
+        )
+        self.next_to_confirm_button.setProperty("btnRole", "primary")
+        self.next_to_confirm_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_to_confirm_button.setMinimumHeight(38)
+        self.next_to_confirm_button.clicked.connect(lambda: self.go_to_step(WIZARD_STEP_CONFIRM))
+        step2_footer.addWidget(self.next_to_confirm_button)
+        step2_layout.addLayout(step2_footer)
+
+        self.wizard_stack.addWidget(self.step_persona_page)
+
+        # ===== Step 3: 手番・強さ・確認 =====
+        self.step_confirm_page = QWidget(self.wizard_stack)
+        step3_layout = QVBoxLayout(self.step_confirm_page)
+        step3_layout.setContentsMargins(0, 2, 0, 0)
+        step3_layout.setSpacing(10)
+
+        # 先後手番カード
         turn_section = QVBoxLayout()
-        turn_section.setSpacing(8)
-        turn_heading = QLabel("あなたの担当手番を選択", self.home_card)
-        turn_heading.setProperty("labelRole", "sectionTitle")
-        turn_section.addWidget(turn_heading)
+        turn_section.setSpacing(6)
+        self.turn_heading = QLabel("あなたの担当手番を選択", self.step_confirm_page)
+        self.turn_heading.setProperty("labelRole", "sectionTitle")
+        turn_section.addWidget(self.turn_heading)
 
         turn_cards_row = QHBoxLayout()
         turn_cards_row.setSpacing(12)
 
         self.sente_card = QPushButton(
             "☗ 先手（あなた）\nあなたが初手を指します",
-            self.home_card,
+            self.step_confirm_page,
         )
         self.sente_card.setProperty("btnRole", "turnCard")
         self.sente_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sente_card.setMinimumHeight(76)
+        self.sente_card.setMinimumHeight(64)
         self.sente_card.clicked.connect(lambda: self.set_selected_turn(Turn.SENTE))
         turn_cards_row.addWidget(self.sente_card, 1)
 
         self.gote_card = QPushButton(
             "☖ 後手（あなた）\nAI エージェントが初手を指します",
-            self.home_card,
+            self.step_confirm_page,
         )
         self.gote_card.setProperty("btnRole", "turnCard")
         self.gote_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.gote_card.setMinimumHeight(76)
+        self.gote_card.setMinimumHeight(64)
         self.gote_card.clicked.connect(lambda: self.set_selected_turn(Turn.GOTE))
         turn_cards_row.addWidget(self.gote_card, 1)
 
         turn_section.addLayout(turn_cards_row)
-        card_layout.addLayout(turn_section)
+        step3_layout.addLayout(turn_section)
 
-        # キャラクター選択セクション（アリス・セバスチャン・かなで・カスタム・標準）
-        persona_section = QVBoxLayout()
-        persona_section.setSpacing(8)
-        self.persona_heading = QLabel("対局相手を選択", self.home_card)
-        self.persona_heading.setProperty("labelRole", "sectionTitle")
-        persona_section.addWidget(self.persona_heading)
-
-        self.persona_selector = PersonaSelectorWidget(
-            initial_settings=initial_persona_settings,
-            persona_store=persona_store,
-            asset_loader=asset_loader,
-            parent=self.home_card,
-        )
-        self.persona_selector.settings_changed.connect(self.persona_settings_changed.emit)
-        persona_section.addWidget(self.persona_selector)
-        card_layout.addLayout(persona_section)
-
-        # AI / 対戦相手 BOT の強さ選択セクション（梅・竹・松: CN-PLAY-008, CN-COACH-001）
+        # 強さ 3 択カード
         strength_section = QVBoxLayout()
-        strength_section.setSpacing(8)
-        self.strength_heading = QLabel("AI の強さを選択", self.home_card)
+        strength_section.setSpacing(6)
+        self.strength_heading = QLabel("AI の強さを選択", self.step_confirm_page)
         self.strength_heading.setProperty("labelRole", "sectionTitle")
         strength_section.addWidget(self.strength_heading)
 
         self.strength_selector = StrengthSelectorWidget(
             initial_level=initial_strength_level,
             compact=False,
-            parent=self.home_card,
+            parent=self.step_confirm_page,
         )
-        self.strength_selector.strength_level_changed.connect(self.strength_level_changed.emit)
+        self.strength_selector.strength_level_changed.connect(self._on_strength_level_changed)
         strength_section.addWidget(self.strength_selector)
-        card_layout.addLayout(strength_section)
+        step3_layout.addLayout(strength_section)
 
-        # サポート頻度選択セクション（コーチングモード選択時のみ表示: CN-COACH-001, CN-COACH-006）
-        self.support_frequency_section = QWidget(self.home_card)
+        # サポート頻度 3 択カード（コーチングモード選択時のみ表示: CN-COACH-001, CN-COACH-006）
+        self.support_frequency_section = QWidget(self.step_confirm_page)
         freq_section = QVBoxLayout(self.support_frequency_section)
         freq_section.setContentsMargins(0, 0, 0, 0)
-        freq_section.setSpacing(8)
+        freq_section.setSpacing(6)
         self.support_frequency_heading = QLabel(
             "サポート頻度を選択",
             self.support_frequency_section,
@@ -376,31 +567,62 @@ class HomeView(QWidget):
             parent=self.support_frequency_section,
         )
         self.support_frequency_selector.support_frequency_changed.connect(
-            self.support_frequency_changed.emit
+            self._on_support_frequency_changed
         )
         freq_section.addWidget(self.support_frequency_selector)
-        card_layout.addWidget(self.support_frequency_section)
+        step3_layout.addWidget(self.support_frequency_section)
 
-        # アクションボタン領域（プライマリ「対局を開始する」＋条件付き「進行中の対局に戻る」）
-        action_box = QVBoxLayout()
-        action_box.setSpacing(10)
+        # 最終サマリー帯
+        self.summary_bar = QFrame(self.step_confirm_page)
+        self.summary_bar.setProperty("panelRole", "wizardSummaryBar")
+        summary_layout = QVBoxLayout(self.summary_bar)
+        summary_layout.setContentsMargins(14, 9, 14, 9)
+        summary_layout.setSpacing(2)
 
-        self.start_game_button = QPushButton("対局を開始する", self.home_card)
+        self.summary_title_label = QLabel("対局内容の確認", self.summary_bar)
+        self.summary_title_label.setProperty("labelRole", "wizardSummaryTitle")
+        summary_layout.addWidget(self.summary_title_label)
+
+        self.summary_detail_label = QLabel("", self.summary_bar)
+        self.summary_detail_label.setProperty("labelRole", "wizardSummaryDetail")
+        self.summary_detail_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary_detail_label.setWordWrap(True)
+        summary_layout.addWidget(self.summary_detail_label)
+        step3_layout.addWidget(self.summary_bar)
+
+        # MCP 未接続時の安心案内
+        self.offline_notice_frame = QFrame(self.step_confirm_page)
+        self.offline_notice_frame.setProperty("panelRole", "offlineNotice")
+        notice_layout = QHBoxLayout(self.offline_notice_frame)
+        notice_layout.setContentsMargins(12, 7, 12, 7)
+        self.offline_notice_label = QLabel("", self.offline_notice_frame)
+        self.offline_notice_label.setProperty("labelRole", "offlineNoticeText")
+        self.offline_notice_label.setWordWrap(True)
+        notice_layout.addWidget(self.offline_notice_label)
+        step3_layout.addWidget(self.offline_notice_frame)
+        step3_layout.addStretch(1)
+
+        # Step 3 フッター（← 戻る ＋ プライマリ開始ボタン）
+        step3_footer = QHBoxLayout()
+        step3_footer.setSpacing(12)
+        self.back_to_persona_button = QPushButton("← 戻る", self.step_confirm_page)
+        self.back_to_persona_button.setProperty("btnRole", "secondary")
+        self.back_to_persona_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_to_persona_button.setMinimumHeight(42)
+        self.back_to_persona_button.clicked.connect(lambda: self.go_to_step(WIZARD_STEP_PERSONA))
+        step3_footer.addWidget(self.back_to_persona_button)
+        step3_footer.addStretch(1)
+
+        self.start_game_button = QPushButton("対局を開始する", self.step_confirm_page)
         self.start_game_button.setProperty("btnRole", "primary")
         self.start_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_game_button.setMinimumHeight(44)
+        self.start_game_button.setMinimumWidth(220)
         self.start_game_button.clicked.connect(self._on_start_clicked)
-        action_box.addWidget(self.start_game_button)
+        step3_footer.addWidget(self.start_game_button)
+        step3_layout.addLayout(step3_footer)
 
-        self.resume_game_button = QPushButton("進行中の対局に戻る", self.home_card)
-        self.resume_game_button.setProperty("btnRole", "secondary")
-        self.resume_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.resume_game_button.setMinimumHeight(38)
-        self.resume_game_button.setVisible(False)
-        self.resume_game_button.clicked.connect(self.resume_game_requested.emit)
-        action_box.addWidget(self.resume_game_button)
-
-        card_layout.addLayout(action_box)
+        self.wizard_stack.addWidget(self.step_confirm_page)
 
         center_row.addWidget(self.home_card)
         center_row.addStretch(1)
@@ -410,9 +632,140 @@ class HomeView(QWidget):
         self.body_scroll.setWidget(body_container)
         root.addWidget(self.body_scroll, 1)
 
+        self._last_start_config: HomeStartConfig = (
+            initial_last_start_config
+            if initial_last_start_config is not None
+            else self.build_start_config()
+        )
         self.set_selected_game_mode(self._selected_game_mode, emit=False)
         self.set_selected_turn(default_turn)
         self.update_connection_info(mcp_info)
+        self._refresh_summary_bar()
+        self._refresh_quick_start_chip()
+        self.go_to_step(WIZARD_STEP_MODE, reset_progress=True)
+
+    @property
+    def current_step(self) -> int:
+        """現在表示中のウィザードステップ（0: モード / 1: 相手・コーチ / 2: 手番・強さ・確認）."""
+        return self._current_step
+
+    @property
+    def last_start_config(self) -> HomeStartConfig:
+        """Step 1 の「同じ設定ですぐ開始」チップが参照する前回開始設定を返す."""
+        return self._last_start_config
+
+    @property
+    def quick_start_chip_text(self) -> str:
+        """Step 1 の「同じ設定ですぐ開始」チップ向けの完全表示文言を返す."""
+        persona = self._resolve_last_start_persona()
+        return format_quick_start_chip_text(self._last_start_config, persona)
+
+    def go_to_step(self, step: int, *, reset_progress: bool = False) -> None:
+        """指定したウィザードステップ（0〜2）へ切り替える."""
+        target = max(WIZARD_STEP_MODE, min(WIZARD_STEP_CONFIRM, int(step)))
+        changed = target != self._current_step
+        self._current_step = target
+        if reset_progress:
+            self._max_visited_step = target
+        else:
+            self._max_visited_step = max(self._max_visited_step, target)
+
+        self.wizard_stack.setCurrentIndex(target)
+        self._refresh_stepper()
+        if target == WIZARD_STEP_CONFIRM:
+            self._refresh_summary_bar()
+            self._refresh_offline_notice()
+        if changed:
+            self.step_changed.emit(target)
+
+    def set_last_start_config(
+        self,
+        config: HomeStartConfig,
+        persona: AgentPersona | str | None = None,
+    ) -> None:
+        """前回対局開始設定を Step 1 の即開始チップへ反映する.
+
+        キャラクター表示の単一情報源は `self.persona_selector` とし、
+        明示 `persona` 引数は次のキャラクター変更までの暫定表示上書きとしてのみ扱う。
+        """
+        self._last_start_config = config
+        self._last_start_persona = persona
+        self._refresh_quick_start_chip()
+
+    def _resolve_last_start_persona(self) -> AgentPersona | str:
+        if self._last_start_persona is not None:
+            return self._last_start_persona
+        return self.persona_settings.resolve_active_persona()
+
+    def _refresh_stepper(self) -> None:
+        is_coaching = self._selected_game_mode is GameMode.COACHING
+        self.step_persona_button.setText("② コーチ選択" if is_coaching else "② 相手選択")
+        for idx, btn in enumerate(self.step_buttons):
+            if idx < self._current_step:
+                state = "done"
+            elif idx == self._current_step:
+                state = "active"
+            else:
+                state = "pending"
+            btn.setProperty("stepState", state)
+            btn.setEnabled(idx <= self._max_visited_step)
+            refresh_widget_style(btn)
+
+        for idx, conn in enumerate(self.step_connectors):
+            conn.setProperty("done", "true" if idx < self._current_step else "false")
+            refresh_widget_style(conn)
+
+    def _refresh_summary_bar(self) -> None:
+        summary = format_home_start_summary(
+            self.build_start_config(),
+            self.persona_settings.resolve_active_persona(),
+        )
+        self.summary_detail_label.setText(summary)
+
+    def _refresh_quick_start_chip(self) -> None:
+        persona = self._resolve_last_start_persona()
+        summary = format_home_start_summary(self._last_start_config, persona)
+        full_text = format_quick_start_chip_text(self._last_start_config, persona)
+        self.quick_start_summary_label.setText(summary)
+        self.quick_start_button.setToolTip(full_text)
+        self.quick_start_button.setAccessibleName(full_text)
+
+    def _refresh_offline_notice(self) -> None:
+        state = resolve_connection_badge_state(self._info)
+        if state == "connected":
+            self.offline_notice_frame.setVisible(False)
+            return
+        if self._selected_game_mode is GameMode.COACHING:
+            self.offline_notice_label.setText(
+                "✓ MCP 未接続でも内蔵エンジン BOT とそのまま対局できます"
+            )
+        else:
+            self.offline_notice_label.setText(
+                "※ AI エージェント未接続のままでも盤面を開き、後から接続できます"
+            )
+        self.offline_notice_frame.setVisible(True)
+
+    def _on_step_button_clicked(self, step: int) -> None:
+        if step <= self._max_visited_step:
+            self.go_to_step(step)
+
+    def _on_mode_card_clicked(self, mode: GameMode) -> None:
+        self.set_selected_game_mode(mode, emit=True)
+        self.go_to_step(WIZARD_STEP_PERSONA)
+
+    def _on_persona_settings_changed(self, settings: object) -> None:
+        self._last_start_persona = None
+        self._refresh_summary_bar()
+        self._refresh_quick_start_chip()
+        self.persona_settings_changed.emit(settings)
+
+    def _on_strength_level_changed(self, level: object) -> None:
+        self._refresh_summary_bar()
+        self.strength_level_changed.emit(level)
+
+    def _on_support_frequency_changed(self, frequency: object) -> None:
+        self._refresh_summary_bar()
+        self.support_frequency_changed.emit(frequency)
 
     @property
     def selected_game_mode(self) -> GameMode:
@@ -432,21 +785,40 @@ class HomeView(QWidget):
     ) -> None:
         """外部からのサポート頻度変更をホーム画面の選択 UI へ同期する."""
         self.support_frequency_selector.set_support_frequency(frequency, emit=emit)
+        self._refresh_summary_bar()
 
     def set_selected_game_mode(self, mode: GameMode | str, *, emit: bool = False) -> None:
-        """対局モード選択カードの選択状態とセクション見出しを更新する (CN-COACH-001)."""
+        """対局モード選択カードの選択状態とセクション見出し・ステッパー表示を更新する."""
         resolved = GameMode.from_raw(mode, default=DEFAULT_GAME_MODE)
         changed = resolved is not self._selected_game_mode
         self._selected_game_mode = resolved
         is_coaching = resolved is GameMode.COACHING
 
-        self.normal_mode_card.setProperty("selected", "false" if is_coaching else "true")
-        self.coaching_mode_card.setProperty("selected", "true" if is_coaching else "false")
-        refresh_widget_style(self.normal_mode_card)
-        refresh_widget_style(self.coaching_mode_card)
+        normal_sel = "false" if is_coaching else "true"
+        coaching_sel = "true" if is_coaching else "false"
+        self.normal_mode_card.setProperty("selected", normal_sel)
+        self._normal_mode_title_label.setProperty("selected", normal_sel)
+        self._normal_mode_subtitle_label.setProperty("selected", normal_sel)
+        self.coaching_mode_card.setProperty("selected", coaching_sel)
+        self._coaching_mode_title_label.setProperty("selected", coaching_sel)
+        self._coaching_mode_subtitle_label.setProperty("selected", coaching_sel)
+        for widget in (
+            self.normal_mode_card,
+            self._normal_mode_title_label,
+            self._normal_mode_subtitle_label,
+            self.coaching_mode_card,
+            self._coaching_mode_title_label,
+            self._coaching_mode_subtitle_label,
+        ):
+            refresh_widget_style(widget)
 
         self.support_frequency_section.setVisible(is_coaching)
         self.persona_heading.setText("隣のコーチを選択" if is_coaching else "対局相手を選択")
+        self.persona_subtitle_label.setText(
+            "対局中に隣で助言してくれるコーチを選べます。声色の試し聴きやカスタム作成も可能です。"
+            if is_coaching
+            else "対話するキャラクターを選べます。声色の試し聴きやカスタム作成も可能です。"
+        )
         self.strength_heading.setText(
             "対戦相手 BOT の強さを選択" if is_coaching else "AI の強さを選択"
         )
@@ -458,6 +830,9 @@ class HomeView(QWidget):
         self.start_game_button.setText(
             "コーチング対局を開始する" if is_coaching else "対局を開始する"
         )
+        self._refresh_stepper()
+        self._refresh_summary_bar()
+        self._refresh_offline_notice()
 
         if emit and changed:
             self.game_mode_changed.emit(self._selected_game_mode)
@@ -493,7 +868,10 @@ class HomeView(QWidget):
 
     def set_persona_settings(self, settings: PersonaSettings) -> None:
         """外部からのキャラクター変更をホーム画面の選択 UI へ同期する."""
+        self._last_start_persona = None
         self.persona_selector.set_settings(settings, emit=False)
+        self._refresh_summary_bar()
+        self._refresh_quick_start_chip()
 
     @property
     def strength_level(self) -> StrengthLevel:
@@ -503,6 +881,7 @@ class HomeView(QWidget):
     def set_strength_level(self, level: StrengthLevel | str) -> None:
         """外部からの強さ変更をホーム画面の選択 UI へ同期する."""
         self.strength_selector.set_strength_level(level, emit=False)
+        self._refresh_summary_bar()
 
     def set_selected_turn(self, turn: Turn) -> None:
         """手番選択カードの選択状態を更新する."""
@@ -511,6 +890,7 @@ class HomeView(QWidget):
         self.gote_card.setProperty("selected", "true" if turn is Turn.GOTE else "false")
         refresh_widget_style(self.sente_card)
         refresh_widget_style(self.gote_card)
+        self._refresh_summary_bar()
 
     def set_audio_muted(self, muted: bool) -> None:
         """ヘッダーのクイックミュートボタン表示を最新のミュート状態へ同期する."""
@@ -522,16 +902,18 @@ class HomeView(QWidget):
         refresh_widget_style(self.audio_mute_button)
 
     def set_has_active_game(self, has_active: bool, *, summary: str | None = None) -> None:
-        """進行中対局の有無に応じて「進行中の対局に戻る」ボタンの表示を切り替える."""
+        """進行中対局の有無に応じて Step 1 の復帰ストリップとボタン表示を切り替える."""
         self._has_active_game = has_active
+        self.active_game_strip_label.setText("進行中の対局があります")
         if has_active and summary:
             self.resume_game_button.setText(f"進行中の対局に戻る（{summary}）")
         else:
             self.resume_game_button.setText("進行中の対局に戻る")
+        self.active_game_strip.setVisible(has_active)
         self.resume_game_button.setVisible(has_active)
 
     def update_connection_info(self, info: McpConnectionInfo | None) -> None:
-        """ヘッダーバッジと AI 接続ステータスバナーを 3 状態へ同期更新する."""
+        """ヘッダーバッジ・Step 1 接続バナー・Step 3 オフライン安心案内を同期更新する."""
         self._info = info
         self.mcp_badge.update_connection_info(info)
 
@@ -552,12 +934,16 @@ class HomeView(QWidget):
                 f"MCP サーバ稼働中 ({info.host}:{info.port}) ・ "
                 f"アクティブセッション: {info.active_session_count}"
             )
+            self.banner_detail_label.setVisible(False)
+            self._banner_layout.setContentsMargins(14, 7, 14, 7)
             self.open_mcp_button.setText("接続設定を確認")
         elif state == "waiting" and info is not None:
             self.banner_title_label.setText("AI エージェントの接続を待っています")
             self.banner_detail_label.setText(
                 f"MCP サーバ稼働中 ({info.host}:{info.port}) ・ エージェント未接続"
             )
+            self.banner_detail_label.setVisible(True)
+            self._banner_layout.setContentsMargins(16, 10, 16, 10)
             self.open_mcp_button.setText("接続設定を開く")
         else:
             self.banner_title_label.setText("MCP サーバが停止しています")
@@ -567,11 +953,19 @@ class HomeView(QWidget):
                 else "内蔵 MCP サーバを起動できませんでした。接続設定から詳細を確認してください。"
             )
             self.banner_detail_label.setText(detail)
+            self.banner_detail_label.setVisible(True)
+            self._banner_layout.setContentsMargins(16, 10, 16, 10)
             self.open_mcp_button.setText("エラー詳細・設定")
 
         refresh_widget_style(self.connection_banner)
         refresh_widget_style(self.banner_title_label)
         refresh_widget_style(self.banner_detail_label)
+        self._refresh_offline_notice()
+
+    def _on_quick_start_clicked(self) -> None:
+        config = self._last_start_config
+        self.start_game_config_requested.emit(config)
+        self.start_game_requested.emit(config.human_turn)
 
     def _on_start_clicked(self) -> None:
         self.start_game_config_requested.emit(self.build_start_config())

@@ -916,11 +916,25 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
 
         selector._crop_dialog_runner = _crop_top_blue
 
-        # 1. ホーム画面でカスタムキャラクターを設定し対局開始
+        # 1. ホーム画面ウィザード Step 2 で実ボタン導線（edit_custom_button）から設定し開始
+        from unittest.mock import patch
+
+        from shogi_mcp.gui import CustomPersonaDialog
+
+        window.home_view.go_to_step(1)
         qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
-        selector.custom_name_edit.setText("翠の棋士")
-        selector.custom_profile_edit.setPlainText("穏やかに一手ずつ語りかける師匠。")
-        qtbot.mouseClick(selector.select_standing_button, Qt.MouseButton.LeftButton)
+
+        def _exec_save_custom(dlg: CustomPersonaDialog) -> int:
+            dlg.name_edit.setText("翠の棋士")
+            dlg.profile_edit.setPlainText("穏やかに一手ずつ語りかける師匠。")
+            qtbot.mouseClick(dlg.select_standing_button, Qt.MouseButton.LeftButton)
+            qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+            return dlg.result()
+
+        with patch.object(CustomPersonaDialog, "exec", _exec_save_custom):
+            qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
+
+        qtbot.mouseClick(window.home_view.next_to_confirm_button, Qt.MouseButton.LeftButton)
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert window.is_game_view_active
 
@@ -995,6 +1009,8 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
         # 6. ホーム画面へ戻ってカスタムへ切替え、下半分（緑）へ再トリミングした際に
         #    同一パス上書きでもチャットヘッダー・相手駒台アイコンが緑へ更新されること
         qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
+        assert window.home_view.current_step == 0
+        window.home_view.go_to_step(1)
         qtbot.mouseClick(selector.persona_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
 
         def _crop_bottom_green(
@@ -1009,7 +1025,14 @@ def test_chat_avatar_click_opens_read_only_profile_modal_without_disturbing_game
             return (dlg.current_crop, dlg.cropped_avatar_image)
 
         selector._crop_dialog_runner = _crop_bottom_green
-        qtbot.mouseClick(selector.adjust_crop_button, Qt.MouseButton.LeftButton)
+
+        def _exec_recrop(dlg: CustomPersonaDialog) -> int:
+            qtbot.mouseClick(dlg.adjust_crop_button, Qt.MouseButton.LeftButton)
+            qtbot.mouseClick(dlg.save_button, Qt.MouseButton.LeftButton)
+            return dlg.result()
+
+        with patch.object(CustomPersonaDialog, "exec", _exec_recrop):
+            qtbot.mouseClick(selector.edit_custom_button, Qt.MouseButton.LeftButton)
 
         header_img = window.chat_panel.header_persona_button.icon().pixmap(26, 26).toImage()
         header_center = header_img.pixelColor(header_img.width() // 2, header_img.height() // 2)
