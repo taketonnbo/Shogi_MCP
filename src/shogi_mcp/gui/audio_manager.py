@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 BGM_TRACK_HOME = "home"
 BGM_TRACK_MATCH_NORMAL = "match_normal"
+BGM_TRACK_MATCH_COACHING = "match_coaching"
 BGM_TRACK_MATCH_CLIMAX = "match_climax"
 BGM_TRACK_RESULT_WIN = "result_win"
 BGM_TRACK_RESULT_LOSE = "result_lose"
@@ -30,6 +31,7 @@ BGM_TRACK_RESULT_LOSE = "result_lose"
 BGM_FILES: dict[str, str] = {
     BGM_TRACK_HOME: "bgm_home.ogg",
     BGM_TRACK_MATCH_NORMAL: "bgm_match_normal.ogg",
+    BGM_TRACK_MATCH_COACHING: "bgm_match_coaching.ogg",
     BGM_TRACK_MATCH_CLIMAX: "bgm_match_climax.ogg",
     BGM_TRACK_RESULT_WIN: "bgm_result_win.ogg",
     BGM_TRACK_RESULT_LOSE: "bgm_result_lose.ogg",

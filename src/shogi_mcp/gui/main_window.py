@@ -60,6 +60,7 @@ from shogi_mcp.domain import (
 from shogi_mcp.gui.audio_manager import (
     BGM_TRACK_HOME,
     BGM_TRACK_MATCH_CLIMAX,
+    BGM_TRACK_MATCH_COACHING,
     BGM_TRACK_MATCH_NORMAL,
     BGM_TRACK_RESULT_LOSE,
     BGM_TRACK_RESULT_WIN,
@@ -752,6 +753,8 @@ class ShogiMainWindow(QMainWindow):
             snap.position.board, snap.position.turn
         ):
             return (BGM_TRACK_MATCH_CLIMAX, True)
+        if snap.is_coaching_mode:
+            return (BGM_TRACK_MATCH_COACHING, True)
         return (BGM_TRACK_MATCH_NORMAL, True)
 
     def _update_bgm_for_current_state(
