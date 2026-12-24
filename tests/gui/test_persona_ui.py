@@ -1330,6 +1330,31 @@ def test_preset_avatar_face_zoom_crop_clamping_cache_and_custom_no_double_zoom(
     assert nan_rect.left() == 0.0 and nan_rect.top() == 0.0
     assert nan_rect.width() == 256.0 and nan_rect.height() == 256.0
 
+    # 非有限値 (inf/-inf)・side_ratio <= 0・極小値・非正方形・0x0/1x1 の境界安全性
+    for bad_crop in (
+        (float("inf"), 0.5, 0.5),
+        (0.5, float("-inf"), 0.5),
+        (0.5, 0.5, 0.0),
+        (0.5, 0.5, -0.5),
+    ):
+        fb = compute_face_crop_source_rect(256, 256, bad_crop)
+        assert fb.left() == 0.0 and fb.top() == 0.0
+        assert fb.width() == 256.0 and fb.height() == 256.0
+
+    tiny_ratio = compute_face_crop_source_rect(256, 256, (0.5, 0.5, 1e-6))
+    assert tiny_ratio.left() >= 0.0 and tiny_ratio.right() <= 256.0
+    assert tiny_ratio.width() == tiny_ratio.height()
+
+    non_sq = compute_face_crop_source_rect(400, 200, (0.5, 0.5, 0.5))
+    assert non_sq.left() >= 0.0 and non_sq.top() >= 0.0
+    assert non_sq.right() <= 400.0 and non_sq.bottom() <= 200.0
+    assert abs(non_sq.width() - non_sq.height()) < 1e-6
+
+    for dim in ((0, 0), (1, 1)):
+        deg = compute_face_crop_source_rect(dim[0], dim[1], (0.4, 0.49, 0.52))
+        assert deg.left() >= 0.0 and deg.top() >= 0.0
+        assert deg.width() == deg.height() == 1.0
+
     # 2. 3 キャラ×4 表情で顔寄りズームと通常クロップのキャッシュ分離・画素差分を検証
     loader = PersonaAssetLoader()
     for pid in (PERSONA_ID_ALICE, PERSONA_ID_KANADE, PERSONA_ID_SEBASTIAN):
@@ -1397,3 +1422,60 @@ def test_preset_avatar_face_zoom_crop_clamping_cache_and_custom_no_double_zoom(
     )
     assert custom_zoom_true is custom_zoom_false
     assert custom_zoom_true.toImage() == custom_zoom_false.toImage()
+
+    # 5. 標準キャラ同一挙動・dpr 別キャッシュ分離・立ち絵フォールバック非顔ズームを検証
+    from dataclasses import replace
+
+    from shogi_mcp.application import get_default_persona
+
+    default_persona = get_default_persona()
+    default_t = loader.load_avatar_pixmap(default_persona, diameter=40, dpr=2.0, face_zoom=True)
+    default_f = loader.load_avatar_pixmap(default_persona, diameter=40, dpr=2.0, face_zoom=False)
+    assert default_t is default_f
+
+    dpr1 = loader.load_avatar_pixmap(
+        alice, diameter=40, expression=PersonaExpression.NORMAL, dpr=1.0, face_zoom=True
+    )
+    dpr2 = loader.load_avatar_pixmap(
+        alice, diameter=40, expression=PersonaExpression.NORMAL, dpr=2.0, face_zoom=True
+    )
+    assert dpr1 is not dpr2
+    assert dpr1.width() == 40 and dpr2.width() == 80
+
+    standing_only_path = tmp_path / "alice_standing_only.png"
+    standing_only_img = QImage(200, 260, QImage.Format.Format_ARGB32)
+    standing_only_img.fill(QColor(30, 120, 200))
+    for y in range(80, 140):
+        for x in range(60, 140):
+            standing_only_img.setPixelColor(x, y, QColor(230, 190, 60))
+    assert standing_only_img.save(str(standing_only_path))
+
+    missing_avatar_dir = tmp_path / "empty_personas"
+    missing_avatar_dir.mkdir()
+    standing_fallback_persona = replace(
+        alice,
+        avatar_image_path=None,
+        standing_image_path=str(standing_only_path),
+    )
+    from unittest.mock import patch
+
+    with patch(
+        "shogi_mcp.application.persona.resolve_persona_assets_dir",
+        return_value=missing_avatar_dir,
+    ):
+        st_zoom_true = loader.load_avatar_pixmap(
+            standing_fallback_persona,
+            diameter=48,
+            expression=PersonaExpression.NORMAL,
+            dpr=2.0,
+            face_zoom=True,
+        )
+        st_zoom_false = loader.load_avatar_pixmap(
+            standing_fallback_persona,
+            diameter=48,
+            expression=PersonaExpression.NORMAL,
+            dpr=2.0,
+            face_zoom=False,
+        )
+    assert st_zoom_true is st_zoom_false
+    assert st_zoom_true.toImage() == st_zoom_false.toImage()
