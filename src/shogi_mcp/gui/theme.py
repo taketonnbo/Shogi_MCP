@@ -1788,6 +1788,15 @@ def build_app_stylesheet() -> str:
         color: {t["text-muted"]};
         border: 1px solid {t["border-subtle"]};
     }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+        border-color: {t["border-default"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="pending"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+        color: {t["text-primary"]};
+    }}
     QPushButton[btnRole="wizardStep"][stepState="pending"]:disabled {{
         background-color: {t["surface-disabled"]};
         color: {t["text-disabled"]};
@@ -1807,6 +1816,11 @@ def build_app_stylesheet() -> str:
         background-color: {t["accent-primary-pressed"]};
         color: {t["text-on-accent"]};
     }}
+    QPushButton[btnRole="wizardStep"][stepState="active"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
     QPushButton[btnRole="wizardStep"][stepState="done"] {{
         background-color: {t["accent-primary-soft"]};
         color: {t["status-connected-text"]};
@@ -1820,6 +1834,11 @@ def build_app_stylesheet() -> str:
     QPushButton[btnRole="wizardStep"][stepState="done"]:pressed {{
         background-color: {t["status-connected-border"]};
         color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="wizardStep"][stepState="done"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
     }}
     QPushButton[btnRole="wizardStep"]:disabled {{
         background-color: {t["surface-disabled"]};
