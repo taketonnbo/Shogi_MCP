@@ -123,11 +123,15 @@ def qimage_to_png_bytes(image: QImage) -> bytes:
 
 
 def _compute_badge_rect(diameter: int) -> QRectF:
-    """丸形アイコン右下に切れず収まる極簡和風バッジ描画領域を論理座標で返す."""
+    """丸形アイコン右下に切れず収まる極簡和風バッジ描画領域を論理座標で返す.
+
+    極小サイズ（例: 相手駒台 20px）では視認性優先で呼び出し側が
+    `show_expression_badge=False`（枠色のみ）とする運用を前提とする。
+    """
     d = float(max(1, diameter))
+    margin = max(1.0, d * 0.03)
     badge_size = max(10.0, min(22.0, d * 0.38))
-    badge_size = min(badge_size, d - 1.0)
-    margin = max(0.5, d * 0.02)
+    badge_size = min(badge_size, max(1.0, d - margin * 2.0))
     return QRectF(d - badge_size - margin, d - badge_size - margin, badge_size, badge_size)
 
 
@@ -169,16 +173,16 @@ def _draw_expression_badge(
         painter.setBrush(fg)
         painter.drawPath(star)
     elif expression is PersonaExpression.SURPRISED:
-        # `!` マーク（角丸の上部バー＋下部の丸点）
-        bar_w = max(1.6, r * 0.36)
-        bar_top = cy - r * 0.62
-        bar_bottom = cy + r * 0.14
+        # `!` マーク（角丸の上部バー＋下部の丸点、低 DPI 小サイズでも隙間を確保）
+        bar_w = max(1.5, r * 0.34)
+        bar_top = cy - r * 0.64
+        bar_bottom = cy + r * 0.04
         bar_rect = QRectF(cx - bar_w * 0.5, bar_top, bar_w, bar_bottom - bar_top)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fg)
         painter.drawRoundedRect(bar_rect, bar_w * 0.45, bar_w * 0.45)
-        dot_r = max(0.95, r * 0.19)
-        painter.drawEllipse(QPointF(cx, cy + r * 0.46), dot_r, dot_r)
+        dot_r = max(0.85, r * 0.16)
+        painter.drawEllipse(QPointF(cx, cy + r * 0.49), dot_r, dot_r)
     elif expression is PersonaExpression.FRUSTRATED:
         # 和風漫符（怒り十字マーク：四隅から中心へ向かう 4 つの鋭い弧線）
         stroke_w = max(1.1, min(2.0, r * 0.24))
@@ -394,8 +398,8 @@ class PersonaAssetLoader:
         show_expression_badge: bool = False,
     ) -> QPixmap:
         """指定キャラクター・表情のアンチエイリアス丸形アイコン `QPixmap` を返す."""
-        resolved_expr = normalize_expression(expression)
-        expr_key = resolved_expr.value if resolved_expr is not None else None
+        resolved_expr = normalize_expression(expression) or PersonaExpression.NORMAL
+        expr_key = resolved_expr.value
         preset_face_crop = (
             _PRESET_AVATAR_FACE_CROPS.get(persona.persona_id)
             if (face_zoom and not persona.is_custom)

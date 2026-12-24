@@ -119,8 +119,8 @@ THEME_TOKENS: dict[str, str] = {
     "persona-placeholder-bg": "#EFEAE0",
     "persona-placeholder-fg": "#5E6269",
     "expression-normal-ring": "#CFC5B4",
-    "expression-smug-ring": "#C99A2E",
-    "expression-smug-badge-bg": "#C99A2E",
+    "expression-smug-ring": "#946200",
+    "expression-smug-badge-bg": "#946200",
     "expression-surprised-ring": "#2E5B88",
     "expression-surprised-badge-bg": "#2E5B88",
     "expression-frustrated-ring": "#B83227",
@@ -199,22 +199,26 @@ _EXPRESSION_BADGE_BG_TOKEN_MAP: dict[str, str] = {
 }
 
 
-def expression_ring_token(expression: object) -> str:
-    """表情種別に対応する丸形アイコンのリング枠色セマンティックトークン名を返す."""
+def _normalize_expression_key(expression: object) -> str | None:
     raw = getattr(expression, "value", expression)
     if isinstance(raw, str):
-        return _EXPRESSION_RING_TOKEN_MAP.get(
-            raw.strip().lower(),
-            _EXPRESSION_RING_TOKEN_MAP["normal"],
-        )
+        return raw.strip().lower()
+    return None
+
+
+def expression_ring_token(expression: object) -> str:
+    """表情種別に対応する丸形アイコンのリング枠色セマンティックトークン名を返す."""
+    key = _normalize_expression_key(expression)
+    if key is not None:
+        return _EXPRESSION_RING_TOKEN_MAP.get(key, _EXPRESSION_RING_TOKEN_MAP["normal"])
     return _EXPRESSION_RING_TOKEN_MAP["normal"]
 
 
 def expression_badge_bg_token(expression: object) -> str | None:
     """表情種別に対応するバッジ背景トークン名を返す（normal 等は非表示のため None）."""
-    raw = getattr(expression, "value", expression)
-    if isinstance(raw, str):
-        return _EXPRESSION_BADGE_BG_TOKEN_MAP.get(raw.strip().lower())
+    key = _normalize_expression_key(expression)
+    if key is not None:
+        return _EXPRESSION_BADGE_BG_TOKEN_MAP.get(key)
     return None
 
 
@@ -1304,12 +1308,12 @@ def build_app_stylesheet() -> str:
 
     QPushButton[btnRole="komadaiAvatar"] {{
         background-color: transparent;
-        border: 1.5px solid {t["expression-normal-ring"]};
+        border: 1.5px solid {t["komadai-border"]};
         border-radius: 12px;
         padding: 0px;
     }}
     QPushButton[btnRole="komadaiAvatar"][expression="normal"] {{
-        border-color: {t["expression-normal-ring"]};
+        border-color: {t["komadai-border"]};
     }}
     QPushButton[btnRole="komadaiAvatar"][expression="smug"] {{
         border-color: {t["expression-smug-ring"]};
