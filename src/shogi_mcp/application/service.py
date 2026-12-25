@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,6 +42,8 @@ from shogi_mcp.application.events import (
     GameEventKind,
     GameSnapshot,
     MatchSummary,
+    ReviewQuestion,
+    ReviewResponse,
     TurnWaitOutcome,
     TurnWaitStatus,
     build_match_summary,
@@ -57,6 +60,7 @@ from shogi_mcp.application.persona import (
     get_default_persona,
     infer_expression_from_context,
 )
+from shogi_mcp.application.review_models import MoveReviewItem, ReviewQuestionKind
 from shogi_mcp.domain import (
     DEFAULT_GAME_MODE,
     ChatMessage,
@@ -92,6 +96,17 @@ from shogi_mcp.engine import (
 logger = logging.getLogger(__name__)
 
 GameEventListener = Callable[[GameEvent], None]
+_MAX_PENDING_REVIEW_QUESTIONS = 16
+_REVIEW_WAIT_REASON = (
+    "振り返りモード中に人間から質問が届きました。"
+    "`review_question` の検証済み事実データ（対象手数・SFEN・実戦手・推奨手・"
+    "評価値差・短い読み筋・詰み有無）のみに基づき、固定の原因ラベルを捏造せず、"
+    "将棋エンジン／解析／評価値数値等の裏側・メタ用語を口に出さず、"
+    "キャラクター自身の言葉として 1〜2 文で分かりやすく回答してください。"
+    "振り返り中のため `make_move` / `resign` は絶対に呼ばず、"
+    "`send_chat_message` で回答を送った直後に `wait_for_turn` を再呼び出しして"
+    "待機を継続してください。"
+)
 
 
 class GameApplicationService:
@@ -161,6 +176,15 @@ class GameApplicationService:
         self._coordinator = CoachingCoordinator(self)
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
+        self._review_mode_active = False
+        self._pending_review_questions: deque[ReviewQuestion] = deque(
+            maxlen=_MAX_PENDING_REVIEW_QUESTIONS
+        )
+        self._active_review_questions: deque[tuple[str, int]] = deque(
+            maxlen=_MAX_PENDING_REVIEW_QUESTIONS
+        )
+        self._review_question_seq = 0
+        self._review_responses: list[ReviewResponse] = []
         self._last_human_move_was_check = False
         self._last_human_move_captured_major = False
         self._last_human_move_promoted = False
@@ -417,6 +441,7 @@ class GameApplicationService:
             game_mode=self._game.mode,
             support_frequency=self._support_frequency,
             coaching_state=coaching_state,
+            is_review_mode=self._review_mode_active,
         )
 
     def _is_generation_valid_locked(
@@ -657,6 +682,224 @@ class GameApplicationService:
         with self._lock:
             return self._shutdown
 
+    def is_review_mode_active(self) -> bool:
+        """振り返りモード中であれば True を返す."""
+        with self._lock:
+            return self._review_mode_active
+
+    def enter_review_mode(self) -> GameSnapshot:
+        """振り返りモードへ遷移する（進行中対局の盤面・手番・履歴・結果へ一切非干渉）."""
+        with self._lock:
+            if self._review_mode_active:
+                return self._build_snapshot_locked()
+            self._review_mode_active = True
+            self._pending_review_questions.clear()
+            self._active_review_questions.clear()
+            self._revision += 1
+            snapshot = self._build_snapshot_locked()
+            self._enqueue_locked(
+                [GameEvent(kind=GameEventKind.REVIEW_MODE_CHANGED, snapshot=snapshot)]
+            )
+            self._turn_cond.notify_all()
+
+        self._drain_events()
+        return snapshot
+
+    def exit_review_mode(self) -> GameSnapshot:
+        """振り返りモードを終了し通常／コーチング待機判定へ安全に復帰する."""
+        with self._lock:
+            if not self._review_mode_active:
+                return self._build_snapshot_locked()
+            self._review_mode_active = False
+            self._pending_review_questions.clear()
+            self._active_review_questions.clear()
+            self._revision += 1
+            snapshot = self._build_snapshot_locked()
+            self._enqueue_locked(
+                [GameEvent(kind=GameEventKind.REVIEW_MODE_CHANGED, snapshot=snapshot)]
+            )
+            self._turn_cond.notify_all()
+
+        self._drain_events()
+        return snapshot
+
+    def ask_review_question(
+        self,
+        item_or_question: MoveReviewItem | ReviewQuestion,
+        *,
+        sfen: str | None = None,
+        question_text: str | None = None,
+        question_kind: ReviewQuestionKind | None = None,
+    ) -> ReviewQuestion:
+        """振り返り質問イベントを送信し `wait_for_agent_turn` を起床させる (`CN-COACH-011`).
+
+        進行中対局の盤面・持ち駒・手番・履歴・結果・通常チャット履歴には一切混入させない。
+        """
+        with self._lock:
+            if not self._review_mode_active:
+                raise CoachingActionNotAllowedError(
+                    "振り返り質問は振り返りモード中のみ送信できます。",
+                    code="review_mode_required",
+                )
+            self._review_question_seq += 1
+            generated_id = f"review-{self._review_question_seq}"
+            if isinstance(item_or_question, MoveReviewItem):
+                if sfen is None or not sfen.strip():
+                    raise ValueError("MoveReviewItem から質問を作成する場合は sfen が必須です。")
+                question = ReviewQuestion.from_review_item(
+                    item_or_question,
+                    sfen=sfen,
+                    question_text=question_text,
+                    question_kind=question_kind,
+                    request_id=generated_id,
+                )
+            else:
+                req_id = item_or_question.request_id.strip() or generated_id
+                resolved_sfen = (
+                    sfen.strip() if sfen is not None and sfen.strip() else item_or_question.sfen
+                )
+                resolved_text = (
+                    question_text.strip()
+                    if question_text is not None and question_text.strip()
+                    else item_or_question.question_text
+                )
+                resolved_kind = (
+                    question_kind if question_kind is not None else item_or_question.question_kind
+                )
+                question = replace(
+                    item_or_question,
+                    request_id=req_id,
+                    sfen=resolved_sfen,
+                    question_text=resolved_text,
+                    question_kind=resolved_kind,
+                )
+
+            self._pending_review_questions.append(question)
+            snapshot = self._build_snapshot_locked()
+            self._enqueue_locked(
+                [
+                    GameEvent(
+                        kind=GameEventKind.REVIEW_QUESTION_ASKED,
+                        snapshot=snapshot,
+                        review_question=question,
+                    )
+                ]
+            )
+            self._turn_cond.notify_all()
+
+        self._drain_events()
+        return question
+
+    def _build_review_response_locked(
+        self,
+        text: str,
+        *,
+        request_id: str | None = None,
+        expression: PersonaExpression | str | None = None,
+    ) -> tuple[ReviewResponse, GameSnapshot]:
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("空の振り返り応答は送信できません。")
+        target_req = ""
+        move_index: int | None = None
+        if request_id is not None and request_id.strip():
+            explicit_req = request_id.strip()
+            target_req = explicit_req
+            matched_idx: int | None = None
+            for idx, (queued_id, queued_move_index) in enumerate(self._active_review_questions):
+                if queued_id == explicit_req:
+                    matched_idx = idx
+                    move_index = queued_move_index
+                    break
+            if matched_idx is not None:
+                del self._active_review_questions[matched_idx]
+        elif self._active_review_questions:
+            target_req, move_index = self._active_review_questions.popleft()
+        resolved_expr = infer_expression_from_context(
+            explicit_expression=expression,
+            persona=self._agent_persona,
+            result=None,
+            human_turn=self._game.human_turn,
+            move_number=move_index or 1,
+            is_agent_move=False,
+            game_mode=GameMode.COACHING,
+        )
+        response = ReviewResponse(
+            request_id=target_req,
+            text=cleaned,
+            timestamp=datetime.now(UTC),
+            expression=resolved_expr,
+            move_index=move_index,
+        )
+        self._review_responses.append(response)
+        snapshot = self._build_snapshot_locked()
+        self._enqueue_locked(
+            [
+                GameEvent(
+                    kind=GameEventKind.REVIEW_RESPONSE_RECEIVED,
+                    snapshot=snapshot,
+                    review_response=response,
+                )
+            ]
+        )
+        return response, snapshot
+
+    def send_review_response(
+        self,
+        text: str,
+        *,
+        request_id: str | None = None,
+        expression: PersonaExpression | str | None = None,
+    ) -> ReviewResponse:
+        """振り返り質問への応答を通常チャット履歴と分離して GUI へ配信する."""
+        with self._lock:
+            response, _ = self._build_review_response_locked(
+                text,
+                request_id=request_id,
+                expression=expression,
+            )
+
+        self._drain_events()
+        return response
+
+    def send_agent_mcp_message(
+        self,
+        text: str,
+        *,
+        request_id: str | None = None,
+        expression: PersonaExpression | str | None = None,
+    ) -> tuple[ChatMessage | None, ReviewResponse | None]:
+        """MCP `send_chat_message` からの送信をモードに応じてアトミックに振り分ける.
+
+        振り返りモード中は通常対局のチャット履歴を汚さず `ReviewResponse` として配信する。
+        """
+        with self._lock:
+            if self._review_mode_active:
+                response, _ = self._build_review_response_locked(
+                    text,
+                    request_id=request_id,
+                    expression=expression,
+                )
+                chat_msg: ChatMessage | None = None
+            else:
+                chat_msg = self._append_chat_locked(
+                    Participant.AGENT,
+                    text,
+                    expression=expression,
+                )
+                response = None
+
+        self._drain_events()
+        return chat_msg, response
+
+    def get_review_responses(self, *, request_id: str | None = None) -> tuple[ReviewResponse, ...]:
+        """保存済みの振り返り応答一覧を取得する（`request_id` 指定時は一致分のみ）."""
+        with self._lock:
+            if request_id is None:
+                return tuple(self._review_responses)
+            target = request_id.strip()
+            return tuple(r for r in self._review_responses if r.request_id == target)
+
     def start_new_game(
         self,
         *,
@@ -698,6 +941,9 @@ class GameApplicationService:
 
             self._game = Game.new_game(human_turn=human_turn, mode=resolved_mode)
             self._last_human_turn = human_turn
+            self._review_mode_active = False
+            self._pending_review_questions.clear()
+            self._active_review_questions.clear()
             self._coaching.reset()
             self._last_human_move_was_check = False
             self._last_human_move_captured_major = False
@@ -767,6 +1013,11 @@ class GameApplicationService:
         ) = None
 
         with self._lock:
+            if self._review_mode_active and participant is Participant.AGENT:
+                raise CoachingActionNotAllowedError(
+                    "振り返りモード中は AI エージェントによる着手はできません。",
+                    code="review_mode_move_not_allowed",
+                )
             if self._game.mode is GameMode.COACHING and participant is Participant.AGENT:
                 raise CoachingActionNotAllowedError(
                     "コーチングモードでは AI エージェントはコーチ専任のため着手できません。",
@@ -975,6 +1226,11 @@ class GameApplicationService:
         cancel_needed = False
 
         with self._lock:
+            if self._review_mode_active and participant is Participant.AGENT:
+                raise CoachingActionNotAllowedError(
+                    "振り返りモード中は AI エージェントによる投了はできません。",
+                    code="review_mode_resign_not_allowed",
+                )
             if self._game.mode is GameMode.COACHING and participant is Participant.AGENT:
                 raise CoachingActionNotAllowedError(
                     "コーチングモードでは AI エージェントはコーチ専任のため投了できません。",
@@ -1033,6 +1289,55 @@ class GameApplicationService:
         self._drain_events()
         return snapshot
 
+    def _append_chat_locked(
+        self,
+        participant: Participant,
+        text: str,
+        *,
+        expression: PersonaExpression | str | None = None,
+    ) -> ChatMessage:
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("空の対話メッセージは送信できません。")
+
+        resolved_expr: PersonaExpression | None = None
+        if participant is Participant.AGENT:
+            resolved_expr = infer_expression_from_context(
+                explicit_expression=expression,
+                persona=self._agent_persona,
+                result=self._game.result,
+                human_turn=self._game.human_turn,
+                move_number=self._game.position.move_number,
+                is_agent_move=False,
+                human_last_move_was_check=self._last_human_move_was_check,
+                human_last_move_captured_major=self._last_human_move_captured_major,
+                human_last_move_promoted=self._last_human_move_promoted,
+                game_mode=self._game.mode,
+                coaching_has_pending_blunder=self._coaching.pending_blunder is not None,
+                coaching_has_chance=self._coaching.chance_notice is not None,
+            )
+        msg = ChatMessage(
+            sender=participant,
+            text=cleaned,
+            timestamp=datetime.now(UTC),
+            expression=resolved_expr,
+        )
+        self._chat_messages.append(msg)
+        self._revision += 1
+        snapshot = self._build_snapshot_locked()
+        self._enqueue_locked(
+            [
+                GameEvent(
+                    kind=GameEventKind.CHAT_ADDED,
+                    snapshot=snapshot,
+                    chat_message=msg,
+                )
+            ]
+        )
+        if participant is Participant.HUMAN:
+            self._turn_cond.notify_all()
+        return msg
+
     def send_chat(
         self,
         participant: Participant,
@@ -1044,47 +1349,8 @@ class GameApplicationService:
 
         対話履歴のみを更新し、局面・持ち駒・手番・手数・対局結果には一切触れない。
         """
-        cleaned = text.strip()
-        if not cleaned:
-            raise ValueError("空の対話メッセージは送信できません。")
-
         with self._lock:
-            resolved_expr: PersonaExpression | None = None
-            if participant is Participant.AGENT:
-                resolved_expr = infer_expression_from_context(
-                    explicit_expression=expression,
-                    persona=self._agent_persona,
-                    result=self._game.result,
-                    human_turn=self._game.human_turn,
-                    move_number=self._game.position.move_number,
-                    is_agent_move=False,
-                    human_last_move_was_check=self._last_human_move_was_check,
-                    human_last_move_captured_major=self._last_human_move_captured_major,
-                    human_last_move_promoted=self._last_human_move_promoted,
-                    game_mode=self._game.mode,
-                    coaching_has_pending_blunder=self._coaching.pending_blunder is not None,
-                    coaching_has_chance=self._coaching.chance_notice is not None,
-                )
-            msg = ChatMessage(
-                sender=participant,
-                text=cleaned,
-                timestamp=datetime.now(UTC),
-                expression=resolved_expr,
-            )
-            self._chat_messages.append(msg)
-            self._revision += 1
-            snapshot = self._build_snapshot_locked()
-            self._enqueue_locked(
-                [
-                    GameEvent(
-                        kind=GameEventKind.CHAT_ADDED,
-                        snapshot=snapshot,
-                        chat_message=msg,
-                    )
-                ]
-            )
-            if participant is Participant.HUMAN:
-                self._turn_cond.notify_all()
+            msg = self._append_chat_locked(participant, text, expression=expression)
 
         self._drain_events()
         return msg
@@ -1134,6 +1400,40 @@ class GameApplicationService:
                         snapshot=self._build_snapshot_locked(),
                         reason="待機リクエストがキャンセルされたため安全に解除しました。",
                     )
+
+                if self._review_mode_active:
+                    if self._pending_review_questions:
+                        question = self._pending_review_questions.popleft()
+                        self._active_review_questions.append(
+                            (question.request_id, question.move_index)
+                        )
+                        return TurnWaitOutcome(
+                            status=TurnWaitStatus.REVIEW_QUESTION,
+                            snapshot=self._build_snapshot_locked(),
+                            reason=_REVIEW_WAIT_REASON,
+                            review_question=question,
+                        )
+                    if self._game_id == start_game_id:
+                        review_wait_slice: float | None
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                return TurnWaitOutcome(
+                                    status=TurnWaitStatus.TIMEOUT,
+                                    snapshot=self._build_snapshot_locked(),
+                                    reason=(
+                                        "振り返り待機がタイムアウトしましたが振り返りモードは"
+                                        "継続中です。即座に `wait_for_turn` を再呼び出しして"
+                                        "質問を待機してください。"
+                                    ),
+                                )
+                            review_wait_slice = (
+                                min(remaining, 0.1) if cancel_event is not None else remaining
+                            )
+                        else:
+                            review_wait_slice = 0.1 if cancel_event is not None else None
+                        self._turn_cond.wait(timeout=review_wait_slice)
+                        continue
 
                 if self._game_id != start_game_id:
                     self._agent_seen_chat_index = len(self._chat_messages)
