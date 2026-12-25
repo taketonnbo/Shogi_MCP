@@ -175,6 +175,63 @@ THEME_TOKENS: dict[str, str] = {
     "coaching-freq-chip-border": "#A5D6BD",
     "coaching-freq-chip-text": "#1F6346",
     "status-blunder-hold": "#B91C1C",
+    # 振り返り診断バッジ（好手／自然／やや疑問／見直し推奨）
+    "review-badge-good-bg": "#E6F4ED",
+    "review-badge-good-border": "#A5D6BD",
+    "review-badge-good-text": "#1F6346",
+    "review-badge-natural-bg": "#EFEAE0",
+    "review-badge-natural-border": "#CFC5B4",
+    "review-badge-natural-text": "#5E6269",
+    "review-badge-dubious-bg": "#FEF3C7",
+    "review-badge-dubious-border": "#E6B85C",
+    "review-badge-dubious-text": "#854D0E",
+    "review-badge-blunder-bg": "#FDECEC",
+    "review-badge-blunder-border": "#E08A8A",
+    "review-badge-blunder-text": "#8B1E1E",
+    # 対局履歴行・件数バッジ・外部 .kif ソースタグ
+    "history-row-bg": "#FFFFFF",
+    "history-row-hover": "#FBF9F5",
+    "history-row-selected-bg": "#E6F2EC",
+    "history-row-selected-hover": "#D5E9DF",
+    "history-row-border": "#DDD5C7",
+    "history-count-badge-bg": "#2E7D5B",
+    "history-count-badge-text": "#FFFFFF",
+    "history-source-kif-bg": "#EBF3FF",
+    "history-source-kif-border": "#B6D0FA",
+    "history-source-kif-text": "#1E40AF",
+    # 振り返り比較カード・矢印（実戦手＝赤点線 / おすすめ手＝青実線）
+    "review-actual-bg": "#FEE2E2",
+    "review-actual-border": "#DC2626",
+    "review-actual-text": "#991B1B",
+    "review-actual-arrow": "#DC2626",
+    "review-best-bg": "#DBEAFE",
+    "review-best-border": "#2563EB",
+    "review-best-text": "#1E40AF",
+    "review-best-arrow": "#2563EB",
+    # .kif 読込ドロップゾーン
+    "dropzone-bg": "#FBF9F5",
+    "dropzone-border": "#CFC5B4",
+    "dropzone-hover-bg": "#E6F2EC",
+    "dropzone-hover-border": "#2E7D5B",
+}
+
+_REVIEW_BADGE_TOKEN_MAP: dict[str, tuple[str, str, str]] = {
+    "good": ("review-badge-good-bg", "review-badge-good-border", "review-badge-good-text"),
+    "natural": (
+        "review-badge-natural-bg",
+        "review-badge-natural-border",
+        "review-badge-natural-text",
+    ),
+    "dubious": (
+        "review-badge-dubious-bg",
+        "review-badge-dubious-border",
+        "review-badge-dubious-text",
+    ),
+    "blunder": (
+        "review-badge-blunder-bg",
+        "review-badge-blunder-border",
+        "review-badge-blunder-text",
+    ),
 }
 
 _OVERLAY_ROLE_TOKEN_MAP: dict[str, tuple[str, str, str]] = {
@@ -227,6 +284,14 @@ def overlay_role_tokens(role: str) -> tuple[str, str, str]:
     return _OVERLAY_ROLE_TOKEN_MAP.get(
         role.strip().lower(),
         _OVERLAY_ROLE_TOKEN_MAP["offense"],
+    )
+
+
+def review_badge_tokens(kind: str) -> tuple[str, str, str]:
+    """診断バッジ種別に対応する `(bg, border, text)` セマンティックトークン名を返す."""
+    return _REVIEW_BADGE_TOKEN_MAP.get(
+        kind.strip().lower(),
+        _REVIEW_BADGE_TOKEN_MAP["natural"],
     )
 
 
@@ -2160,5 +2225,221 @@ def build_app_stylesheet() -> str:
         color: {t["text-muted"]};
         font-size: 11px;
         background-color: transparent;
+    }}
+
+    /* 対局履歴ヘッダーボタン・件数バッジ・リンク・履歴行・直前サマリー */
+    QPushButton[btnRole="historyHeader"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="historyHeader"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="historyHeader"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="historyHeader"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QLabel[badgeRole="historyCount"] {{
+        background-color: {t["history-count-badge-bg"]};
+        color: {t["history-count-badge-text"]};
+        border-radius: 9px;
+        padding: 1px 6px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[badgeRole="historyCount"][empty="true"] {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-muted"]};
+        border: 1px solid {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="textLink"] {{
+        background-color: transparent;
+        color: {t["status-connected-text"]};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 2px 6px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="textLink"]:hover {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+    }}
+    QPushButton[btnRole="textLink"]:pressed {{
+        background-color: {t["accent-primary-soft-hover"]};
+        color: {t["accent-primary-pressed"]};
+    }}
+    QPushButton[btnRole="textLink"]:disabled {{
+        color: {t["text-disabled"]};
+    }}
+
+    QFrame[panelRole="quickStartDivider"] {{
+        background-color: {t["border-subtle"]};
+        border: none;
+        max-height: 1px;
+    }}
+
+    QLabel[labelRole="latestMatchSummary"] {{
+        color: {t["text-secondary"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[badgeRole="sourceKif"] {{
+        background-color: {t["history-source-kif-bg"]};
+        color: {t["history-source-kif-text"]};
+        border: 1px solid {t["history-source-kif-border"]};
+        border-radius: 8px;
+        padding: 1px 7px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    QFrame[panelRole="historyRow"] {{
+        background-color: {t["history-row-bg"]};
+        border: 1px solid {t["history-row-border"]};
+        border-radius: 10px;
+    }}
+    QFrame[panelRole="historyRow"]:hover {{
+        background-color: {t["history-row-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QFrame[panelRole="historyRow"][selected="true"] {{
+        background-color: {t["history-row-selected-bg"]};
+        border: 2px solid {t["accent-primary"]};
+    }}
+    QFrame[panelRole="historyRow"][selected="true"]:hover {{
+        background-color: {t["history-row-selected-hover"]};
+        border-color: {t["accent-primary-hover"]};
+    }}
+
+    /* 振り返り診断バッジ（好手／自然／やや疑問／見直し推奨） */
+    QLabel[reviewBadge="good"] {{
+        background-color: {t["review-badge-good-bg"]};
+        color: {t["review-badge-good-text"]};
+        border: 1px solid {t["review-badge-good-border"]};
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[reviewBadge="natural"] {{
+        background-color: {t["review-badge-natural-bg"]};
+        color: {t["review-badge-natural-text"]};
+        border: 1px solid {t["review-badge-natural-border"]};
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[reviewBadge="dubious"] {{
+        background-color: {t["review-badge-dubious-bg"]};
+        color: {t["review-badge-dubious-text"]};
+        border: 1px solid {t["review-badge-dubious-border"]};
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[reviewBadge="blunder"] {{
+        background-color: {t["review-badge-blunder-bg"]};
+        color: {t["review-badge-blunder-text"]};
+        border: 1px solid {t["review-badge-blunder-border"]};
+        border-radius: 9px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    /* 実戦手（赤点線）／おすすめ手（青実線）比較カード */
+    QFrame[panelRole="reviewCompareActual"] {{
+        background-color: {t["review-actual-bg"]};
+        border: 2px dashed {t["review-actual-border"]};
+        border-radius: 10px;
+    }}
+    QLabel[labelRole="reviewCompareActualTitle"] {{
+        color: {t["review-actual-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QFrame[panelRole="reviewCompareBest"] {{
+        background-color: {t["review-best-bg"]};
+        border: 2px solid {t["review-best-border"]};
+        border-radius: 10px;
+    }}
+    QLabel[labelRole="reviewCompareBestTitle"] {{
+        color: {t["review-best-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    /* .kif 読込／書出モーダル */
+    QFrame[panelRole="kifDropZone"] {{
+        background-color: {t["dropzone-bg"]};
+        border: 2px dashed {t["dropzone-border"]};
+        border-radius: 12px;
+    }}
+    QFrame[panelRole="kifDropZone"][dragActive="true"] {{
+        background-color: {t["dropzone-hover-bg"]};
+        border: 2px dashed {t["dropzone-hover-border"]};
+    }}
+
+    QFrame[panelRole="kifPreviewCard"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QFrame[panelRole="kifErrorCard"] {{
+        background-color: {t["status-error-bg"]};
+        border: 1px solid {t["status-error-border"]};
+        border-radius: 10px;
+    }}
+
+    QLabel[labelRole="kifErrorText"] {{
+        color: {t["status-error-text"]};
+        font-size: 12px;
+        background-color: transparent;
+    }}
+
+    QLabel[badgeRole="kifEncoding"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 8px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    QLabel[labelRole="kifSuccessText"] {{
+        color: {t["status-connected-text"]};
+        font-size: 12px;
+        font-weight: bold;
+        background-color: transparent;
+    }}
+
+    QRadioButton {{
+        color: {t["text-primary"]};
+        spacing: 6px;
+        background-color: transparent;
+    }}
+    QRadioButton:disabled {{
+        color: {t["text-disabled"]};
     }}
     """
