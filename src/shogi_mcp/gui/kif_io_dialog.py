@@ -38,6 +38,7 @@ from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 
 KIF_DIALOG_MODE_IMPORT = "import"
 KIF_DIALOG_MODE_EXPORT = "export"
+MAX_KIF_FILE_BYTES = 2 * 1024 * 1024
 _MAX_PREVIEW_LINES = 24
 
 
@@ -98,6 +99,7 @@ def build_export_preview_text(
         text = text.replace(
             "#KIF version=2.0 encoding=UTF-8",
             "#KIF version=2.0 encoding=Shift_JIS",
+            1,
         )
     lines = text.splitlines()
     if len(lines) <= max_lines:
@@ -530,6 +532,16 @@ class KifIoDialog(QDialog):
         self.import_add_only_button.setEnabled(True)
         self.import_and_review_button.setEnabled(True)
 
+    def _validate_non_empty_record(self, record: KifRecord) -> bool:
+        """0 手かつ終局情報なしの空棋譜を拒否する."""
+        if record.total_moves == 0 and record.result is None:
+            self._set_import_error(
+                "棋譜に指し手が含まれていません。1 手以上の手順または終局情報を含む"
+                " .kif ファイルを選択してください。"
+            )
+            return False
+        return True
+
     def load_from_bytes(
         self,
         data: bytes,
@@ -540,10 +552,15 @@ class KifIoDialog(QDialog):
         """バイト列を自動文字コード判定・厳格検証して読込プレビューへ反映する."""
         if self._mode != KIF_DIALOG_MODE_IMPORT:
             raise RuntimeError("load_from_bytes is only available in import mode.")
+        if not data.strip():
+            self._set_import_error("ファイルが空です。有効な .kif 棋譜を選択してください。")
+            return False
         try:
             record = parse_kif(data)
         except KifParseError as exc:
             self._set_import_error(exc.message)
+            return False
+        if not self._validate_non_empty_record(record):
             return False
         self._set_import_record(record, source_name=source_name, source_path=source_path)
         return True
@@ -558,10 +575,15 @@ class KifIoDialog(QDialog):
         """UTF-8 文字列を厳格検証して読込プレビューへ反映する."""
         if self._mode != KIF_DIALOG_MODE_IMPORT:
             raise RuntimeError("load_from_text is only available in import mode.")
+        if not text.strip():
+            self._set_import_error("棋譜データが空です。有効な .kif 棋譜を選択してください。")
+            return False
         try:
             record = parse_kif(text)
         except KifParseError as exc:
             self._set_import_error(exc.message)
+            return False
+        if not self._validate_non_empty_record(record):
             return False
         self._set_import_record(record, source_name=source_name, source_path=source_path)
         return True
@@ -572,6 +594,21 @@ class KifIoDialog(QDialog):
             raise RuntimeError("load_from_path is only available in import mode.")
         target = Path(path)
         try:
+            if not target.exists():
+                self._set_import_error(f"ファイルを開けませんでした: {target.name}")
+                return False
+            if not target.is_file():
+                self._set_import_error(f"フォルダや非通常ファイルは読み込めません: {target.name}")
+                return False
+            file_size = target.stat().st_size
+            if file_size > MAX_KIF_FILE_BYTES:
+                limit_mib = MAX_KIF_FILE_BYTES / (1024 * 1024)
+                actual_mib = file_size / (1024 * 1024)
+                self._set_import_error(
+                    f"ファイルサイズが大きすぎます（{actual_mib:.1f} MiB / "
+                    f"上限 {limit_mib:.1f} MiB）。"
+                )
+                return False
             raw = target.read_bytes()
         except OSError as exc:
             self._set_import_error(f"ファイルを開けませんでした: {exc}")
@@ -598,14 +635,16 @@ class KifIoDialog(QDialog):
         self.accept()
 
     def _refresh_export_preview(self) -> None:
+        encoding = self.selected_export_encoding
+        include_comments = self.include_comments_checkbox.isChecked()
         try:
             preview = build_export_preview_text(
                 self._export_moves,
                 header=self._export_header,
                 result=self._export_result,
                 comments=self._export_comments,
-                include_comments=self.include_comments_checkbox.isChecked(),
-                encoding=self.selected_export_encoding,
+                include_comments=include_comments,
+                encoding=encoding,
             )
         except KifParseError as exc:
             self.export_preview_edit.setPlainText("")
@@ -614,9 +653,24 @@ class KifIoDialog(QDialog):
             self.export_save_button.setEnabled(False)
             return
 
+        self.export_preview_edit.setPlainText(preview)
+        try:
+            export_kif_bytes(
+                self._export_moves,
+                header=self._export_header,
+                result=self._export_result,
+                comments=self._export_comments,
+                include_comments=include_comments,
+                encoding=encoding,
+            )
+        except KifParseError as exc:
+            self.export_error_label.setText(exc.message)
+            self.export_error_card.setVisible(True)
+            self.export_save_button.setEnabled(False)
+            return
+
         self.export_error_card.setVisible(False)
         self.export_save_button.setEnabled(True)
-        self.export_preview_edit.setPlainText(preview)
 
     def build_export_bytes(self) -> bytes:
         """現在の書出オプションで KIF バイト列を生成する."""
