@@ -63,6 +63,17 @@
       ]
     },
     {
+      "name": "application-history-store",
+      "code_patterns": [
+        "src/shogi_mcp/application/history_store.py"
+      ],
+      "primary_specs": [
+        "設計/基本設計/ユースケース/対局進行・対話管理.md",
+        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
+      ],
+      "related_specs": []
+    },
+    {
       "name": "application-game-service",
       "code_patterns": [
         "src/shogi_mcp/application/**"
