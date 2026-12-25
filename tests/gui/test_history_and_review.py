@@ -1,0 +1,755 @@
+"""対局履歴一覧画面・棋譜振り返りアドバイス画面・まとめカルテ・画面遷移統合テスト (#207)."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtWidgets import QApplication
+
+from shogi_mcp.application import (
+    FileMatchHistoryStore,
+    GameApplicationService,
+    GameReviewResult,
+    MatchHistorySource,
+    MoveReviewItem,
+    MoveReviewVerdict,
+    OverlayRole,
+    ReviewAnalyzer,
+    ReviewCacheStore,
+    ReviewCandidateSummary,
+    ReviewQuestionKind,
+)
+from shogi_mcp.application.coaching import BoardArrow
+from shogi_mcp.domain import (
+    GameEndReason,
+    GameResult,
+    Move,
+    Participant,
+    Turn,
+    export_kif,
+)
+from shogi_mcp.engine import CandidateMove, EngineAnalysisResult, StrengthLevel
+from shogi_mcp.gui import (
+    HomeStartConfig,
+    LatestMatchSummary,
+    McpConnectionInfo,
+    ReviewReturnTarget,
+    ShogiMainWindow,
+    build_app_stylesheet,
+)
+
+
+class _FakeReviewEngine:
+    """テスト用の決定論的フェイク解析エンジン."""
+
+    def __init__(self, *, delay_sec: float = 0.0) -> None:
+        self._delay_sec = delay_sec
+        self.closed = False
+        self.cancelled = False
+        self._cancel_event = threading.Event()
+        self.analyze_calls = 0
+
+    def analyze(
+        self,
+        position: Any,
+        *,
+        strength_level: StrengthLevel = StrengthLevel.MATSU,
+        multi_pv: int = 3,
+        movetime_ms: int | None = None,
+        timeout_sec: float = 10.0,
+    ) -> EngineAnalysisResult:
+        _ = (strength_level, multi_pv, movetime_ms, timeout_sec)
+        self.analyze_calls += 1
+        local_cancel = threading.Event()
+        self._cancel_event = local_cancel
+        if self._delay_sec > 0:
+            local_cancel.wait(self._delay_sec)
+        if local_cancel.is_set() or self.closed:
+            return EngineAnalysisResult(
+                available=False,
+                strength_level=StrengthLevel.MATSU,
+                error_code="cancelled",
+                error_message="cancelled",
+            )
+        from shogi_mcp.domain import generate_legal_moves
+
+        legals = generate_legal_moves(position)
+        cands: list[CandidateMove] = []
+        for rank, mv in enumerate(legals[:3], start=1):
+            cands.append(
+                CandidateMove(
+                    rank=rank,
+                    move_usi=mv.to_usi(),
+                    move_ja=mv.to_usi(),
+                    score_cp=150 - (rank - 1) * 80,
+                    mate_plies=None,
+                    depth=1,
+                    pv=(mv.to_usi(),),
+                )
+            )
+        return EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=tuple(cands),
+            best_move=cands[0].move_usi if cands else None,
+            depth=1,
+        )
+
+    def cancel_current_analysis(self) -> None:
+        self.cancelled = True
+        self._cancel_event.set()
+
+    def notify_new_game(self) -> None:
+        self._cancel_event.clear()
+
+    def close(self) -> None:
+        self.closed = True
+        self._cancel_event.set()
+
+
+def _sample_moves() -> tuple[Move, ...]:
+    return (
+        Move.from_usi("7g7f"),
+        Move.from_usi("3c3d"),
+        Move.from_usi("2g2f"),
+        Move.from_usi("8c8d"),
+    )
+
+
+def _seed_history(store: FileMatchHistoryStore) -> list[str]:
+    ids: list[str] = []
+    # 1. 古い通常対局（負け）
+    kif1 = (
+        export_kif(
+            (Move.from_usi("7g7f"), Move.from_usi("3c3d")),
+            result=GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION),
+        )
+        .replace("先手：先手", "先手：あなた")
+        .replace("後手：後手", "後手：セバスチャン")
+    )
+    s1 = store.save_record(
+        kif_text=kif1,
+        source=MatchHistorySource.NORMAL,
+        played_at=datetime(2026, 12, 20, 10, 0, tzinfo=UTC),
+        human_turn=Turn.SENTE,
+        allow_duplicate=True,
+    )
+    ids.append(s1.entry.record_id)
+
+    # 2. コーチング対局（勝ち: 3手指して後手が投了）
+    kif2 = (
+        export_kif(
+            _sample_moves()[:3],
+            result=GameResult(winner=Turn.SENTE, reason=GameEndReason.RESIGNATION),
+        )
+        .replace("先手：先手", "先手：あなた")
+        .replace("後手：後手", "後手：将棋BOT（竹）")
+    )
+    s2 = store.save_record(
+        kif_text=kif2,
+        source=MatchHistorySource.COACHING,
+        played_at=datetime(2026, 12, 22, 12, 0, tzinfo=UTC),
+        human_turn=Turn.SENTE,
+        allow_duplicate=True,
+    )
+    ids.append(s2.entry.record_id)
+
+    # 3. 最新の外部 .kif
+    kif3 = (
+        "#KIF version=2.0 encoding=UTF-8\n"
+        "手合割：平手\n"
+        "先手：太郎\n"
+        "後手：花子\n"
+        "棋戦：テスト名人戦\n"
+        "手数----指手---------消費時間--\n"
+        "   1 ７六歩(77)\n"
+        "   2 ３四歩(33)\n"
+        "   3 ２六歩(27)\n"
+        "   4 投了\n"
+    )
+    s3 = store.save_record(
+        kif_text=kif3,
+        source=MatchHistorySource.KIF_IMPORT,
+        played_at=datetime(2026, 12, 25, 14, 0, tzinfo=UTC),
+        allow_duplicate=True,
+    )
+    ids.append(s3.entry.record_id)
+    return ids
+
+
+def _build_precomputed_review(moves: tuple[Move, ...]) -> GameReviewResult:
+    item1 = MoveReviewItem(
+        move_index=1,
+        turn=Turn.SENTE,
+        played_move_usi="7g7f",
+        played_move_ja="７六歩",
+        recommended_move_usi="7g7f",
+        recommended_move_ja="７六歩",
+        score_before_cp=50,
+        score_after_cp=50,
+        score_drop_cp=0,
+        is_mated_after=False,
+        mate_in_plies=None,
+        missed_winning_mate=False,
+        verdict=MoveReviewVerdict.GOOD,
+        actual_pv=("3c3d",),
+        actual_pv_ja=("３四歩",),
+        recommended_pv=("7g7f", "3c3d"),
+        recommended_pv_ja=("７六歩", "３四歩"),
+        other_candidates=(
+            ReviewCandidateSummary(
+                rank=2,
+                move_usi="2g2f",
+                move_ja="２六歩",
+                score_cp=30,
+                mate_plies=None,
+                pv=("2g2f",),
+                pv_ja=("２六歩",),
+            ),
+        ),
+        actual_arrow=BoardArrow(
+            from_square=Move.from_usi("7g7f").from_square,
+            to_square=Move.from_usi("7g7f").to_square,
+            role=OverlayRole.DANGER,
+            dashed=True,
+        ),
+        recommended_arrow=BoardArrow(
+            from_square=Move.from_usi("7g7f").from_square,
+            to_square=Move.from_usi("7g7f").to_square,
+            role=OverlayRole.OFFENSE,
+            dashed=False,
+        ),
+        summary_ja="1手目 ７六歩：推奨手と一致（好手）",
+        offline_commentary_ja="1手目 ７六歩は最善候補と一致しています。",
+    )
+    item3 = MoveReviewItem(
+        move_index=3,
+        turn=Turn.SENTE,
+        played_move_usi="2g2f",
+        played_move_ja="２六歩",
+        recommended_move_usi="2h2f",
+        recommended_move_ja="８八角成",
+        score_before_cp=120,
+        score_after_cp=-220,
+        score_drop_cp=340,
+        is_mated_after=False,
+        mate_in_plies=None,
+        missed_winning_mate=False,
+        verdict=MoveReviewVerdict.BLUNDER,
+        actual_pv=("8c8d",),
+        actual_pv_ja=("８四歩",),
+        recommended_pv=("2g2f", "8c8d"),
+        recommended_pv_ja=("２六歩", "８四歩"),
+        other_candidates=(
+            ReviewCandidateSummary(
+                rank=2,
+                move_usi="6g6f",
+                move_ja="６六歩",
+                score_cp=60,
+                mate_plies=None,
+                pv=("6g6f",),
+                pv_ja=("６六歩",),
+            ),
+        ),
+        actual_arrow=BoardArrow(
+            from_square=Move.from_usi("2g2f").from_square,
+            to_square=Move.from_usi("2g2f").to_square,
+            role=OverlayRole.DANGER,
+            dashed=True,
+        ),
+        recommended_arrow=BoardArrow(
+            from_square=Move.from_usi("8h2b").from_square,
+            to_square=Move.from_usi("8h2b").to_square,
+            role=OverlayRole.OFFENSE,
+            dashed=False,
+        ),
+        summary_ja="3手目 ２六歩：評価値差 -340点相当（見直し推奨）",
+        offline_commentary_ja="3手目 ２六歩は評価値差 -340点相当です。",
+    )
+    return GameReviewResult(
+        target_turn=Turn.SENTE,
+        moves_sha256="abc",
+        total_moves=len(moves),
+        items=(item1, item3),
+        focus_points=(item3,),
+        good_moves=(item1,),
+        next_game_focus_ja=("3手目（評価差 -340点相当）の代案読み筋を確認する。",),
+        completed=True,
+        cancelled=False,
+        error_count=0,
+    )
+
+
+def _create_window(
+    tmp_path: Path,
+    *,
+    fake_engine: _FakeReviewEngine | None = None,
+    confirm_result: bool = True,
+    mcp_info: McpConnectionInfo | None = None,
+) -> tuple[ShogiMainWindow, GameApplicationService, FileMatchHistoryStore, _FakeReviewEngine]:
+    history_store = FileMatchHistoryStore(tmp_path / "history")
+    cache_store = ReviewCacheStore(history_store.reviews_dir)
+    engine = fake_engine if fake_engine is not None else _FakeReviewEngine()
+    analyzer = ReviewAnalyzer(engine)
+    service = GameApplicationService(
+        engine_analyzer=_FakeReviewEngine(),
+        history_repository=history_store,
+        auto_start_bot=False,
+    )
+    window = ShogiMainWindow(
+        service,
+        mcp_info=mcp_info,
+        review_analyzer=analyzer,
+        review_cache_store=cache_store,
+        confirm_callback=lambda _w, _t, _m: confirm_result,
+    )
+    return window, service, history_store, engine
+
+
+def test_zero_hex_colors_in_all_gui_modules() -> None:
+    """theme.py 以外の全 GUI モジュールに Hex 直書きがゼロであること."""
+    gui_dir = Path(__file__).resolve().parents[2] / "src" / "shogi_mcp" / "gui"
+    hex_pattern = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+    offenders: list[str] = []
+    for py_file in sorted(gui_dir.glob("*.py")):
+        if py_file.name == "theme.py":
+            continue
+        for lineno, line in enumerate(py_file.read_text(encoding="utf-8").splitlines(), start=1):
+            if hex_pattern.search(line):
+                offenders.append(f"{py_file.name}:{lineno}: {line.strip()}")
+    assert offenders == [], f"theme.py 以外に Hex カラー直書きがあります: {offenders}"
+
+
+def test_home_plan_a_and_quick_start_preserved(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """ホーム案 A の 4 状態と既存「同じ設定ですぐ開始 →」非破壊を検証する."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        window.resize(960, 760)
+        window.show()
+        QApplication.processEvents()
+
+        # 状態 1: 履歴 0 件
+        assert window.is_home_view_active
+        assert window.home_view.history_count == 0
+        assert not window.home_view.review_latest_button.isEnabled()
+
+        # 既存「同じ設定ですぐ開始 →」で対局画面へ遷移できること
+        started: list[HomeStartConfig] = []
+        window.home_view.start_game_config_requested.connect(started.append)
+        qtbot.mouseClick(window.home_view.quick_start_button, Qt.MouseButton.LeftButton)
+        assert len(started) == 1
+        assert window.is_game_view_active
+
+        # 1 手進めてホームへ戻る → 状態 3: 進行中復帰ストリップあり
+        service.apply_move(Participant.HUMAN, Move.from_usi("7g7f"))
+        QApplication.processEvents()
+        window.show_home_view()
+        assert window.is_home_view_active
+        assert window.home_view.active_game_strip.isVisible()
+
+        # 外部 .kif を追加して同期 → 状態 4: 直近外部 .kif
+        _seed_history(store)
+        window.sync_history_state()
+        assert window.home_view.history_count == 3
+        assert window.home_view.latest_match_source_badge.isVisible()
+        assert window.home_view.review_latest_button.isEnabled()
+
+        # 状態 2: 通常表示（サマリー直接設定）
+        window.home_view.set_history_state(
+            history_count=2,
+            latest_match=LatestMatchSummary(
+                summary_text="あなた vs アリス · 30手 · 勝ち",
+                is_external_kif=False,
+            ),
+        )
+        assert not window.home_view.latest_match_source_badge.isVisible()
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_three_return_paths_and_state_preservation(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """ホーム／対局履歴一覧／終局オーバーレイの 3 経路からの戻り先切替と状態保持."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        ids = _seed_history(store)
+        window.sync_history_state()
+        window.resize(1120, 760)
+        window.show()
+        QApplication.processEvents()
+
+        # --- 経路 1: ホーム画面 → 直前を振り返る → ← ホームへ戻る ---
+        qtbot.mouseClick(window.home_view.review_latest_button, Qt.MouseButton.LeftButton)
+        assert window.is_review_view_active
+        assert window.review_view.back_button.text() == "← ホームへ戻る"
+        assert str(window.review_view.return_target) == ReviewReturnTarget.HOME.value
+        assert service.is_review_mode_active()
+        qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
+        assert window.is_home_view_active
+        assert not service.is_review_mode_active()
+
+        # --- 経路 2: 対局履歴一覧（フィルタ・検索・スクロール設定） → 振り返る → 維持復帰 ---
+        qtbot.mouseClick(window.home_view.history_button, Qt.MouseButton.LeftButton)
+        assert window.is_history_view_active
+        window.history_view.search_input.setText("テスト名人戦")
+        window.history_view.source_combo.setCurrentIndex(3)  # kif_import
+        QApplication.processEvents()
+        assert len(window.history_view.visible_entries) == 1
+        row = window.history_view.row_widgets[0]
+        qtbot.mouseClick(row.review_button, Qt.MouseButton.LeftButton)
+        assert window.is_review_view_active
+        assert window.review_view.back_button.text() == "← 対局履歴へ戻る"
+        assert str(window.review_view.return_target) == ReviewReturnTarget.HISTORY.value
+        qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
+        assert window.is_history_view_active
+        assert window.history_view.search_text == "テスト名人戦"
+        assert window.history_view.selected_source_filter == MatchHistorySource.KIF_IMPORT.value
+        assert len(window.history_view.visible_entries) == 1
+
+        # フィルタ解除して 3 件すべて存在すること
+        window.history_view.reset_filters()
+        assert len(window.history_view.visible_entries) == 3
+        assert ids[-1] == window.history_view.visible_entries[0].record_id
+
+        # --- 経路 3: 終局オーバーレイ → この対局を振り返る → ← 終局画面へ戻る（感想保持） ---
+        service.start_new_game(human_turn=Turn.SENTE, force=True)
+        service.apply_move(Participant.HUMAN, Move.from_usi("7g7f"))
+        service.apply_move(Participant.AGENT, Move.from_usi("3c3d"))
+        service.resign(Participant.HUMAN)
+        QApplication.processEvents()
+        window.show_game_view()
+        window.game_over_overlay.set_review_text("とても良い一局でした！")
+        QApplication.processEvents()
+        assert window.game_over_overlay.isVisible()
+
+        qtbot.mouseClick(window.game_over_overlay.review_game_button, Qt.MouseButton.LeftButton)
+        assert window.is_review_view_active
+        assert window.review_view.back_button.text() == "← 終局画面へ戻る"
+        assert str(window.review_view.return_target) == ReviewReturnTarget.GAME_OVER.value
+        assert not window.game_over_overlay.isVisible()
+
+        qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
+        assert window.is_game_view_active
+        assert window.game_over_overlay.isVisible()
+        assert window.game_over_overlay.current_review_text == "とても良い一局でした！"
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_history_filter_and_confirmed_delete(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """履歴フィルタ（勝敗・種別・検索）と確認付き削除（キャンセル保持／確定削除）."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    confirm_flag = {"allow": False}
+    history_store = FileMatchHistoryStore(tmp_path / "history")
+    _seed_history(history_store)
+    service = GameApplicationService(
+        engine_analyzer=_FakeReviewEngine(),
+        history_repository=history_store,
+        auto_start_bot=False,
+    )
+    window = ShogiMainWindow(
+        service,
+        review_analyzer=ReviewAnalyzer(_FakeReviewEngine()),
+        review_cache_store=ReviewCacheStore(history_store.reviews_dir),
+        confirm_callback=lambda _w, _t, _m: confirm_flag["allow"],
+    )
+    qtbot.addWidget(window)
+    try:
+        window.show_history_view()
+        QApplication.processEvents()
+        assert len(window.history_view.visible_entries) == 3
+
+        # 勝敗フィルタ: 勝ち
+        window.history_view.outcome_combo.setCurrentIndex(1)
+        assert len(window.history_view.visible_entries) == 1
+        assert window.history_view.visible_entries[0].source is MatchHistorySource.COACHING
+
+        # 勝敗フィルタ: 負け
+        window.history_view.outcome_combo.setCurrentIndex(2)
+        assert len(window.history_view.visible_entries) == 1
+        assert window.history_view.visible_entries[0].source is MatchHistorySource.NORMAL
+
+        # フィルタ解除 → 削除キャンセル時は件数維持
+        window.history_view.reset_filters()
+        assert len(window.history_view.visible_entries) == 3
+        first_id = window.history_view.visible_entries[0].record_id
+        qtbot.mouseClick(
+            window.history_view.row_widgets[0].delete_button,
+            Qt.MouseButton.LeftButton,
+        )
+        assert service.get_history_count() == 3
+
+        # 削除確定時はストアと一覧双方から削除
+        confirm_flag["allow"] = True
+        qtbot.mouseClick(
+            window.history_view.row_widgets[0].delete_button,
+            Qt.MouseButton.LeftButton,
+        )
+        assert service.get_history_count() == 2
+        assert all(e.record_id != first_id for e in window.history_view.visible_entries)
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_playback_arrows_keys_flip_summary_and_readonly(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """再生バー・見直しチップ・←/→キー・盤面反転・比較矢印・まとめカルテ・読み取り専用."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, _store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        # 進行中対局を 1 手進めておき、振り返り操作が一切影響しないことを検証
+        service.start_new_game(human_turn=Turn.SENTE, force=True)
+        before_snap = service.apply_move(Participant.HUMAN, Move.from_usi("7g7f"))
+        before_sfen = before_snap.sfen
+        before_history = before_snap.move_history
+        before_chats = before_snap.chat_messages
+
+        sample = _sample_moves()
+        precomputed = _build_precomputed_review(sample)
+        window.review_view.load_game(
+            moves=sample,
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HISTORY,
+            match_title="太郎 vs 花子",
+            precomputed_result=precomputed,
+            auto_analyze=False,
+        )
+        window.view_stack.setCurrentWidget(window.review_view)
+        window.resize(960, 760)
+        window.show()
+        QApplication.processEvents()
+
+        rv = window.review_view
+        assert rv.current_move_index == 0
+        assert rv.board_widget.is_preview_mode
+
+        # 見直しチップ（! 1手 / ?? 3手）
+        chip_indices = [idx for idx, _btn in rv.verdict_chip_buttons]
+        assert chip_indices == [1, 3]
+        qtbot.mouseClick(rv.verdict_chip_buttons[1][1], Qt.MouseButton.LeftButton)
+        assert rv.current_move_index == 3
+        assert rv.board_widget.review_actual_arrow is not None
+        assert rv.board_widget.review_recommended_arrow is not None
+        assert rv.board_widget.review_arrows_visible
+
+        # 比較矢印描画がクラッシュせず実行できること
+        pix = QPixmap(rv.board_widget.size())
+        painter = QPainter(pix)
+        rv.board_widget.render(painter, pix.rect().topLeft())
+        painter.end()
+
+        # 比較矢印 ON/OFF トグル
+        qtbot.mouseClick(rv.compare_arrows_button, Qt.MouseButton.LeftButton)
+        assert not rv.compare_arrows_enabled
+        assert not rv.board_widget.review_arrows_visible
+        qtbot.mouseClick(rv.compare_arrows_button, Qt.MouseButton.LeftButton)
+        assert rv.compare_arrows_enabled
+        assert rv.board_widget.review_arrows_visible
+
+        # ← / → キー移動（自由質問入力欄フォーカス時は横取りしない）
+        rv.setFocus()
+        qtbot.keyClick(rv, Qt.Key.Key_Left)
+        assert rv.current_move_index == 2
+        qtbot.keyClick(rv, Qt.Key.Key_Right)
+        assert rv.current_move_index == 3
+        rv.question_input.setFocus()
+        qtbot.keyClick(rv.question_input, Qt.Key.Key_Left)
+        assert rv.current_move_index == 3
+
+        # 盤面反転で上下持ち駒タイトルと board_widget が連動
+        assert not rv.is_board_flipped
+        qtbot.mouseClick(rv.flip_button, Qt.MouseButton.LeftButton)
+        assert rv.is_board_flipped
+        assert rv.board_widget.is_flipped
+        assert "先手" in rv.top_captured_widget.title_text
+        assert "後手" in rv.bottom_captured_widget.title_text
+
+        # スライダー / 初手 / 最終手
+        rv.move_slider.setValue(1)
+        assert rv.current_move_index == 1
+        qtbot.mouseClick(rv.last_button, Qt.MouseButton.LeftButton)
+        assert rv.current_move_index == len(sample)
+        qtbot.mouseClick(rv.first_button, Qt.MouseButton.LeftButton)
+        assert rv.current_move_index == 0
+
+        # オフライン質問チップ応答
+        rv.go_to_move(3)
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
+            Qt.MouseButton.LeftButton,
+        )
+        assert "８八角成" in rv.commentary_label.text()
+
+        # まとめカルテダイアログ表示・コピー・ジャンプ
+        summary_dlg = rv.open_summary_dialog()
+        QApplication.processEvents()
+        assert summary_dlg.isVisible()
+        assert len(summary_dlg.focus_jump_buttons) == 1
+        qtbot.mouseClick(summary_dlg.copy_button, Qt.MouseButton.LeftButton)
+        assert "まとめカルテ" in (QApplication.clipboard().text() or "")
+        rv.go_to_move(0)
+        qtbot.mouseClick(summary_dlg.focus_jump_buttons[0], Qt.MouseButton.LeftButton)
+        assert rv.current_move_index == 3
+
+        # 960px 狭小幅で横見切れなし
+        header = rv.back_button.parentWidget()
+        assert header is not None
+        for widget in (
+            rv.back_button,
+            rv.compare_arrows_button,
+            rv.export_kif_button,
+            rv.summary_button,
+        ):
+            tl = widget.mapTo(header, widget.rect().topLeft())
+            br = widget.mapTo(header, widget.rect().bottomRight())
+            assert header.rect().contains(tl) and header.rect().contains(br)
+
+        # 読み取り専用不変性: 進行中対局が一切改変されていない
+        after_snap = service.get_snapshot()
+        assert after_snap.sfen == before_sfen
+        assert after_snap.move_history == before_history
+        assert after_snap.chat_messages == before_chats
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_mcp_question_response_and_cache_and_shutdown(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """MCP 振り返り質問・応答分離、非同期解析キャッシュ保存/再利用、終了回収を検証."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="TestCoach",
+        active_session_count=1,
+    )
+    fake_engine = _FakeReviewEngine(delay_sec=0.01)
+    history_store = FileMatchHistoryStore(tmp_path / "history")
+    cache_store = ReviewCacheStore(history_store.reviews_dir)
+    analyzer = ReviewAnalyzer(fake_engine)
+    service = GameApplicationService(
+        engine_analyzer=_FakeReviewEngine(),
+        history_repository=history_store,
+        auto_start_bot=False,
+    )
+    window = ShogiMainWindow(
+        service,
+        mcp_info=connected_info,
+        review_analyzer=analyzer,
+        review_cache_store=cache_store,
+    )
+    qtbot.addWidget(window)
+    try:
+        ids = _seed_history(history_store)
+        target_id = ids[-1]
+        window.sync_history_state()
+        window.show()
+
+        # 非同期解析開始 → 完了待ち → キャッシュファイル保存
+        assert window.open_review_for_record(
+            target_id,
+            return_target=ReviewReturnTarget.HISTORY,
+            target_turn_override=Turn.SENTE,
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if (
+                window.review_view.review_result is not None
+                and window.review_view.review_result.completed
+            ):
+                break
+            time.sleep(0.02)
+        assert window.review_view.review_result is not None
+        assert window.review_view.review_result.completed
+        assert cache_store.cache_path(target_id).is_file()
+
+        # 2 回目はキャッシュヒット（エンジン呼び出し回数増加なし）
+        calls_before = fake_engine.analyze_calls
+        assert window.open_review_for_record(
+            target_id,
+            return_target=ReviewReturnTarget.HISTORY,
+            target_turn_override=Turn.SENTE,
+        )
+        QApplication.processEvents()
+        assert fake_engine.analyze_calls == calls_before
+        assert "キャッシュ読込" in window.review_view.analysis_status_label.text()
+
+        # MCP 接続状態で質問チップ送信 → ReviewResponse 受信（通常チャット履歴非混入）
+        chats_before = len(service.get_chat_messages())
+        window.review_view.go_to_move(1)
+        qtbot.mouseClick(
+            window.review_view.question_chip_buttons[ReviewQuestionKind.ACTUAL_CONTINUATION],
+            Qt.MouseButton.LeftButton,
+        )
+        assert "コーチの回答を待っています" in window.review_view.commentary_label.text()
+
+        # 実際に service.send_review_response 経由（GameSignalBridge）で GUI へ反映されること
+        req_id = window.review_view._pending_question_request_id or ""
+        service.send_review_response(
+            "この手は角道を開ける自然な一手でした。",
+            request_id=req_id,
+        )
+        deadline_resp = time.monotonic() + 2.0
+        while time.monotonic() < deadline_resp:
+            QApplication.processEvents()
+            if "角道を開ける自然な一手" in window.review_view.commentary_label.text():
+                break
+            time.sleep(0.01)
+        assert "角道を開ける自然な一手" in window.review_view.commentary_label.text()
+        assert len(service.get_chat_messages()) == chats_before
+
+        # 外部注入アナライザーは window.close() 時に cancel のみ（所有者側で shutdown）
+        window.close()
+        assert not service.is_review_mode_active()
+        analyzer.shutdown()
+        assert fake_engine.closed
+    finally:
+        analyzer.shutdown()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
