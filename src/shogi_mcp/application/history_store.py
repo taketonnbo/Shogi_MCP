@@ -715,11 +715,7 @@ class FileMatchHistoryStore:
         """有効な履歴件数を返す."""
         return len(self.list_entries(source=source))
 
-    def load_kif_text(self, record_id: str) -> str | None:
-        """指定 ID の UTF-8 正規化済み `.kif` 本文を読み込む（破損・欠損時は `None`）."""
-        entry = self.get_entry(record_id)
-        if entry is None:
-            return None
+    def _load_kif_text_for_entry_locked(self, entry: MatchHistoryEntry) -> str | None:
         try:
             kif_path = self._safe_kif_path(entry.kif_filename)
             if not kif_path.is_file():
@@ -731,15 +727,31 @@ class FileMatchHistoryStore:
             logger.warning("棋譜ファイルの読み込みに失敗しました (%s): %s", entry.kif_filename, exc)
             return None
 
+    def _find_entry_by_id_locked(self, record_id: str) -> MatchHistoryEntry | None:
+        entries = self._load_entries_locked(persist_on_recover=True)
+        for entry in entries:
+            if entry.record_id == record_id:
+                return entry
+        return None
+
+    def load_kif_text(self, record_id: str) -> str | None:
+        """指定 ID の UTF-8 正規化済み `.kif` 本文を読み込む（破損・欠損時は `None`）."""
+        with self._lock:
+            entry = self._find_entry_by_id_locked(record_id)
+            if entry is None:
+                return None
+            return self._load_kif_text_for_entry_locked(entry)
+
     def load_record(self, record_id: str) -> MatchHistoryRecord | None:
         """指定 ID のメタデータと検証済み `.kif` 本文を返す（破損・欠損時は `None`）."""
-        entry = self.get_entry(record_id)
-        if entry is None:
-            return None
-        kif_text = self.load_kif_text(record_id)
-        if kif_text is None:
-            return None
-        return MatchHistoryRecord(entry=entry, kif_text=kif_text)
+        with self._lock:
+            entry = self._find_entry_by_id_locked(record_id)
+            if entry is None:
+                return None
+            kif_text = self._load_kif_text_for_entry_locked(entry)
+            if kif_text is None:
+                return None
+            return MatchHistoryRecord(entry=entry, kif_text=kif_text)
 
     def save_record(
         self,
