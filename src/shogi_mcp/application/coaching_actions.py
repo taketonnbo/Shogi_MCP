@@ -514,13 +514,15 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
                 coaching_payload=payload,
             ),
         ]
+        should_save_history = False
         if snap.is_finished:
+            should_save_history = svc._begin_history_save_locked(snap)
             events.append(GameEvent(GameEventKind.GAME_FINISHED, snap))
         svc._enqueue_locked(events)
         svc._turn_cond.notify_all()
 
-    if snap.is_finished:
-        svc._persist_finished_game_safe(snap)
+    if should_save_history:
+        svc._persist_finished_game_safe(snap, already_reserved=True)
     svc._drain_events()
     if bot_task is not None:
         svc._coordinator.spawn_bot_turn(
