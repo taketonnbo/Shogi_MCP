@@ -50,6 +50,8 @@ flowchart TD
     HomeView --> McpBadge
     HomeView --> PersonaSel["PersonaSelectorWidget<br/>(5択キャラ選択・カスタム編集)"]
     HomeView --> StrengthSel
+    KifDlg["KifIoDialog / KifDropZone<br/>(.kif 読込・書出共通モーダル)"] --> Domain
+    KifDlg --> Theme
     NewGameDlg --> PersonaSel
     NewGameDlg --> StrengthSel
     PersonaSel --> CustomDlg["CustomPersonaDialog<br/>(カスタムキャラ編集モーダル)"]
@@ -243,3 +245,16 @@ sequenceDiagram
   - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: 如月 かなで=`jf_alpha`/`1.05`、アリス・白鷺=`jf_tebukuro`/`1.1`、セバスチャン・桐生=`jm_kumo`/`1.05`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
   - `PersonaSelectorWidget` のカスタム編集パネルおよび `CustomPersonaDialog` は日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
   - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時・対局再開時・`NewGameDialog` クローズ時は `VoiceController.cancel()`、`closeEvent()` 時は例外保護付きで `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。
+
+---
+
+## 8. ホーム画面案 A・終局オーバーレイ導線・`.kif` 共通モーダル（`home_view.py` / `game_over_overlay.py` / `kif_io_dialog.py`）
+
+- **`HomeView` 案 A（統合型）履歴・振り返り導線**:
+  - `LatestMatchSummary`（表示サマリー・外部 `.kif` フラグ・任意 ID・任意ソースバッジ文言）と `format_history_count_badge()`（`100` 以上は `99+`）を提供し、スリムヘッダーの `history_button`（`open_history_requested`）＋ `history_count_label`、`quick_start_frame` 内の `review_latest_button`（`review_latest_requested`）・`latest_match_caption_label`・`latest_match_source_badge`・`latest_match_summary_label`・`open_history_link_button`（`open_history_requested`）を `set_history_state(history_count=..., latest_match=...)` で一括更新する（4 状態対応・既存 `quick_start_button` 非破壊）。
+- **`GameOverOverlay` 振り返り・`.kif` 書出導線**:
+  - 通常対局・コーチングモード双方のアクションコンテナに `review_game_requested` / `export_kif_requested` シグナルへ接続されたボタン（`review_game_button` / `export_kif_button`、`coaching_review_game_button` / `coaching_export_kif_button`）を追加し、応答待ち中も常時クリック可能とする。
+- **`KifIoDialog` / `KifDropZone`（`src/shogi_mcp/gui/kif_io_dialog.py`）**:
+  - `domain.kif` の `parse_kif()` / `export_kif()` / `export_kif_bytes()` のみに依存し、`application` 層・`main_window.py` と疎結合な共通モーダルとして実装する。ファイル選択ダイアログは `open_file_picker` / `save_file_picker` の DI 引数で差し替え可能とする。
+  - 読込モードは `load_from_bytes()` / `load_from_text()` / `load_from_path()` および `KifDropZone` の `file_dropped` シグナルを共通検証フローへ集約し、事前ガード（`is_file()` チェック・`MAX_KIF_FILE_BYTES=2 MiB` 上限・空入力／0 手かつ終局情報なしの空棋譜拒否）を通過し合法手検証に成功した場合のみ `import_add_only_button` / `import_and_review_button` を有効化して `import_confirmed(KifImportResult)` を発火する。
+  - 書出モードは `build_export_preview_text()`（先頭ヘッダー置換は 1 回のみ）による抜粋プレビュー・`export_kif_bytes()` による事前エンコード検査、`build_export_bytes()`、`export_to_path()` を提供し、保存成功時に `export_confirmed(KifExportResult)` を発火する。

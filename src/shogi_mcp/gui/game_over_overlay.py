@@ -204,6 +204,8 @@ class GameOverOverlay(QWidget):
     rematch_requested = Signal()
     dismiss_requested = Signal()
     home_requested = Signal()
+    review_game_requested = Signal()
+    export_kif_requested = Signal()
     replay_voice_requested = Signal()
     highlight_preview_requested = Signal(int)
     rematch_low_support_requested = Signal()
@@ -460,6 +462,33 @@ class GameOverOverlay(QWidget):
         self.rematch_button.clicked.connect(self.rematch_requested.emit)
         normal_actions_layout.addWidget(self.rematch_button)
 
+        normal_review_row = QHBoxLayout()
+        normal_review_row.setSpacing(10)
+
+        self.review_game_button = QPushButton(
+            "📜 この対局を振り返る",
+            self.normal_actions_container,
+        )
+        self.review_game_button.setProperty("btnRole", "secondary")
+        self.review_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.review_game_button.setMinimumHeight(36)
+        self.review_game_button.setMinimumWidth(0)
+        self.review_game_button.clicked.connect(self.review_game_requested.emit)
+        normal_review_row.addWidget(self.review_game_button, 1)
+
+        self.export_kif_button = QPushButton(
+            "📤 .kif 書き出し",
+            self.normal_actions_container,
+        )
+        self.export_kif_button.setProperty("btnRole", "secondary")
+        self.export_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_kif_button.setMinimumHeight(36)
+        self.export_kif_button.setMinimumWidth(0)
+        self.export_kif_button.clicked.connect(self.export_kif_requested.emit)
+        normal_review_row.addWidget(self.export_kif_button, 1)
+
+        normal_actions_layout.addLayout(normal_review_row)
+
         sub_actions = QHBoxLayout()
         sub_actions.setSpacing(10)
 
@@ -517,6 +546,32 @@ class GameOverOverlay(QWidget):
         self.rematch_next_level_button.clicked.connect(self._on_rematch_next_level_clicked)
         rematch_row.addWidget(self.rematch_next_level_button, 3)
         coaching_actions_layout.addLayout(rematch_row)
+
+        coaching_review_row = QHBoxLayout()
+        coaching_review_row.setSpacing(8)
+
+        self.coaching_review_game_button = QPushButton(
+            "📜 この対局を振り返る",
+            self.coaching_actions_container,
+        )
+        self.coaching_review_game_button.setProperty("btnRole", "secondary")
+        self.coaching_review_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coaching_review_game_button.setMinimumHeight(34)
+        self.coaching_review_game_button.setMinimumWidth(0)
+        self.coaching_review_game_button.clicked.connect(self.review_game_requested.emit)
+        coaching_review_row.addWidget(self.coaching_review_game_button, 1)
+
+        self.coaching_export_kif_button = QPushButton(
+            "📤 .kif 書き出し",
+            self.coaching_actions_container,
+        )
+        self.coaching_export_kif_button.setProperty("btnRole", "secondary")
+        self.coaching_export_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coaching_export_kif_button.setMinimumHeight(34)
+        self.coaching_export_kif_button.setMinimumWidth(0)
+        self.coaching_export_kif_button.clicked.connect(self.export_kif_requested.emit)
+        coaching_review_row.addWidget(self.coaching_export_kif_button, 1)
+        coaching_actions_layout.addLayout(coaching_review_row)
 
         nav_row = QHBoxLayout()
         nav_row.setSpacing(8)
