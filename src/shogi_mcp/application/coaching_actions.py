@@ -519,6 +519,8 @@ def execute_proxy_move(svc: GameApplicationService) -> GameSnapshot:
         svc._enqueue_locked(events)
         svc._turn_cond.notify_all()
 
+    if snap.is_finished:
+        svc._persist_finished_game_safe(snap)
     svc._drain_events()
     if bot_task is not None:
         svc._coordinator.spawn_bot_turn(

@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from shogi_mcp.application import coaching_actions
 from shogi_mcp.application.coaching import (
@@ -44,6 +45,13 @@ from shogi_mcp.application.events import (
     TurnWaitStatus,
     build_match_summary,
 )
+from shogi_mcp.application.history_store import (
+    MatchHistoryEntry,
+    MatchHistoryRecord,
+    MatchHistoryRepository,
+    MatchHistorySaveResult,
+    MatchHistorySource,
+)
 from shogi_mcp.application.persona import (
     AgentPersona,
     get_default_persona,
@@ -54,8 +62,10 @@ from shogi_mcp.domain import (
     ChatMessage,
     Game,
     GameAlreadyFinishedError,
+    GameEndReason,
     GameInProgressError,
     GameMode,
+    KifHeader,
     Move,
     NotYourTurnError,
     Participant,
@@ -63,6 +73,8 @@ from shogi_mcp.domain import (
     PieceType,
     Position,
     Turn,
+    decode_kif_bytes,
+    export_kif,
     format_board_human,
     format_move_ja,
     is_in_check,
@@ -102,6 +114,7 @@ class GameApplicationService:
         coaching_settings_store: CoachingSettingsStore | None = None,
         coaching_analyzer: CoachingAnalyzer | None = None,
         coach_strength_level: StrengthLevel | None = None,
+        history_repository: MatchHistoryRepository | None = None,
         auto_start_bot: bool = True,
         bot_min_move_delay_sec: float = DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
     ) -> None:
@@ -110,6 +123,8 @@ class GameApplicationService:
         self._game_id = 1
         self._revision = 0
         self._coaching_generation = 0
+        self._history_repository: MatchHistoryRepository | None = history_repository
+        self._last_saved_history_game_id: int | None = None
 
         resolved_mode = GameMode.from_raw(initial_game_mode, default=DEFAULT_GAME_MODE)
         self._coaching_settings_store = coaching_settings_store
@@ -185,6 +200,152 @@ class GameApplicationService:
             store.save(settings)
         except Exception:
             logger.warning("コーチング設定の永続化に失敗しました。")
+
+    def _persist_finished_game_safe(self, snapshot: GameSnapshot) -> None:
+        """終局スナップショットをロック外で非破壊に履歴ストアへ自動保存する."""
+        if snapshot.result is None:
+            return
+        with self._lock:
+            repo = self._history_repository
+            if repo is None or self._last_saved_history_game_id == snapshot.game_id:
+                return
+            self._last_saved_history_game_id = snapshot.game_id
+
+        try:
+            played_at = datetime.now(UTC)
+            is_coaching = snapshot.game_mode is GameMode.COACHING
+            source = MatchHistorySource.COACHING if is_coaching else MatchHistorySource.NORMAL
+            opponent_name = (
+                f"将棋BOT（{snapshot.strength_level.short_ja}）"
+                if is_coaching
+                else snapshot.agent_persona.display_name
+            )
+            if snapshot.human_turn is Turn.SENTE:
+                sente_name, gote_name = "あなた", opponent_name
+            else:
+                sente_name, gote_name = opponent_name, "あなた"
+            event_name = "Shogi_MCP コーチング" if is_coaching else "Shogi_MCP 対局"
+            header = KifHeader(
+                sente_name=sente_name,
+                gote_name=gote_name,
+                handicap="平手",
+                event=event_name,
+                start_datetime=played_at.astimezone().strftime("%Y/%m/%d %H:%M:%S"),
+            )
+            result = snapshot.result
+            is_out_of_turn_resign = (
+                result.reason is GameEndReason.RESIGNATION
+                and result.winner is not snapshot.position.turn.opponent
+            )
+            if is_out_of_turn_resign:
+                kif_text = export_kif(
+                    snapshot.move_history,
+                    header=header,
+                    result=None,
+                    comments={len(snapshot.move_history): f"{result.summary_ja}（相手手番中投了）"},
+                    include_comments=True,
+                )
+            else:
+                kif_text = export_kif(
+                    snapshot.move_history,
+                    header=header,
+                    result=result,
+                    include_comments=True,
+                )
+            repo.save_record(
+                kif_text=kif_text,
+                source=source,
+                played_at=played_at,
+                human_turn=snapshot.human_turn,
+                persona_id=snapshot.agent_persona.persona_id,
+                strength_level=snapshot.strength_level,
+                result_override=result if is_out_of_turn_resign else None,
+                allow_duplicate=True,
+            )
+        except Exception:
+            logger.warning(
+                "終局対局履歴の自動保存に失敗しました（対局進行には影響しません）。",
+                exc_info=True,
+            )
+
+    def get_latest_history_entry(
+        self,
+        *,
+        source: MatchHistorySource | None = None,
+    ) -> MatchHistoryEntry | None:
+        """直前の対局履歴メタデータ 1 件を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.get_latest(source=source)
+
+    def get_history_count(self, *, source: MatchHistorySource | None = None) -> int:
+        """保存済みの対局履歴件数を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return 0
+        return repo.count(source=source)
+
+    def list_history_entries(
+        self,
+        *,
+        source: MatchHistorySource | None = None,
+        limit: int | None = None,
+    ) -> tuple[MatchHistoryEntry, ...]:
+        """新しい順の対局履歴一覧を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return ()
+        return repo.list_entries(source=source, limit=limit)
+
+    def load_history_kif_text(self, record_id: str) -> str | None:
+        """指定履歴 ID の UTF-8 正規化済み `.kif` 本文を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.load_kif_text(record_id)
+
+    def load_history_record(self, record_id: str) -> MatchHistoryRecord | None:
+        """指定履歴 ID のメタデータと `.kif` 本文を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.load_record(record_id)
+
+    def delete_history_record(self, record_id: str) -> bool:
+        """指定履歴 ID の記録および関連キャッシュを削除する."""
+        repo = self._history_repository
+        if repo is None:
+            return False
+        return repo.delete_record(record_id)
+
+    def import_history_kif(
+        self,
+        source_data: str | bytes | Path,
+        *,
+        played_at: datetime | None = None,
+        allow_duplicate: bool = False,
+    ) -> MatchHistorySaveResult:
+        """外部 `.kif`（ファイルパス・バイト列・文字列）を検証して履歴へコピー取込する.
+
+        元ファイルパスへの参照は一切保持せず、UTF-8 正規化したコピーを内部保存する。
+        """
+        repo = self._history_repository
+        if repo is None:
+            raise RuntimeError("対局履歴ストアが設定されていません。")
+        if isinstance(source_data, Path):
+            raw_bytes = source_data.read_bytes()
+            kif_text, _ = decode_kif_bytes(raw_bytes)
+        elif isinstance(source_data, bytes):
+            kif_text, _ = decode_kif_bytes(source_data)
+        else:
+            kif_text = source_data
+        return repo.save_record(
+            kif_text=kif_text,
+            source=MatchHistorySource.KIF_IMPORT,
+            played_at=played_at,
+            allow_duplicate=allow_duplicate,
+        )
 
     def subscribe(self, listener: GameEventListener) -> Callable[[], None]:
         """状態変化イベントの購読を登録し、購読解除関数を返す."""
@@ -689,6 +850,8 @@ class GameApplicationService:
             self._enqueue_locked(events)
             self._turn_cond.notify_all()
 
+        if snapshot.is_finished:
+            self._persist_finished_game_safe(snapshot)
         self._drain_events()
 
         if post_human_task is not None:
@@ -819,6 +982,8 @@ class GameApplicationService:
 
         if cancel_needed:
             self.cancel_engine_analysis()
+        if snapshot.is_finished:
+            self._persist_finished_game_safe(snapshot)
         self._drain_events()
         return snapshot
 

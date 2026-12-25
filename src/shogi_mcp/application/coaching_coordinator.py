@@ -458,6 +458,8 @@ class CoachingCoordinator:
             svc._enqueue_locked(events)
             svc._turn_cond.notify_all()
 
+        if snap.is_finished:
+            svc._persist_finished_game_safe(snap)
         svc._drain_events()
         if ctx is not None:
             self._run_post_bot_analysis(analyzer, coach_level, ctx)
