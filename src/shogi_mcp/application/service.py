@@ -180,8 +180,9 @@ class GameApplicationService:
         self._pending_review_questions: deque[ReviewQuestion] = deque(
             maxlen=_MAX_PENDING_REVIEW_QUESTIONS
         )
-        self._active_review_question_request_id: str | None = None
-        self._active_review_question_move_index: int | None = None
+        self._active_review_questions: deque[tuple[str, int]] = deque(
+            maxlen=_MAX_PENDING_REVIEW_QUESTIONS
+        )
         self._review_question_seq = 0
         self._review_responses: list[ReviewResponse] = []
         self._last_human_move_was_check = False
@@ -693,8 +694,7 @@ class GameApplicationService:
                 return self._build_snapshot_locked()
             self._review_mode_active = True
             self._pending_review_questions.clear()
-            self._active_review_question_request_id = None
-            self._active_review_question_move_index = None
+            self._active_review_questions.clear()
             self._revision += 1
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked(
@@ -712,8 +712,7 @@ class GameApplicationService:
                 return self._build_snapshot_locked()
             self._review_mode_active = False
             self._pending_review_questions.clear()
-            self._active_review_question_request_id = None
-            self._active_review_question_move_index = None
+            self._active_review_questions.clear()
             self._revision += 1
             snapshot = self._build_snapshot_locked()
             self._enqueue_locked(
@@ -801,12 +800,21 @@ class GameApplicationService:
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("空の振り返り応答は送信できません。")
-        target_req = (request_id or self._active_review_question_request_id or "").strip()
-        move_index = (
-            self._active_review_question_move_index
-            if target_req and target_req == self._active_review_question_request_id
-            else None
-        )
+        target_req = ""
+        move_index: int | None = None
+        if request_id is not None and request_id.strip():
+            explicit_req = request_id.strip()
+            target_req = explicit_req
+            matched_idx: int | None = None
+            for idx, (queued_id, queued_move_index) in enumerate(self._active_review_questions):
+                if queued_id == explicit_req:
+                    matched_idx = idx
+                    move_index = queued_move_index
+                    break
+            if matched_idx is not None:
+                del self._active_review_questions[matched_idx]
+        elif self._active_review_questions:
+            target_req, move_index = self._active_review_questions.popleft()
         resolved_expr = infer_expression_from_context(
             explicit_expression=expression,
             persona=self._agent_persona,
@@ -824,9 +832,6 @@ class GameApplicationService:
             move_index=move_index,
         )
         self._review_responses.append(response)
-        if target_req and target_req == self._active_review_question_request_id:
-            self._active_review_question_request_id = None
-            self._active_review_question_move_index = None
         snapshot = self._build_snapshot_locked()
         self._enqueue_locked(
             [
@@ -936,6 +941,9 @@ class GameApplicationService:
 
             self._game = Game.new_game(human_turn=human_turn, mode=resolved_mode)
             self._last_human_turn = human_turn
+            self._review_mode_active = False
+            self._pending_review_questions.clear()
+            self._active_review_questions.clear()
             self._coaching.reset()
             self._last_human_move_was_check = False
             self._last_human_move_captured_major = False
@@ -1396,8 +1404,9 @@ class GameApplicationService:
                 if self._review_mode_active:
                     if self._pending_review_questions:
                         question = self._pending_review_questions.popleft()
-                        self._active_review_question_request_id = question.request_id
-                        self._active_review_question_move_index = question.move_index
+                        self._active_review_questions.append(
+                            (question.request_id, question.move_index)
+                        )
                         return TurnWaitOutcome(
                             status=TurnWaitStatus.REVIEW_QUESTION,
                             snapshot=self._build_snapshot_locked(),

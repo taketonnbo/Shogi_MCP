@@ -239,6 +239,8 @@ class ReviewQuestion:
             raise ValueError("sfen は空にできません。")
         if not self.played_move_usi.strip():
             raise ValueError("played_move_usi は空にできません。")
+        if not self.question_text.strip():
+            raise ValueError("question_text は空にできません。")
         if self.score_drop_cp < 0:
             raise ValueError(f"score_drop_cp は 0 以上である必要があります: {self.score_drop_cp}")
 
