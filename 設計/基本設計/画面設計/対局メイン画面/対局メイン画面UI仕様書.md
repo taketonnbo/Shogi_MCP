@@ -1,7 +1,7 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
-- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-008`, `CN-PLAY-INV-001`〜`004`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-009`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/kif_io_dialog.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
+- **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-011`, `CN-PLAY-INV-001`〜`006`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-009`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
 
 ## 1. 画面概要・画面遷移
 
@@ -47,7 +47,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [☗] Shogi_MCP — AI 対話将棋              [🔊] [音声設定] [● AI 接続待ち / 接続済み] |
+| [☗] Shogi_MCP — AI 対話将棋 [📜 対局履歴][0] [🔊] [音声設定] [● AI 接続待ち]     |
 +---------------------------------------------------------------------------------+
 |                                                                                 |
 |           +---------------------------------------------------------+           |
@@ -61,7 +61,9 @@ flowchart LR
 |           |   | ⚔️ 通常対局             |  | 🎓 コーチングモード     | |           |
 |           |   | あなた vs AI キャラ    |  | あなた＋コーチvs将棋BOT| |           |
 |           |   +------------------------+  +------------------------+ |           |
-|           |   [前回の設定: サマリー]        [同じ設定ですぐ開始 →]   |           |
+|           |   [前回の設定: サマリー][📜 直前を振り返る][同じ設定ですぐ開始→] |   |
+|           |   ------------------------------------------------------ |           |
+|           |   [直前の対局 / 直近の棋譜][外部 .kif] サマリー [対局履歴一覧を見る→]|  |
 |           +---------------------------------------------------------+           |
 |           | [Step 2: 相手 / コーチ選択（左右 2 カラム・主役立ち絵）] |           |
 |           |   +-----------------+  [アリス][セバスチャン][かなで][カ][標準] |   |
@@ -127,11 +129,12 @@ flowchart LR
   ※ 終局時は `game_view` 全面に半透明バックドロップ＋立ち絵横並び 2 カラムリザルトカードを重ねる
      - 通常対局: 左(墨色×金箔立ち絵・肩書き・キャラ名)／右(終局バッジ・勝敗見出し・終局理由・総手数・
        感想エリア〔応答待ちローディング or 感想本文＋読み上げボタン、「MCP 感想」バッジなし〕・
-       [もう一度対局する] [閉じる] [ホームへ戻る])
+       [もう一度対局する] / [📜 この対局を振り返る] [📤 .kif 書き出し] / [閉じる] [ホームへ戻る])
      - コーチングモード: 左(同上)／右(コーチング終局バッジ・タッグ勝敗見出し＆サブ見出し・
        成長サマリ 3 点〔ヒント／ちょっと待った／1手おまかせ〕・コーチ総評エリア〔ハイブリッド応答＋読み上げ〕・
        「この対局で大事だった 3 局面」リスト〔クリックでプレビュー表示〕・
-       [ヒント控えめで再戦] [次は「竹/松 BOT」に挑戦 →] / [← 対局画面に戻る] [🏠 ホームに戻る])
+       [ヒント控えめで再戦] [次は「竹/松 BOT」に挑戦 →] / [📜 この対局を振り返る] [📤 .kif 書き出し] /
+       [← 対局画面に戻る] [🏠 ホームに戻る])
 ```
 
 ---
@@ -141,10 +144,10 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`） | ホーム画面はアイコン＋タイトル＋クイックミュート＋「音声設定」＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute" / "historyHeader"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`）, `badgeRole="historyCount"`（`empty="true" / "false"`, `history-count-badge-*`） | ホーム画面はアイコン＋タイトル＋`📜 対局履歴`（件数バッジ付き）＋クイックミュート＋「音声設定」＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
 | AI 強さレベル選択（ホーム＆対局ヘッダー） | `StrengthSelectorWidget` (`QFrame` + `QPushButton` + `QLabel`) | `panelRole="strengthSegment"`, `labelRole="strengthPrefix"`, `btnRole="strengthCard" / "strengthSeg"`（`selected="true" / "false"`、`accent-primary*`, `surface-elevated`, `surface-subtle`） | ホーム画面は特徴説明付き 3 枚カード（梅・竹・松）、対局ヘッダーは `強さ: [ 梅 | 竹 | 松 ]` の常時視認コンパクトセグメント。対局中でも 1 クリック非破壊切替・双方向同期・永続化 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
-| ホーム中央カード・ステッパー・接続バナー・即開始チップ・サマリー帯・安心案内 | `HomeView` (`QFrame` + `QStackedWidget` + `QLabel` + `QPushButton`) | `panelRole="homeCard" / "wizardStepper" / "activeGameStrip" / "quickStartChip" / "wizardSummaryBar" / "offlineNotice"`, `btnRole="wizardStep"`（`stepState="active" / "done" / "pending"`）, `labelRole="wizardStepConnector"`（`done="true" / "false"`）, `labelRole="heroTitle" / "heroSubtitle" / "activeGameStripText" / "quickStartCaption" / "quickStartSummary" / "wizardSummaryTitle" / "wizardSummaryDetail" / "offlineNoticeText"`, `statusCardRole="connected" / "waiting" / "error"`, `btnRole="quickStartChip" / "secondary"` | 接続済み時はバナーを 1 行コンパクト化し、未接続・停止時は詳細＋設定導線を表示。到達済みステップはステッパーからクリック戻り可能、未到達ステップは disabled 表示。Step 3 のオフライン安心案内は未接続時のみモード別文言で表示 |
+| ホーム中央カード・ステッパー・接続バナー・即開始／直前サマリー統合カード・サマリー帯・安心案内 | `HomeView` (`QFrame` + `QStackedWidget` + `QLabel` + `QPushButton`) | `panelRole="homeCard" / "wizardStepper" / "activeGameStrip" / "quickStartChip" / "quickStartDivider" / "wizardSummaryBar" / "offlineNotice"`, `btnRole="wizardStep"`（`stepState="active" / "done" / "pending"`）, `labelRole="wizardStepConnector"`（`done="true" / "false"`）, `labelRole="heroTitle" / "heroSubtitle" / "activeGameStripText" / "quickStartCaption" / "quickStartSummary" / "latestMatchSummary" / "wizardSummaryTitle" / "wizardSummaryDetail" / "offlineNoticeText"`, `badgeRole="sourceKif"`, `statusCardRole="connected" / "waiting" / "error"`, `btnRole="quickStartChip" / "secondary" / "textLink"` | 接続済み時はバナーを 1 行コンパクト化し、未接続・停止時は詳細＋設定導線を表示。`quick_start_frame` 内に既存の「同じ設定ですぐ開始 →」に加えて「📜 直前を振り返る」・直前対局／外部 `.kif` サマリー・`対局履歴一覧を見る →` を統合（4 状態切替対応）。到達済みステップはステッパーからクリック戻り可能、未到達ステップは disabled 表示。Step 3 のオフライン安心案内は未接続時のみモード別文言で表示 |
 | モード2択大型カード・手番選択・頻度・開始／復帰ボタン | `HomeView`, `SupportFrequencySelectorWidget` (`QPushButton`, `QScrollArea`) | `scrollRole="homeScroll"`, `btnRole="modeCardLarge" / "turnCard" / "freqCard"`（`selected="true" / "false"`）, `labelRole="modeCardTitle" / "modeCardSubtitle"`（`selected="true" / "false"`）, `btnRole="primary"`, `btnRole="secondary"` | 通常対局とコーチングモードは優劣・推奨バッジなしの対等大型 2 択カードで、クリック時にモード確定して Step 2 へ自動遷移する。コーチング選択時のみ Step 3 にサポート頻度 3 枚カード（控えめ／標準／手厚い）を表示。未終局の進行中対局があるときのみ Step 1 上部に復帰ストリップと「進行中の対局に戻る」を表示 |
 | キャラクター選択セクション | `PersonaSelectorWidget` (`QPushButton`, `QStackedWidget`, `QLineEdit`, `QPlainTextEdit`, `QComboBox`, `QSlider`) | `btnRole="personaCard" / "personaGalleryCard"`（`selected="true" / "false"`）, `btnRole="ghost"`（「ボイス試し聴き」／「試し聴き」）, `panelRole="personaDetail"`, `labelRole="personaName" / "personaSubtitle" / "personaProfile" / "personaGalleryName" / "personaGalleryTagline" / "cardCaption"`, `persona-card-*`, `persona-avatar-ring`, `persona-placeholder-*` | 5 択カード（短縮名: アリス／セバスチャン／かなで／カスタム／標準、選択時は枠線 2px 化に伴うパディング補正で外形サイズ維持）＋詳細パネル（フルネーム: アリス・白鷺／セバスチャン・桐生／如月 かなで・肩書き・大正ロマン和洋折衷の立ち絵・紹介文）。内部プロンプトや「プリセット」文言は非表示。既定モード（`gallery=False`）のカスタム時は埋め込み編集 UI を表示し、ギャラリーモード（`gallery=True`）時は大きめの丸形アイコン・一言肩書き付き 5 択カード＋通常キャラ「ボイス試し聴き」＋カスタム要約カード（「カスタムキャラクターを編集…」ボタンから `CustomPersonaDialog` を起動）を表示 |
 | レスポンシブ 2 カラム対局本体 | `board_column` + `ChatPanel` (`QHBoxLayout`, 比率 58:42) | `panelRole="resultBanner"`, `labelRole="bannerText"` | 左約 58%（終局バナー・上下駒台・stretch=1 の盤面）、右約 42%（フルハイト対話チャット）。最大化時も比率・盤面拡大・駒台幅整列を維持 |
@@ -182,6 +185,9 @@ flowchart LR
   - ホーム画面・対局画面ヘッダーの「音声設定」ボタンから非ブロッキング（ウィンドウモーダル）で表示。
   - 上段カード（`panelRole="audioSection"`）に BGM・効果音 (SE)・キャラボイスの 3 チャンネル個別音量スライダー（0〜100%）・現在値ラベル（`labelRole="volumeValue"`）・ミュート `QCheckBox` を配置。下段カードに「キャラボイス読み上げを有効にする」「王手カットイン演出を有効にする」`QCheckBox` を配置（読み上げ OFF 時はボイス用スライダー・ミュートを無効化）。
   - フッターに `btnRole="secondary"`「既定値に戻す」および `btnRole="primary"`「閉じる」を配置し、全操作を即時反映＋ローカル永続化（`audio_settings.json`）する。
+- **`.kif` 読込／書出共通モーダル（`KifIoDialog`, `dialogRole="modal"`）**:
+  - **読込モード（`mode="import"`）**: `KifDropZone`（`panelRole="kifDropZone"`, `dragActive="true" / "false"`）によるドラッグ＆ドロップおよびファイル選択ボタン、`panelRole="kifPreviewCard"`（ファイル名・文字コードバッジ `badgeRole="kifEncoding"`・手合割／手数／終局・対局者・合法手検証合格ラベル `labelRole="kifSuccessText"`）、異常時の `panelRole="kifErrorCard"` / `labelRole="kifErrorText"`、アドバイス対象（先手／後手）ラジオ選択、「キャンセル」「履歴に追加のみ」「追加してすぐ振り返る →」を配置。
+  - **書出モード（`mode="export"`）**: 文字コード（UTF-8 推奨 / Shift-JIS）ラジオ選択・振り返りコメント行（`*`）出力チェックボックス・内容抜粋プレビュー（読み取り専用 `QPlainTextEdit`）・エラーカード（`panelRole="kifErrorCard"`）・「キャンセル」「保存先を選んで書き出す…」を配置。
 - **確認ダイアログ（`QMessageBox.question`）**:
   - 対局途中での新規対局破棄確認（ホーム画面・対局画面共通）および投了確認に使用（既定フォーカスは `No`）。
 

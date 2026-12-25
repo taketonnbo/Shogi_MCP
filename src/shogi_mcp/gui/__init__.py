@@ -68,9 +68,21 @@ from shogi_mcp.gui.game_over_overlay import (
 from shogi_mcp.gui.home_view import (
     HomeStartConfig,
     HomeView,
+    LatestMatchSummary,
+    format_history_count_badge,
     format_home_persona_short_name,
     format_home_start_summary,
     format_quick_start_chip_text,
+)
+from shogi_mcp.gui.kif_io_dialog import (
+    KIF_DIALOG_MODE_EXPORT,
+    KIF_DIALOG_MODE_IMPORT,
+    KifDropZone,
+    KifExportResult,
+    KifImportResult,
+    KifIoDialog,
+    build_export_preview_text,
+    format_encoding_label_ja,
 )
 from shogi_mcp.gui.main_window import (
     ConfirmCallback,
@@ -105,6 +117,7 @@ from shogi_mcp.gui.theme import (
     THEME_TOKENS,
     build_app_stylesheet,
     overlay_role_tokens,
+    review_badge_tokens,
     token_color,
 )
 from shogi_mcp.gui.voice_controller import VoiceController
@@ -158,6 +171,13 @@ __all__ = [
     "HomeStartConfig",
     "HomeView",
     "ImageFilePicker",
+    "KIF_DIALOG_MODE_EXPORT",
+    "KIF_DIALOG_MODE_IMPORT",
+    "KifDropZone",
+    "KifExportResult",
+    "KifImportResult",
+    "KifIoDialog",
+    "LatestMatchSummary",
     "McpConnectionDialog",
     "McpConnectionInfo",
     "McpConnectionSignalBridge",
@@ -178,12 +198,15 @@ __all__ = [
     "THEME_TOKENS",
     "VoiceController",
     "build_app_stylesheet",
+    "build_export_preview_text",
     "build_piece_polygon",
     "compute_crop_source_rect",
     "compute_move_trail_squares",
     "draw_shogi_piece",
     "format_coaching_overlay_headlines_ja",
+    "format_encoding_label_ja",
     "format_game_result_ja",
+    "format_history_count_badge",
     "format_home_persona_short_name",
     "format_home_start_summary",
     "format_next_level_button_text",
@@ -197,5 +220,6 @@ __all__ = [
     "render_circular_avatar_image",
     "resolve_audio_assets_dir",
     "resolve_coaching_turn_status",
+    "review_badge_tokens",
     "token_color",
 ]

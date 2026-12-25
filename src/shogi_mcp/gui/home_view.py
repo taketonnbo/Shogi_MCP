@@ -57,6 +57,24 @@ class HomeStartConfig:
     strength_level: StrengthLevel
 
 
+@dataclass(frozen=True)
+class LatestMatchSummary:
+    """ホーム画面（案 A・統合型）の直前対局サマリー表示用データ."""
+
+    summary_text: str
+    is_external_kif: bool = False
+    match_id: str | None = None
+    source_badge_text: str | None = None
+
+
+def format_history_count_badge(history_count: int) -> str:
+    """ヘッダーの対局履歴件数バッジ文字列を返す（0 以上、100 件以上は 99+）."""
+    count = max(0, int(history_count))
+    if count >= 100:
+        return "99+"
+    return str(count)
+
+
 _PERSONA_SHORT_NAMES: dict[str, str] = {
     PERSONA_ID_ALICE: "アリス",
     PERSONA_ID_SEBASTIAN: "セバスチャン",
@@ -161,6 +179,8 @@ class HomeView(QWidget):
     start_game_requested = Signal(object)
     start_game_config_requested = Signal(object)
     resume_game_requested = Signal()
+    open_history_requested = Signal()
+    review_latest_requested = Signal()
     open_mcp_settings_requested = Signal()
     open_audio_settings_requested = Signal()
     toggle_mute_requested = Signal()
@@ -192,6 +212,8 @@ class HomeView(QWidget):
         )
         self._info: McpConnectionInfo | None = None
         self._has_active_game = False
+        self._history_count = 0
+        self._latest_match: LatestMatchSummary | None = None
         self._current_step = WIZARD_STEP_MODE
         self._max_visited_step = WIZARD_STEP_MODE
         self._last_start_persona: AgentPersona | str | None = None
@@ -200,12 +222,12 @@ class HomeView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 上部スリムヘッダー: アプリアイコン + タイトル + クイックミュート + 音声設定 + MCP バッジ
+        # 上部スリムヘッダー: アプリアイコン + タイトル + 対局履歴 + 音声 + MCP バッジ
         header = QFrame(self)
         header.setProperty("panelRole", "slimHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 10, 20, 10)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(16, 8, 16, 8)
+        header_layout.setSpacing(8)
 
         self.app_icon_label = QLabel("☗", header)
         self.app_icon_label.setProperty("labelRole", "appIcon")
@@ -215,6 +237,23 @@ class HomeView(QWidget):
         self.header_title_label.setProperty("labelRole", "sectionTitle")
         header_layout.addWidget(self.header_title_label)
         header_layout.addStretch(1)
+
+        history_group = QHBoxLayout()
+        history_group.setContentsMargins(0, 0, 0, 0)
+        history_group.setSpacing(4)
+        self.history_button = QPushButton("📜 対局履歴", header)
+        self.history_button.setProperty("btnRole", "historyHeader")
+        self.history_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.history_button.setToolTip("対局履歴一覧を開く")
+        self.history_button.clicked.connect(self.open_history_requested.emit)
+        history_group.addWidget(self.history_button)
+
+        self.history_count_label = QLabel("0", header)
+        self.history_count_label.setProperty("badgeRole", "historyCount")
+        self.history_count_label.setProperty("empty", "true")
+        self.history_count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        history_group.addWidget(self.history_count_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addLayout(history_group)
 
         self.audio_mute_button = QPushButton("🔊", header)
         self.audio_mute_button.setProperty("btnRole", "audioMute")
@@ -245,7 +284,7 @@ class HomeView(QWidget):
 
         body_container = QWidget(self.body_scroll)
         body_outer = QVBoxLayout(body_container)
-        body_outer.setContentsMargins(20, 12, 20, 12)
+        body_outer.setContentsMargins(20, 8, 20, 8)
         body_outer.addStretch(1)
 
         center_row = QHBoxLayout()
@@ -256,8 +295,8 @@ class HomeView(QWidget):
         self.home_card.setMinimumWidth(560)
         self.home_card.setMaximumWidth(980)
         card_layout = QVBoxLayout(self.home_card)
-        card_layout.setContentsMargins(24, 16, 24, 16)
-        card_layout.setSpacing(12)
+        card_layout.setContentsMargins(24, 12, 24, 12)
+        card_layout.setSpacing(10)
 
         # プログレスステッパー（クリック戻り対応・未到達ステップは明示的に disabled）
         self.wizard_stepper = QFrame(self.home_card)
@@ -409,12 +448,16 @@ class HomeView(QWidget):
         mode_section.addLayout(mode_cards_row)
         step1_layout.addLayout(mode_section)
 
-        # 「同じ設定ですぐ開始」チップ（前回設定を 1 クリック起動）
+        # 「同じ設定ですぐ開始」＋「直前を振り返る」＋直前対局サマリー統合カード（案 A）
         self.quick_start_frame = QFrame(self.step_mode_page)
         self.quick_start_frame.setProperty("panelRole", "quickStartChip")
-        qs_layout = QHBoxLayout(self.quick_start_frame)
-        qs_layout.setContentsMargins(14, 9, 14, 9)
-        qs_layout.setSpacing(12)
+        qs_root = QVBoxLayout(self.quick_start_frame)
+        qs_root.setContentsMargins(14, 8, 14, 8)
+        qs_root.setSpacing(7)
+
+        qs_layout = QHBoxLayout()
+        qs_layout.setContentsMargins(0, 0, 0, 0)
+        qs_layout.setSpacing(10)
 
         qs_text_col = QVBoxLayout()
         qs_text_col.setSpacing(2)
@@ -429,11 +472,59 @@ class HomeView(QWidget):
         qs_text_col.addWidget(self.quick_start_summary_label)
         qs_layout.addLayout(qs_text_col, 1)
 
+        qs_buttons_row = QHBoxLayout()
+        qs_buttons_row.setContentsMargins(0, 0, 0, 0)
+        qs_buttons_row.setSpacing(8)
+
+        self.review_latest_button = QPushButton("📜 直前を振り返る", self.quick_start_frame)
+        self.review_latest_button.setProperty("btnRole", "secondary")
+        self.review_latest_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.review_latest_button.clicked.connect(self._on_review_latest_clicked)
+        qs_buttons_row.addWidget(self.review_latest_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.quick_start_button = QPushButton("同じ設定ですぐ開始 →", self.quick_start_frame)
         self.quick_start_button.setProperty("btnRole", "quickStartChip")
         self.quick_start_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.quick_start_button.clicked.connect(self._on_quick_start_clicked)
-        qs_layout.addWidget(self.quick_start_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        qs_buttons_row.addWidget(self.quick_start_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        qs_layout.addLayout(qs_buttons_row)
+        qs_root.addLayout(qs_layout)
+
+        qs_divider = QFrame(self.quick_start_frame)
+        qs_divider.setProperty("panelRole", "quickStartDivider")
+        qs_divider.setFixedHeight(1)
+        qs_root.addWidget(qs_divider)
+
+        latest_row = QHBoxLayout()
+        latest_row.setContentsMargins(0, 0, 0, 0)
+        latest_row.setSpacing(8)
+
+        self.latest_match_caption_label = QLabel("直前の対局", self.quick_start_frame)
+        self.latest_match_caption_label.setProperty("labelRole", "quickStartCaption")
+        latest_row.addWidget(self.latest_match_caption_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.latest_match_source_badge = QLabel("外部 .kif", self.quick_start_frame)
+        self.latest_match_source_badge.setProperty("badgeRole", "sourceKif")
+        self.latest_match_source_badge.setVisible(False)
+        latest_row.addWidget(self.latest_match_source_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.latest_match_summary_label = QLabel("", self.quick_start_frame)
+        self.latest_match_summary_label.setProperty("labelRole", "latestMatchSummary")
+        self.latest_match_summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.latest_match_summary_label.setWordWrap(True)
+        latest_row.addWidget(self.latest_match_summary_label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self.open_history_link_button = QPushButton(
+            "対局履歴一覧を見る →",
+            self.quick_start_frame,
+        )
+        self.open_history_link_button.setProperty("btnRole", "textLink")
+        self.open_history_link_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_history_link_button.clicked.connect(self.open_history_requested.emit)
+        latest_row.addWidget(self.open_history_link_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        qs_root.addLayout(latest_row)
         step1_layout.addWidget(self.quick_start_frame)
         step1_layout.addStretch(1)
 
@@ -639,6 +730,7 @@ class HomeView(QWidget):
         )
         self.set_selected_game_mode(self._selected_game_mode, emit=False)
         self.set_selected_turn(default_turn)
+        self.set_history_state(history_count=0, latest_match=None)
         self.update_connection_info(mcp_info)
         self._refresh_summary_bar()
         self._refresh_quick_start_chip()
@@ -862,6 +954,67 @@ class HomeView(QWidget):
     def has_active_game(self) -> bool:
         """進行中の対局へ復帰可能な状態かどうかを返す."""
         return self._has_active_game
+
+    @property
+    def history_count(self) -> int:
+        """ヘッダー件数バッジに表示中の対局履歴件数を返す."""
+        return self._history_count
+
+    @property
+    def latest_match_summary(self) -> LatestMatchSummary | None:
+        """直前対局サマリー表示データを返す（0 件時は None）."""
+        return self._latest_match
+
+    def set_history_state(
+        self,
+        *,
+        history_count: int,
+        latest_match: LatestMatchSummary | None = None,
+    ) -> None:
+        """案 A の 4 状態（通常／復帰あり／0 件／直近外部 .kif）へ履歴表示を更新する."""
+        count = max(0, int(history_count))
+        effective_latest = latest_match if count > 0 else None
+        self._history_count = count
+        self._latest_match = effective_latest
+
+        badge_text = format_history_count_badge(count)
+        self.history_count_label.setText(badge_text)
+        self.history_count_label.setProperty("empty", "true" if count == 0 else "false")
+        refresh_widget_style(self.history_count_label)
+        self.history_button.setAccessibleName(f"対局履歴（{count}件）")
+        self.history_button.setToolTip(f"対局履歴一覧を開く（{count}件）")
+
+        has_latest = effective_latest is not None
+        self.review_latest_button.setEnabled(has_latest)
+        if not has_latest:
+            self.review_latest_button.setToolTip("まだ対局履歴がないため振り返りできません")
+            self.review_latest_button.setAccessibleName("直前を振り返る（履歴なしのため無効）")
+            self.latest_match_caption_label.setText("直前の対局")
+            self.latest_match_source_badge.setVisible(False)
+            self.latest_match_summary_label.setText(
+                "まだ対局履歴がありません（対局後や .kif 読込後に振り返りできます）"
+            )
+            return
+
+        assert effective_latest is not None
+        if effective_latest.is_external_kif:
+            self.latest_match_caption_label.setText("直近の棋譜")
+            self.latest_match_source_badge.setText(
+                (effective_latest.source_badge_text or "").strip() or "外部 .kif"
+            )
+            self.latest_match_source_badge.setVisible(True)
+            self.review_latest_button.setToolTip("直近に読み込んだ外部 .kif を振り返る")
+            self.review_latest_button.setAccessibleName("直近の外部 .kif を振り返る")
+        else:
+            self.latest_match_caption_label.setText("直前の対局")
+            self.latest_match_source_badge.setVisible(False)
+            self.review_latest_button.setToolTip("直前の対局を振り返る")
+            self.review_latest_button.setAccessibleName("直前の対局を振り返る")
+        self.latest_match_summary_label.setText(effective_latest.summary_text)
+
+    def _on_review_latest_clicked(self) -> None:
+        if self._latest_match is not None and self._history_count > 0:
+            self.review_latest_requested.emit()
 
     @property
     def persona_settings(self) -> PersonaSettings:
