@@ -256,7 +256,7 @@ sequenceDiagram
 
 ---
 
-## 8. ホーム画面案 A・終局オーバーレイ導線・`.kif` 共通モーダル（`home_view.py` / `game_over_overlay.py` / `kif_io_dialog.py`）
+## 8. ホーム画面案 A・終局オーバーレイ導線・`.kif` 共通モーダル（`home_view.py` / `game_over_overlay.py` / `kif_io_dialog.py`）`[CN-APP-007]` `[CN-PLAY-009]` `[CN-PLAY-010]` `[CN-PLAY-INV-005]` `[CN-PLAY-INV-006]`
 
 - **`HomeView` 案 A（統合型）履歴・振り返り導線**:
   - `LatestMatchSummary`（表示サマリー・外部 `.kif` フラグ・任意 ID・任意ソースバッジ文言）と `format_history_count_badge()`（`100` 以上は `99+`）を提供し、スリムヘッダーの `history_button`（`open_history_requested`）＋ `history_count_label`、`quick_start_frame` 内の `review_latest_button`（`review_latest_requested`）・`latest_match_caption_label`・`latest_match_source_badge`・`latest_match_summary_label`・`open_history_link_button`（`open_history_requested`）を `set_history_state(history_count=..., latest_match=...)` で一括更新する（4 状態対応・既存 `quick_start_button` 非破壊）。
@@ -269,10 +269,10 @@ sequenceDiagram
 
 ---
 
-## 9. 対局履歴一覧・棋譜振り返り・まとめカルテおよび画面遷移統合（`history_view.py` / `review_view.py` / `review_summary_dialog.py` / `board_widget.py` / `bridge.py` / `main_window.py`）
+## 9. 対局履歴一覧・棋譜振り返り・まとめカルテおよび画面遷移統合（`history_view.py` / `review_view.py` / `review_summary_dialog.py` / `board_widget.py` / `bridge.py` / `main_window.py`）`[CN-APP-007]` `[CN-PLAY-009]` `[CN-PLAY-010]` `[CN-PLAY-011]` `[CN-PLAY-INV-006]` `[CN-ENG-007]` `[CN-ENG-INV-005]` `[CN-COACH-010]` `[CN-COACH-011]` `[CN-COACH-INV-008]` `[CN-COACH-INV-009]`
 
 - **`GameSignalBridge.review_response_received`**: `GameEventKind.REVIEW_RESPONSE_RECEIVED` を `Qt.ConnectionType.QueuedConnection` で GUI メインスレッドへ安全転送する。
 - **`ShogiBoardWidget` 比較矢印・反転上書き**: 読み取り専用プレビュー表示中に `set_review_arrows(actual_arrow, recommended_arrow, visible=...)` / `clear_review_arrows()` / `set_review_arrows_visible()`、`review_arrow_endpoints()` および `set_review_flipped(flipped | None)` を提供する。`_draw_review_arrows()` は実戦手（`review-actual-arrow` 赤点線）とおすすめ手（`review-best-arrow` 青実線）を `arrow.role` 非依存の共通始点方向（打ち手含む）で描画し、同一経路の場合は垂直オフセットを掛けてバッジ重複を避ける。通常対局・コーチングの既存オーバーレイは非破壊とする。
 - **`HistoryView`（`src/shogi_mcp/gui/history_view.py`）**: `filter_history_entries()` 等の純粋ヘルパーにより勝敗・種別・検索を絞り込み、`set_entries(..., preserve_state=True)` と `save_scroll_position()` / `restore_scroll_position()`（`_saved_scroll_value` 優先・表示切替直後復元）で振り返り往復時のフィルタ・検索・スクロール位置を維持する。削除時は `confirm_callback` で確認する。
 - **`ReviewView`（`src/shogi_mcp/gui/review_view.py`）＆ `ReviewSummaryDialog`（`src/shogi_mcp/gui/review_summary_dialog.py`）**: `ReviewReturnTarget`（`HOME` / `HISTORY` / `GAME_OVER`）で戻り先ボタン表示・遷移先を切り替え、`ReviewCacheStore` 互換照合と `ReviewAnalyzer.start_analysis()` 非同期実行（進捗・完了コールバックを `QueuedConnection` シグナルでメインスレッド転送）を行う。比較矢印 ON 時は着手直前局面（`positions[current_index - 1]`）を表示し、OFF 時は着手後局面を表示する。`game_result` を保持して振り返り画面からの `.kif` 書出へ終局結果を引き継ぐ。MCP 接続時は `question_sender`（`service.ask_review_question()`）で検証済み事実ペイロードを送り、`receive_agent_response()` は待機中 `request_id` 完全一致の応答のみを通常チャット履歴と分離表示する（未接続・失敗・タイムアウト時はオフライン定型応答）。
-- **`ShogiMainWindow` 統合・終了回収**: `QStackedWidget` に `history_view` / `review_view` を追加し、全導線（ホーム案 A・終局オーバーレイ感想保持往復・履歴一覧・`.kif` モーダル）を配線する。振り返り滞在中は `service.enter_review_mode()`、離脱時は `service.exit_review_mode()` を保証し、`closeEvent()` では `review_view.shutdown()` で解析ワーカーおよび所有エンジン子プロセスを確実に回収する。`main.py` は `FileMatchHistoryStore.reviews_dir` と一致する `ReviewCacheStore` を注入する。
+- **`ShogiMainWindow` 統合・障害隔離・終了回収**: `QStackedWidget` に `history_view` / `review_view` を追加し、全導線（ホーム案 A・終局オーバーレイ感想保持往復・履歴一覧・`.kif` モーダル）を配線する。履歴未作成やストア未設定・読込失敗時でも起動・対局継続を妨げない（`CN-APP-007`）。振り返り滞在中は `service.enter_review_mode()`、離脱時は `service.exit_review_mode()` を保証し、`closeEvent()` では `review_view.shutdown()` で解析ワーカーおよび所有エンジン子プロセスを確実に回収する（`CN-ENG-INV-005`, `CN-COACH-INV-009`）。`main.py` は `FileMatchHistoryStore.reviews_dir` と一致する `ReviewCacheStore` を注入する。
