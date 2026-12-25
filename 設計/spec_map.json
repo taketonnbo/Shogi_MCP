@@ -90,7 +90,8 @@
     {
       "name": "gui-desktop-ui",
       "code_patterns": [
-        "src/shogi_mcp/gui/**"
+        "src/shogi_mcp/gui/**",
+        "src/shogi_mcp/gui/kif_io_dialog.py"
       ],
       "primary_specs": [
         "設計/基本設計/機能仕様/対局体験・対話UI.md",
