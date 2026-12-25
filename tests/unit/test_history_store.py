@@ -729,3 +729,203 @@ def test_import_invalid_kif_raises_parse_error(tmp_path: Path) -> None:
     with pytest.raises(KifParseError):
         service.import_history_kif("手合割：二枚落ち\n1 ７六歩(77)\n")
     assert service.get_history_count() == 0
+
+
+def test_game_finished_event_and_wait_block_until_history_save_completes(tmp_path: Path) -> None:
+    """保存中に別スレッドが割り込んでも保存完了前に GAME_FINISHED が配信・起床されない."""
+    import threading
+
+    from shogi_mcp.application import TurnWaitStatus
+
+    inner = FileMatchHistoryStore(base_dir=tmp_path)
+    save_entered = threading.Event()
+    allow_save_finish = threading.Event()
+    save_completed = threading.Event()
+
+    class _SlowRepository:
+        def list_entries(
+            self,
+            *,
+            source: MatchHistorySource | None = None,
+            limit: int | None = None,
+        ) -> tuple[MatchHistoryEntry, ...]:
+            return inner.list_entries(source=source, limit=limit)
+
+        def get_entry(self, record_id: str) -> MatchHistoryEntry | None:
+            return inner.get_entry(record_id)
+
+        def get_latest(
+            self,
+            *,
+            source: MatchHistorySource | None = None,
+        ) -> MatchHistoryEntry | None:
+            return inner.get_latest(source=source)
+
+        def load_kif_text(self, record_id: str) -> str | None:
+            return inner.load_kif_text(record_id)
+
+        def load_record(self, record_id: str) -> MatchHistoryRecord | None:
+            return inner.load_record(record_id)
+
+        def find_by_hash(self, moves_sha256: str) -> MatchHistoryEntry | None:
+            return inner.find_by_hash(moves_sha256)
+
+        def count(self, *, source: MatchHistorySource | None = None) -> int:
+            return inner.count(source=source)
+
+        def save_record(
+            self,
+            *,
+            kif_text: str,
+            source: MatchHistorySource,
+            played_at: datetime | None = None,
+            human_turn: Turn | None = None,
+            persona_id: str | None = None,
+            strength_level: StrengthLevel | None = None,
+            result_override: GameResult | None = None,
+            allow_duplicate: bool = False,
+        ) -> MatchHistorySaveResult:
+            save_entered.set()
+            assert allow_save_finish.wait(timeout=5.0)
+            res = inner.save_record(
+                kif_text=kif_text,
+                source=source,
+                played_at=played_at,
+                human_turn=human_turn,
+                persona_id=persona_id,
+                strength_level=strength_level,
+                result_override=result_override,
+                allow_duplicate=allow_duplicate,
+            )
+            save_completed.set()
+            return res
+
+        def delete_record(self, record_id: str) -> bool:
+            return inner.delete_record(record_id)
+
+    service = GameApplicationService(history_repository=_SlowRepository())
+    finish_observations: list[tuple[bool, int]] = []
+    wait_observations: list[tuple[TurnWaitStatus, bool, int]] = []
+
+    def _on_event(event: object) -> None:
+        kind = event.kind  # type: ignore[attr-defined]
+        if kind is GameEventKind.GAME_FINISHED:
+            finish_observations.append((save_completed.is_set(), service.get_history_count()))
+
+    service.subscribe(_on_event)
+
+    def _waiter() -> None:
+        outcome = service.wait_for_agent_turn(timeout=5.0)
+        wait_observations.append(
+            (outcome.status, save_completed.is_set(), service.get_history_count())
+        )
+
+    waiter_thread = threading.Thread(target=_waiter, daemon=True)
+    waiter_thread.start()
+
+    resign_thread = threading.Thread(
+        target=lambda: service.resign(Participant.HUMAN),
+        daemon=True,
+    )
+    resign_thread.start()
+
+    assert save_entered.wait(timeout=5.0)
+    # 保存完了前に別スレッドからチャット送信＆_drain_events を割り込ませる
+    service.send_chat(Participant.HUMAN, "割り込みテスト")
+    service._drain_events()
+    assert finish_observations == []
+    assert wait_observations == []
+
+    # 保存完了を許可すると、保存後に GAME_FINISHED 配信＆wait 起床が行われる
+    allow_save_finish.set()
+    resign_thread.join(timeout=5.0)
+    waiter_thread.join(timeout=5.0)
+
+    assert not resign_thread.is_alive()
+    assert not waiter_thread.is_alive()
+    assert finish_observations == [(True, 1)]
+    assert wait_observations == [(TurnWaitStatus.GAME_FINISHED, True, 1)]
+
+
+def test_load_record_reads_index_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """load_record() が index.json を 1 回だけ読み込むことを確認する."""
+    store = FileMatchHistoryStore(base_dir=tmp_path)
+    saved = store.save_record(
+        kif_text=_make_sample_kif(["7g7f", "3c3d"]),
+        source=MatchHistorySource.NORMAL,
+    )
+
+    orig_read_text = Path.read_text
+    index_reads = 0
+
+    def _counting_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        nonlocal index_reads
+        if self == store.index_path:
+            index_reads += 1
+        return orig_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _counting_read_text)
+    loaded = store.load_record(saved.entry.record_id)
+    assert loaded is not None
+    assert loaded.entry.record_id == saved.entry.record_id
+    assert index_reads == 1
+
+
+def test_index_schema_error_and_duplicate_record_id_recovery(tmp_path: Path) -> None:
+    """index.json ルート型異常・entries 型異常・重複 record_id を安全に処理する."""
+    store = FileMatchHistoryStore(base_dir=tmp_path)
+    saved = store.save_record(
+        kif_text=_make_sample_kif(["7g7f", "3c3d"]),
+        source=MatchHistorySource.NORMAL,
+    )
+
+    # 1. ルートがリスト型 → 再スキャン復旧
+    store.index_path.write_text("[]", encoding="utf-8")
+    assert len(store.list_entries()) == 1
+
+    # 2. entries が dict 型 → 再スキャン復旧
+    store.index_path.write_text('{"entries": {}}', encoding="utf-8")
+    assert len(store.list_entries()) == 1
+
+    # 3. 重複 record_id → 先頭 1 件のみ採用
+    dup_payload = {
+        "schema_version": 1,
+        "entries": [saved.entry.to_dict(), saved.entry.to_dict()],
+    }
+    store.index_path.write_text(json.dumps(dup_payload), encoding="utf-8")
+    entries = store.list_entries()
+    assert len(entries) == 1
+    assert entries[0].record_id == saved.entry.record_id
+
+
+def test_symlink_escape_entry_is_rejected(tmp_path: Path) -> None:
+    """records/ 配下のシンボリックリンクによる外部ファイル参照を拒否する."""
+    outside_kif = tmp_path / "outside_secret.kif"
+    outside_kif.write_text(_make_sample_kif(["7g7f"]), encoding="utf-8")
+    store_dir = tmp_path / "store"
+    store = FileMatchHistoryStore(base_dir=store_dir)
+    store.records_dir.mkdir(parents=True, exist_ok=True)
+    link_path = store.records_dir / "escape.kif"
+    try:
+        link_path.symlink_to(outside_kif)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"この環境ではシンボリックリンクを作成できません: {exc}")
+
+    payload = {
+        "schema_version": 1,
+        "entries": [
+            {
+                "record_id": "escape",
+                "kif_filename": "escape.kif",
+                "source": "kif_import",
+                "played_at": "2026-12-25T12:00:00+00:00",
+                "sente_name": "a",
+                "gote_name": "b",
+            }
+        ],
+    }
+    store.index_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert store.list_entries() == ()
+    assert store.load_kif_text("escape") is None
+    assert store.delete_record("escape") is False
+    assert outside_kif.exists()
