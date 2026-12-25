@@ -1756,6 +1756,8 @@ class ShogiMainWindow(QMainWindow):
         self._voice_controller.cancel()
         self.sync_history_state(preserve_view_state=preserve_state)
         self.view_stack.setCurrentWidget(self.history_view)
+        if preserve_state:
+            self.history_view.restore_scroll_position()
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
 
     def _enter_review_screen(
@@ -1767,6 +1769,7 @@ class ShogiMainWindow(QMainWindow):
         match_title: str,
         record_id: str | None = None,
         kif_header: KifHeader | None = None,
+        game_result: GameResult | None = None,
         is_external_kif: bool = False,
         initial_position: Position | None = None,
     ) -> None:
@@ -1780,6 +1783,7 @@ class ShogiMainWindow(QMainWindow):
             match_title=match_title,
             record_id=record_id,
             kif_header=kif_header,
+            game_result=game_result,
             is_external_kif=is_external_kif,
             initial_position=initial_position,
         )
@@ -1824,6 +1828,7 @@ class ShogiMainWindow(QMainWindow):
             match_title=format_history_match_title(entry),
             record_id=entry.record_id,
             kif_header=parsed.header,
+            game_result=parsed.result,
             is_external_kif=(entry.source is MatchHistorySource.KIF_IMPORT),
         )
         return True
@@ -1859,6 +1864,7 @@ class ShogiMainWindow(QMainWindow):
             match_title=f"{sente_name} vs {gote_name}",
             record_id=record_id,
             kif_header=KifHeader(sente_name=sente_name, gote_name=gote_name, handicap="平手"),
+            game_result=snap.result,
             is_external_kif=False,
         )
         return True
@@ -1876,6 +1882,7 @@ class ShogiMainWindow(QMainWindow):
         if resolved is ReviewReturnTarget.HISTORY:
             self.sync_history_state(preserve_view_state=True)
             self.view_stack.setCurrentWidget(self.history_view)
+            self.history_view.restore_scroll_position()
             self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
             return
         self.show_home_view()
@@ -2038,7 +2045,7 @@ class ShogiMainWindow(QMainWindow):
         return self._open_export_dialog(
             moves=self.review_view.moves,
             header=self.review_view.kif_header,
-            result=None,
+            result=self.review_view.game_result,
             comments=comments or None,
             default_filename="shogi_review.kif",
         )
