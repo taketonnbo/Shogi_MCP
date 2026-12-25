@@ -109,7 +109,7 @@ _END_WORDS: dict[str, GameEndReason | None] = {
 }
 
 _HEADER_RE = re.compile(r"^([^:：]+?)\s*[:：]\s*(.*)$")
-_MOVE_LINE_RE = re.compile(r"^\s*(\d+)\s+(同[　 ]*\S+|\S+)(?:\s+\(\s*([^)]*)\s*\))?\s*\+?\s*$")
+_MOVE_LINE_RE = re.compile(r"^\s*([0-9]+)\s+(同[　 ]*\S+|\S+)(?:\s+\(\s*([^)]*)\s*\))?\s*\+?\s*$")
 _MOVE_BODY_RE = re.compile(
     r"^(?:(同)\s*|([１-９1-9])([一二三四五六七八九１-９1-9]))"
     r"(成香|成桂|成銀|[歩香桂銀金角飛玉王と杏圭全馬龍竜])"
@@ -168,6 +168,7 @@ class KifRecord:
     result: GameResult | None
     final_position: Position
     source_encoding: str | None = None
+    header_comment: str | None = None
 
     @property
     def moves(self) -> tuple[Move, ...]:
@@ -257,7 +258,7 @@ def export_kif(
 ) -> str:
     """平手対局の手順を KIF v2.0 形式の文字列として書き出す."""
     hdr = header if header is not None else KifHeader()
-    if hdr.handicap.strip() and hdr.handicap.strip() != "平手":
+    if hdr.handicap.strip() != "平手":
         raise KifParseError(
             f"非対応の手合割です（平手のみ対応）: {hdr.handicap}",
             code="unsupported_handicap",
@@ -302,6 +303,17 @@ def export_kif(
 
     effective_result = result if result is not None else game.result
     if effective_result is not None:
+        if result is not None and result.reason in (
+            GameEndReason.CHECKMATE,
+            GameEndReason.RESIGNATION,
+        ):
+            expected_winner = game.position.turn.opponent
+            if result.winner is not expected_winner:
+                raise KifParseError(
+                    f"終局結果の勝者（{result.winner}）が手番整合"
+                    f"（期待勝者: {expected_winner}）と一致しません。",
+                    code="inconsistent_result",
+                )
         end_idx = len(moves) + 1
         end_word = _result_to_kif_end_word(effective_result)
         lines.append(f"{end_idx:4d} {end_word}")
@@ -416,6 +428,12 @@ def _resolve_move_from_body(
                 line_number=line_number,
                 code="invalid_drop_piece",
             )
+        if not piece_type.is_droppable:
+            raise KifParseError(
+                f"玉は持ち駒として打てません: {body!r}",
+                line_number=line_number,
+                code="invalid_drop_piece",
+            )
         return Move(to_square=to_sq, drop_piece=piece_type)
 
     promote = suffix == "成"
@@ -427,12 +445,32 @@ def _resolve_move_from_body(
                 line_number=line_number,
                 code="invalid_move_syntax",
             )
+        origin_piece = position.board.get(from_sq)
+        if origin_piece is None:
+            raise KifParseError(
+                f"移動元マス {from_sq.to_usi()} に駒が存在しません: {body!r}",
+                line_number=line_number,
+                code="no_piece",
+            )
+        if origin_piece.owner is not position.turn:
+            raise KifParseError(
+                f"移動元マス {from_sq.to_usi()} の駒は相手の駒です: {body!r}",
+                line_number=line_number,
+                code="not_own_piece",
+            )
+        if origin_piece.piece_type is not piece_type or origin_piece.promoted is not is_promoted:
+            raise KifParseError(
+                f"指定された駒名（{piece_kanji}）が移動元マス"
+                f" {from_sq.to_usi()} の実駒（{origin_piece.kanji}）と一致しません: {body!r}",
+                line_number=line_number,
+                code="piece_mismatch",
+            )
         return Move(to_square=to_sq, from_square=from_sq, promote=promote)
 
     # 移動元省略形式の互換解決: 盤上の同一所有者・駒種・成り状態から候補を絞る
     candidates: list[Move] = []
     for sq, piece in position.board.iter_pieces(position.turn):
-        if piece.piece_type is piece_type and piece.promoted is is_promoted:
+        if sq != to_sq and piece.piece_type is piece_type and piece.promoted is is_promoted:
             candidates.append(Move(to_square=to_sq, from_square=sq, promote=promote))
 
     legal_set = set(Game(position=position).legal_moves())
@@ -485,6 +523,8 @@ def parse_kif(source: str | bytes) -> KifRecord:
     comments: dict[int, list[str]] = {}
     entries_raw: list[tuple[int, Move, str, str | None]] = []
     in_moves = False
+    in_end_comments = False
+    end_comments: list[str] = []
     game = Game.new_game()
     prev_to: Square | None = None
     parsed_result: GameResult | None = None
@@ -496,8 +536,13 @@ def parse_kif(source: str | bytes) -> KifRecord:
         if stripped.startswith("#"):
             continue
         if stripped.startswith("*"):
-            _append_comment(comments, len(entries_raw), stripped[1:])
+            if in_end_comments:
+                end_comments.append(stripped[1:])
+            else:
+                _append_comment(comments, len(entries_raw), stripped[1:])
             continue
+        if in_end_comments:
+            break
         if stripped.startswith("変化：") or stripped.startswith("変化:"):
             # 変化手順はスコープ外のため本譜のみを採用して終了する
             break
@@ -538,7 +583,8 @@ def parse_kif(source: str | bytes) -> KifRecord:
                     parsed_result = GameResult(winner=winner, reason=end_reason)
                 else:
                     parsed_result = None
-                break
+                in_end_comments = True
+                continue
 
             if move_num != expected_num:
                 raise KifParseError(
@@ -572,7 +618,7 @@ def parse_kif(source: str | bytes) -> KifRecord:
                 key, value = header_match.group(1).strip(), header_match.group(2).strip()
                 if key == "手合割":
                     compact_val = value.replace("\u3000", "").replace(" ", "")
-                    if compact_val and compact_val != "平手":
+                    if compact_val != "平手":
                         raise KifParseError(
                             f"非対応の手合割です（平手のみ対応）: {value}",
                             line_number=line_no,
@@ -608,10 +654,24 @@ def parse_kif(source: str | bytes) -> KifRecord:
         for num, mv, text_body, elapsed in entries_raw
     )
     final_result = parsed_result if parsed_result is not None else game.result
+    if (
+        final_result is not None
+        and final_result.reason is GameEndReason.REPETITION
+        and end_comments
+    ):
+        joined_end = "\n".join(end_comments)
+        if "連続王手の千日手" in joined_end:
+            if "先手の勝ち" in joined_end:
+                final_result = GameResult(winner=Turn.SENTE, reason=GameEndReason.PERPETUAL_CHECK)
+            elif "後手の勝ち" in joined_end:
+                final_result = GameResult(winner=Turn.GOTE, reason=GameEndReason.PERPETUAL_CHECK)
+
+    header_comment = "\n".join(comments[0]) if 0 in comments else None
     return KifRecord(
         header=_build_header(raw_headers, extra_headers),
         entries=entries,
         result=final_result,
         final_position=game.position,
         source_encoding=encoding,
+        header_comment=header_comment,
     )
