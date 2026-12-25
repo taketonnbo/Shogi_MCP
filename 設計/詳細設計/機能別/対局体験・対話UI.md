@@ -256,5 +256,5 @@ sequenceDiagram
   - 通常対局・コーチングモード双方のアクションコンテナに `review_game_requested` / `export_kif_requested` シグナルへ接続されたボタン（`review_game_button` / `export_kif_button`、`coaching_review_game_button` / `coaching_export_kif_button`）を追加し、応答待ち中も常時クリック可能とする。
 - **`KifIoDialog` / `KifDropZone`（`src/shogi_mcp/gui/kif_io_dialog.py`）**:
   - `domain.kif` の `parse_kif()` / `export_kif()` / `export_kif_bytes()` のみに依存し、`application` 層・`main_window.py` と疎結合な共通モーダルとして実装する。ファイル選択ダイアログは `open_file_picker` / `save_file_picker` の DI 引数で差し替え可能とする。
-  - 読込モードは `load_from_bytes()` / `load_from_text()` / `load_from_path()` および `KifDropZone` の `file_dropped` シグナルを共通検証フローへ集約し、成功時のみ `import_add_only_button` / `import_and_review_button` を有効化して `import_confirmed(KifImportResult)` を発火する。
-  - 書出モードは `build_export_preview_text()` による抜粋プレビュー、`build_export_bytes()`、`export_to_path()` を提供し、保存成功時に `export_confirmed(KifExportResult)` を発火する。
+  - 読込モードは `load_from_bytes()` / `load_from_text()` / `load_from_path()` および `KifDropZone` の `file_dropped` シグナルを共通検証フローへ集約し、事前ガード（`is_file()` チェック・`MAX_KIF_FILE_BYTES=2 MiB` 上限・空入力／0 手かつ終局情報なしの空棋譜拒否）を通過し合法手検証に成功した場合のみ `import_add_only_button` / `import_and_review_button` を有効化して `import_confirmed(KifImportResult)` を発火する。
+  - 書出モードは `build_export_preview_text()`（先頭ヘッダー置換は 1 回のみ）による抜粋プレビュー・`export_kif_bytes()` による事前エンコード検査、`build_export_bytes()`、`export_to_path()` を提供し、保存成功時に `export_confirmed(KifExportResult)` を発火する。
