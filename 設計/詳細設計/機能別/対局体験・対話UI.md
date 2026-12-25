@@ -21,6 +21,14 @@ flowchart TD
     McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
     MainWin --> HomeView["HomeView<br/>(3ステップ・ウィザード：モード→相手/コーチ→手番・強さ・確認)"]
+    MainWin --> HistoryView["HistoryView<br/>(対局履歴一覧・フィルタ・検索・確認付き削除)"]
+    MainWin --> ReviewView["ReviewView<br/>(棋譜振り返り・比較矢印・質問応答)"]
+    ReviewView --> SummaryDlg["ReviewSummaryDialog<br/>(最大3局面まとめカルテ)"]
+    HistoryView --> Theme
+    ReviewView --> Board
+    ReviewView --> Captured
+    ReviewView --> Theme
+    SummaryDlg --> Theme
     MainWin --> CoachCtrl["CoachingUiController<br/>(コーチング状態同期・非ブロッキング操作調停)"]
     MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・プレビュー復帰バー・アクションバー・頻度UI)"]
     CoachCtrl --> CoachWidgets
@@ -258,3 +266,13 @@ sequenceDiagram
   - `domain.kif` の `parse_kif()` / `export_kif()` / `export_kif_bytes()` のみに依存し、`application` 層・`main_window.py` と疎結合な共通モーダルとして実装する。ファイル選択ダイアログは `open_file_picker` / `save_file_picker` の DI 引数で差し替え可能とする。
   - 読込モードは `load_from_bytes()` / `load_from_text()` / `load_from_path()` および `KifDropZone` の `file_dropped` シグナルを共通検証フローへ集約し、事前ガード（`is_file()` チェック・`MAX_KIF_FILE_BYTES=2 MiB` 上限・空入力／0 手かつ終局情報なしの空棋譜拒否）を通過し合法手検証に成功した場合のみ `import_add_only_button` / `import_and_review_button` を有効化して `import_confirmed(KifImportResult)` を発火する。
   - 書出モードは `build_export_preview_text()`（先頭ヘッダー置換は 1 回のみ）による抜粋プレビュー・`export_kif_bytes()` による事前エンコード検査、`build_export_bytes()`、`export_to_path()` を提供し、保存成功時に `export_confirmed(KifExportResult)` を発火する。
+
+---
+
+## 9. 対局履歴一覧・棋譜振り返り・まとめカルテおよび画面遷移統合（`history_view.py` / `review_view.py` / `review_summary_dialog.py` / `board_widget.py` / `bridge.py` / `main_window.py`）
+
+- **`GameSignalBridge.review_response_received`**: `GameEventKind.REVIEW_RESPONSE_RECEIVED` を `Qt.ConnectionType.QueuedConnection` で GUI メインスレッドへ安全転送する。
+- **`ShogiBoardWidget` 比較矢印・反転上書き**: 読み取り専用プレビュー表示中に `set_review_arrows(actual_arrow, recommended_arrow, visible=...)` / `clear_review_arrows()` / `set_review_arrows_visible()` および `set_review_flipped(flipped | None)` を提供する。`_draw_review_arrows()` は実戦手（`review-actual-arrow` 赤点線）とおすすめ手（`review-best-arrow` 青実線）を描画し、同一経路の場合は垂直オフセットを掛けて視認性を維持する。通常対局・コーチングの既存オーバーレイは非破壊とする。
+- **`HistoryView`（`src/shogi_mcp/gui/history_view.py`）**: `filter_history_entries()` 等の純粋ヘルパーにより勝敗・種別・検索を絞り込み、`set_entries(..., preserve_state=True)` と `save_scroll_position()` / `restore_scroll_position()` で振り返り往復時のフィルタ・検索・スクロール位置を維持する。削除時は `confirm_callback` で確認する。
+- **`ReviewView`（`src/shogi_mcp/gui/review_view.py`）＆ `ReviewSummaryDialog`（`src/shogi_mcp/gui/review_summary_dialog.py`）**: `ReviewReturnTarget`（`HOME` / `HISTORY` / `GAME_OVER`）で戻り先ボタン表示・遷移先を切り替え、`ReviewCacheStore` 互換照合と `ReviewAnalyzer.start_analysis()` 非同期実行（進捗・完了コールバックを `QueuedConnection` シグナルでメインスレッド転送）を行う。MCP 接続時は `question_sender`（`service.ask_review_question()`）で検証済み事実ペイロードを送り、`receive_agent_response()` で通常チャット履歴と分離表示する（未接続・失敗・タイムアウト時はオフライン定型応答）。
+- **`ShogiMainWindow` 統合・終了回収**: `QStackedWidget` に `history_view` / `review_view` を追加し、全導線（ホーム案 A・終局オーバーレイ感想保持往復・履歴一覧・`.kif` モーダル）を配線する。振り返り滞在中は `service.enter_review_mode()`、離脱時は `service.exit_review_mode()` を保証し、`closeEvent()` では `review_view.shutdown()` で解析ワーカーおよび所有エンジン子プロセスを確実に回収する。`main.py` は `FileMatchHistoryStore.reviews_dir` と一致する `ReviewCacheStore` を注入する。
