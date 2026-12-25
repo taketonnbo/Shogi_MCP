@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from shogi_mcp.application import (
+    REVIEW_FACT_ALLOWED_KEYS,
     AgentPersona,
     CandidateMove,
     CoachingEventType,
@@ -12,6 +13,8 @@ from shogi_mcp.application import (
     EngineAnalysisResult,
     GameSnapshot,
     HintStage,
+    ReviewQuestion,
+    ReviewResponse,
     StrengthLevel,
     SupportFrequency,
     TurnWaitOutcome,
@@ -121,9 +124,59 @@ _COACHING_EXPRESSION_DIRECTIVE = (
 )
 
 
+def _build_review_mode_roleplay_prefix(persona: AgentPersona) -> str:
+    """振り返りモード時の「味方の振り返り案内役（コーチ）」文脈ロールプレイ前置指示を合成する."""
+    return (
+        f"あなたは「{persona.display_name}」ですが、現在は振り返りモードのため、"
+        "対戦相手ではなく『一緒に棋譜を振り返る味方のコーチ』として振る舞ってください。"
+        "以下のキャラクター設定・一人称・口調・性格になりきって 1〜2 文で分かりやすく"
+        "解説・質問回答してください。"
+        f"{_COACH_IMMERSION_DIRECTIVE}"
+        "【固定原因ラベル非捏造】断定できない推測要因（『焦り』『油断』等）は絶対に付けず、"
+        "提供された検証済み事実（実戦手・推奨手・評価値差・短い読み筋・詰み有無）のみを"
+        "キャラクター自身の言葉へ噛み砕いて伝えてください。"
+        f" キャラクター設定: {persona.instruction_prompt}"
+    )
+
+
+def serialize_review_question(question: ReviewQuestion) -> dict[str, Any]:
+    """振り返り質問イベントを検証済み事実のみの JSON 互換辞書へ変換する (`CN-COACH-INV-008`)."""
+    raw = question.to_fact_payload()
+    return {k: v for k, v in raw.items() if k in REVIEW_FACT_ALLOWED_KEYS}
+
+
+def serialize_review_response(response: ReviewResponse) -> dict[str, str | int | None]:
+    """振り返り応答を MCP ツール返却向けの構造化辞書へ変換する."""
+    return {
+        "sender": Participant.AGENT.value,
+        "sender_ja": Participant.AGENT.display_ja,
+        "text": response.text,
+        "timestamp": response.timestamp.isoformat(),
+        "expression": response.expression.value if response.expression is not None else None,
+        "request_id": response.request_id,
+        "move_index": response.move_index,
+    }
+
+
 def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
     persona = snapshot.agent_persona
+    if snapshot.is_review_mode:
+        if not persona.has_roleplay_instruction:
+            return (
+                f"{_COACH_IMMERSION_DIRECTIVE}"
+                "【固定原因ラベル非捏造】検証済み事実データのみに基づき、"
+                "断定できない推測要因は付与しないでください。"
+                f" 【次に実行すべき操作】{base_action}"
+            )
+        review_prompt = _build_review_mode_roleplay_prefix(persona)
+        return (
+            "【キャラクター厳守・振り返りモード】"
+            "通常の AI 口調は使わず、`send_chat_message` の本文は必ず次の設定になりきって"
+            f"作成してください。{review_prompt} "
+            f"{_COACHING_EXPRESSION_DIRECTIVE} "
+            f"【次に実行すべき操作】{base_action}"
+        )
     if not persona.has_roleplay_instruction:
         if snapshot.is_coaching_mode:
             return f"{_COACH_IMMERSION_DIRECTIVE} 【次に実行すべき操作】{base_action}"
@@ -263,8 +316,31 @@ def _build_coaching_event_next_action(outcome: TurnWaitOutcome) -> str:
     )
 
 
+def _build_review_question_next_action(outcome: TurnWaitOutcome) -> str:
+    """`TurnWaitStatus.REVIEW_QUESTION` 返却時の次アクション案内を生成する."""
+    snapshot = outcome.snapshot
+    base = (
+        "振り返りモード中に人間から質問が届きました。"
+        "`review_question` に含まれる検証済み事実データ（対象手数・SFEN・実戦手・推奨手・"
+        "評価値差・短い読み筋・詰み有無）のみに基づき、固定の原因ラベルを捏造せず、"
+        "将棋エンジン・解析・評価値数値・松/竹/梅の読みといったメタ用語を一切口に出さず、"
+        "キャラクター自身の言葉で 1〜2 文の分かりやすい解説を `send_chat_message` で"
+        "送信してください。振り返り中のため `make_move` / `resign` は絶対に呼ばず、"
+        "送信直後に即座に `wait_for_turn` を再呼び出しして待機を継続してください。"
+    )
+    return _with_persona_directive(snapshot, base)
+
+
 def build_game_state_next_action(snapshot: GameSnapshot) -> str:
     """現在局面に応じたエージェントの次アクション案内を生成する."""
+    if snapshot.is_review_mode:
+        base = (
+            "現在は振り返りモードです。進行中対局や保存済み棋譜の保護のため、"
+            "`make_move` / `resign` は絶対に呼ばないでください（呼んでも安全拒否されます）。"
+            "MCP クライアント側へ返答して終了せず、即座に `wait_for_turn` を呼び出して"
+            "振り返り質問を待機してください。"
+        )
+        return _with_persona_directive(snapshot, base)
     if snapshot.is_coaching_mode:
         if snapshot.is_finished:
             base = _build_coaching_finished_next_action(snapshot)
@@ -313,6 +389,22 @@ def _build_wait_outcome_next_action(outcome: TurnWaitOutcome) -> str:
     status = outcome.status
     snapshot = outcome.snapshot
 
+    if status is TurnWaitStatus.REVIEW_QUESTION:
+        return _build_review_question_next_action(outcome)
+    if snapshot.is_review_mode:
+        if status is TurnWaitStatus.TIMEOUT:
+            return (
+                "振り返りモードは継続中です。MCP クライアント側へ返答して終了せず、"
+                "`make_move` / `resign` は呼ばずに即座に `wait_for_turn` を再呼び出しして"
+                "振り返り質問を待機してください。"
+            )
+        if status in (TurnWaitStatus.SERVER_SHUTDOWN, TurnWaitStatus.CANCELLED):
+            return "待機ループを終了してください。"
+        return _with_persona_directive(
+            snapshot,
+            "振り返りモード中です。`make_move` / `resign` は呼ばず、"
+            "即座に `wait_for_turn` を呼び出して振り返り質問を待機してください。",
+        )
     if snapshot.is_coaching_mode:
         if status is TurnWaitStatus.COACHING_EVENT:
             return _with_persona_directive(snapshot, _build_coaching_event_next_action(outcome))
@@ -506,15 +598,23 @@ def serialize_agent_persona(
     *,
     game_mode: GameMode = GameMode.NORMAL,
     strength_label_ja: str | None = None,
+    is_review_mode: bool = False,
 ) -> dict[str, Any] | None:
     """設定中 AI キャラクター情報を MCP ツール応答向け辞書へ変換する.
 
     標準（キャラクター指定なし）の場合は `None` を返し、キャラクター設定時は
     `id` / `name` / `roleplay_instruction` を含める。
-    コーチングモード時は「対戦相手」ではなく「味方のコーチ（セコンド）」向け文脈を合成する。
+    コーチングモード・振り返りモード時は「味方のコーチ」向け文脈を合成する。
     """
     if not persona.has_roleplay_instruction:
         return None
+    if is_review_mode:
+        return {
+            "id": persona.persona_id,
+            "name": persona.display_name,
+            "role": "coach",
+            "roleplay_instruction": _build_review_mode_roleplay_prefix(persona),
+        }
     if game_mode is GameMode.COACHING:
         return {
             "id": persona.persona_id,
@@ -649,7 +749,8 @@ def serialize_game_state(
     )
 
     is_agent_turn = (
-        (not snapshot.is_coaching_mode)
+        (not snapshot.is_review_mode)
+        and (not snapshot.is_coaching_mode)
         and (not snapshot.is_finished)
         and (snapshot.current_participant is Participant.AGENT)
     )
@@ -686,12 +787,15 @@ def serialize_game_state(
             snapshot.agent_persona,
             game_mode=snapshot.game_mode,
             strength_label_ja=snapshot.strength_level.label_ja,
+            is_review_mode=snapshot.is_review_mode,
         ),
         "strength_level": snapshot.strength_level.value,
         "strength_level_ja": snapshot.strength_level.label_ja,
         "strength_level_info": serialize_strength_level(snapshot.strength_level),
         "next_action": build_game_state_next_action(snapshot),
     }
+    if snapshot.is_review_mode:
+        payload["is_review_mode"] = True
     if snapshot.is_coaching_mode:
         payload["coaching_context"] = serialize_coaching_context(snapshot)
     return payload
@@ -765,6 +869,7 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
             snapshot.agent_persona,
             game_mode=snapshot.game_mode,
             strength_label_ja=snapshot.strength_level.label_ja,
+            is_review_mode=snapshot.is_review_mode,
         ),
         "strength_level": snapshot.strength_level.value,
         "strength_level_ja": snapshot.strength_level.label_ja,
@@ -785,6 +890,13 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
         payload["coaching_payload"] = _sanitize_coaching_payload(
             outcome.coaching_event_type,
             outcome.coaching_payload,
+        )
+    if outcome.status is TurnWaitStatus.REVIEW_QUESTION or outcome.review_question is not None:
+        payload["review_mode"] = True
+        payload["review_question"] = (
+            serialize_review_question(outcome.review_question)
+            if outcome.review_question is not None
+            else None
         )
     if snapshot.is_coaching_mode and snapshot.is_finished and snapshot.coaching_state is not None:
         payload["coaching_stats"] = snapshot.coaching_state.coaching_stats.to_dict()
