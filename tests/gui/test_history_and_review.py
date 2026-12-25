@@ -753,3 +753,348 @@ def test_review_mcp_question_response_and_cache_and_shutdown(
         analyzer.shutdown()
         service.shutdown()
         qapp.setStyleSheet(prev)
+
+
+def test_review_pre_move_board_matches_comparison_arrows(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """High-1 回帰: 比較矢印 ON 時は着手直前局面を表示し移動元駒が存在すること."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, _store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        from shogi_mcp.domain import Square
+
+        moves = (Move.from_usi("7g7f"), Move.from_usi("3c3d"))
+        item1 = MoveReviewItem(
+            move_index=1,
+            turn=Turn.SENTE,
+            played_move_usi="7g7f",
+            played_move_ja="７六歩",
+            recommended_move_usi="7g7e",
+            recommended_move_ja="７五歩",
+            score_before_cp=20,
+            score_after_cp=0,
+            score_drop_cp=20,
+            is_mated_after=False,
+            mate_in_plies=None,
+            missed_winning_mate=False,
+            verdict=MoveReviewVerdict.QUESTION,
+            actual_arrow=BoardArrow(
+                from_square=Square.from_usi("7g"),
+                to_square=Square.from_usi("7f"),
+                role=OverlayRole.DANGER,
+                dashed=True,
+            ),
+            recommended_arrow=BoardArrow(
+                from_square=Square.from_usi("7g"),
+                to_square=Square.from_usi("7e"),
+                role=OverlayRole.OFFENSE,
+                dashed=False,
+            ),
+            summary_ja="1手目 ７六歩",
+            offline_commentary_ja="同じ駒の別マス比較テスト",
+        )
+        review_res = GameReviewResult(
+            target_turn=Turn.SENTE,
+            moves_sha256="pre",
+            total_moves=len(moves),
+            items=(item1,),
+            focus_points=(item1,),
+            completed=True,
+        )
+        rv = window.review_view
+        rv.load_game(
+            moves=moves,
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HISTORY,
+            match_title="比較整合テスト",
+            precomputed_result=review_res,
+            auto_analyze=False,
+        )
+        rv.go_to_move(1)
+        assert rv.is_showing_pre_move_position
+        # 比較矢印 ON 時は着手直前局面: 7g に先手の歩が存在し、7f は空マス
+        assert rv.board_widget.piece_at(Square.from_usi("7g")) is not None
+        assert rv.board_widget.piece_at(Square.from_usi("7f")) is None
+
+        # 比較矢印 OFF 時は着手後局面: 7g が空マスになり、7f に歩が移動済み
+        rv.set_compare_arrows_enabled(False)
+        assert not rv.is_showing_pre_move_position
+        assert rv.board_widget.piece_at(Square.from_usi("7g")) is None
+        assert rv.board_widget.piece_at(Square.from_usi("7f")) is not None
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_drop_arrows_share_direction_and_render(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """High-2 回帰: 同一打ち手で上下逆向きに分離せず共通方向で描画されること."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, _store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        from shogi_mcp.domain import PieceType, Square, create_initial_position
+
+        bw = window.review_view.board_widget
+        bw.resize(520, 560)
+        bw.set_preview_position(create_initial_position())
+
+        actual_drop = BoardArrow(
+            from_square=None,
+            to_square=Square.from_usi("5e"),
+            role=OverlayRole.DANGER,
+            drop_piece=PieceType.PAWN,
+            dashed=True,
+        )
+        best_same_drop = BoardArrow(
+            from_square=None,
+            to_square=Square.from_usi("5e"),
+            role=OverlayRole.OFFENSE,
+            drop_piece=PieceType.PAWN,
+            dashed=False,
+        )
+        # role が異なっても打ち手の始点・終点方向が完全一致する
+        assert bw.review_arrow_endpoints(actual_drop) == bw.review_arrow_endpoints(best_same_drop)
+
+        bw.set_review_arrows(actual_arrow=actual_drop, recommended_arrow=best_same_drop)
+        pix = QPixmap(bw.size())
+        painter = QPainter(pix)
+        bw.render(painter, pix.rect().topLeft())
+        painter.end()
+
+        # 別の打ち手同士でも共通方向で描画可能（クラッシュしない）
+        other_drop = BoardArrow(
+            from_square=None,
+            to_square=Square.from_usi("4d"),
+            role=OverlayRole.OFFENSE,
+            drop_piece=PieceType.SILVER,
+            dashed=False,
+        )
+        bw.set_review_arrows(actual_arrow=actual_drop, recommended_arrow=other_drop)
+        painter2 = QPainter(pix)
+        bw.render(painter2, pix.rect().topLeft())
+        painter2.end()
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_ignores_stale_delayed_mcp_responses(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """Medium-1 回帰: タイムアウト後・手数移動後・別棋譜切替後の遅延応答を破棄する."""
+    from shogi_mcp.application import ReviewResponse
+
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="TestCoach",
+        active_session_count=1,
+    )
+    window, service, _store, _engine = _create_window(tmp_path, mcp_info=connected_info)
+    qtbot.addWidget(window)
+    try:
+        sample = _sample_moves()
+        precomputed = _build_precomputed_review(sample)
+        rv = window.review_view
+        service.enter_review_mode()
+        rv.load_game(
+            moves=sample,
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HISTORY,
+            match_title="遅延応答テスト",
+            precomputed_result=precomputed,
+            auto_analyze=False,
+        )
+        rv.go_to_move(1)
+
+        # 1. 質問送信 → タイムアウト → 古い ID の遅延応答が届いてもオフライン回答を維持
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
+            Qt.MouseButton.LeftButton,
+        )
+        timed_out_id = rv._pending_question_request_id
+        assert timed_out_id
+        rv._on_question_timeout()
+        offline_text = rv.commentary_label.text()
+        rv.receive_agent_response(
+            ReviewResponse(
+                request_id=timed_out_id,
+                text="古いタイムアウト後応答",
+                timestamp=datetime.now(UTC),
+                move_index=1,
+            )
+        )
+        assert rv.commentary_label.text() == offline_text
+        assert "古いタイムアウト後応答" not in rv.commentary_label.text()
+
+        # 2. 質問送信 → 手数移動 → 古い ID の遅延応答・空 ID 応答が届いても上書きしない
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.ACTUAL_CONTINUATION],
+            Qt.MouseButton.LeftButton,
+        )
+        moved_id = rv._pending_question_request_id
+        assert moved_id
+        rv.go_to_move(3)
+        move3_text = rv.commentary_label.text()
+        rv.receive_agent_response(
+            ReviewResponse(
+                request_id=moved_id,
+                text="別手数の遅延応答",
+                timestamp=datetime.now(UTC),
+                move_index=1,
+            )
+        )
+        rv.receive_agent_response(
+            ReviewResponse(
+                request_id="",
+                text="IDなしの不要応答",
+                timestamp=datetime.now(UTC),
+            )
+        )
+        assert rv.commentary_label.text() == move3_text
+
+        # 3. 質問送信 → 別棋譜切替 → 古い ID の遅延応答が届いても上書きしない
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.OTHER_CANDIDATES],
+            Qt.MouseButton.LeftButton,
+        )
+        switched_id = rv._pending_question_request_id
+        assert switched_id
+        rv.load_game(
+            moves=sample[:2],
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HISTORY,
+            match_title="切替後棋譜",
+            auto_analyze=False,
+        )
+        fresh_text = rv.commentary_label.text()
+        rv.receive_agent_response(
+            ReviewResponse(
+                request_id=switched_id,
+                text="旧棋譜の遅延応答",
+                timestamp=datetime.now(UTC),
+                move_index=3,
+            )
+        )
+        assert rv.commentary_label.text() == fresh_text
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_export_kif_from_review_preserves_game_result(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """Medium-2 回帰: 振り返り画面からの .kif 書出で終局結果が欠落しないこと."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        ids = _seed_history(store)
+        window.sync_history_state()
+        window.show()
+
+        # 経路 A: 終局手（投了）を含む保存済み .kif から振り返り画面 → 書出プレビュー
+        assert window.open_review_for_record(
+            ids[-1],
+            return_target=ReviewReturnTarget.HISTORY,
+        )
+        dlg_from_record = window.open_export_kif_for_review()
+        assert dlg_from_record is not None
+        assert "投了" in dlg_from_record.export_preview_edit.toPlainText()
+        dlg_from_record.reject()
+
+        # 経路 B: 終局オーバーレイから振り返り画面 → 書出プレビュー
+        service.start_new_game(human_turn=Turn.SENTE, force=True)
+        service.apply_move(Participant.HUMAN, Move.from_usi("7g7f"))
+        service.apply_move(Participant.AGENT, Move.from_usi("3c3d"))
+        service.resign(Participant.HUMAN)
+        QApplication.processEvents()
+        window.show_game_view()
+        assert window.open_review_for_current_game()
+        dlg_from_game = window.open_export_kif_for_review()
+        assert dlg_from_game is not None
+        assert "投了" in dlg_from_game.export_preview_edit.toPlainText()
+        dlg_from_game.reject()
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_history_view_restores_saved_scroll_value_after_hide(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """Low-1 回帰: 非表示中のスクロールバー値 0 でも保存済みスクロール位置を復元すること."""
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        # スクロールが発生するよう十分な件数を登録
+        for i in range(18):
+            kif = (
+                export_kif(
+                    (Move.from_usi("7g7f"), Move.from_usi("3c3d")),
+                    result=GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION),
+                )
+                .replace("先手：先手", f"先手：テスト{i}")
+                .replace("後手：後手", "後手：相手")
+            )
+            store.save_record(
+                kif_text=kif,
+                source=MatchHistorySource.NORMAL,
+                played_at=datetime(2026, 12, 1, 0, i, tzinfo=UTC),
+                human_turn=Turn.SENTE,
+                allow_duplicate=True,
+            )
+        window.resize(960, 480)
+        window.show()
+        window.show_history_view(preserve_state=False)
+        QApplication.processEvents()
+
+        sb = window.history_view.list_scroll.verticalScrollBar()
+        assert sb.maximum() > 0
+        target_scroll = min(150, sb.maximum())
+        sb.setValue(target_scroll)
+        saved = window.history_view.save_scroll_position()
+        assert saved == target_scroll
+
+        # 非表示中のレイアウト変化で値が一時的に 0 に落ちたケースを模擬
+        sb.setValue(0)
+        window.history_view.set_entries(service.list_history_entries(), preserve_state=True)
+        QApplication.processEvents()
+        assert sb.value() == target_scroll
+
+        # リセット時は保存値も 0 にクリアされること
+        window.history_view.reset_filters()
+        assert window.history_view._saved_scroll_value == 0
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
