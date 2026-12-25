@@ -74,22 +74,6 @@
       "related_specs": []
     },
     {
-      "name": "application-review-analyzer",
-      "code_patterns": [
-        "src/shogi_mcp/application/review.py",
-        "src/shogi_mcp/application/review_models.py",
-        "src/shogi_mcp/application/review_diagnosis.py",
-        "src/shogi_mcp/application/review_analyzer.py",
-        "src/shogi_mcp/application/review_cache.py"
-      ],
-      "primary_specs": [
-        "設計/基本設計/ユースケース/対局進行・対話管理.md"
-      ],
-      "related_specs": [
-        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
-      ]
-    },
-    {
       "name": "application-game-service",
       "code_patterns": [
         "src/shogi_mcp/application/**"
@@ -112,23 +96,6 @@
       ],
       "related_specs": [
         "設計/基本設計/ユースケース/対局進行・対話管理.md"
-      ]
-    },
-    {
-      "name": "gui-history-and-review",
-      "code_patterns": [
-        "src/shogi_mcp/gui/history_view.py",
-        "src/shogi_mcp/gui/review_view.py",
-        "src/shogi_mcp/gui/review_summary_dialog.py"
-      ],
-      "primary_specs": [
-        "設計/基本設計/機能仕様/対局体験・対話UI.md",
-        "設計/基本設計/画面設計/対局メイン画面/対局メイン画面UI仕様書.md",
-        "設計/詳細設計/機能別/対局体験・対話UI.md",
-        "設計/基本設計/デザインシステム/テーマ・トークン設計書.md"
-      ],
-      "related_specs": [
-        "設計/詳細設計/アーキテクチャ/全体アーキテクチャ設計書.md"
       ]
     },
     {
