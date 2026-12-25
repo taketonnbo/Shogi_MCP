@@ -65,7 +65,11 @@
     {
       "name": "application-review-analyzer",
       "code_patterns": [
-        "src/shogi_mcp/application/review.py"
+        "src/shogi_mcp/application/review.py",
+        "src/shogi_mcp/application/review_models.py",
+        "src/shogi_mcp/application/review_diagnosis.py",
+        "src/shogi_mcp/application/review_analyzer.py",
+        "src/shogi_mcp/application/review_cache.py"
       ],
       "primary_specs": [
         "設計/基本設計/ユースケース/対局進行・対話管理.md"
