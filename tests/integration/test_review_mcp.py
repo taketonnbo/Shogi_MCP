@@ -391,3 +391,114 @@ def test_review_payload_never_contains_fixed_cause_labels_or_outside_review_mode
             assert label not in serialized_text
     finally:
         svc.shutdown()
+
+
+def test_review_question_fifo_binding_prevents_overwrite_on_consecutive_wait() -> None:
+    """連続質問・再待機時でもアクティブ質問 FIFO により Q1→Q2 へ正確に紐付けられる."""
+    item1 = _make_sample_review_item()
+    item2 = MoveReviewItem(
+        move_index=21,
+        turn=Turn.SENTE,
+        played_move_usi="8h2b+",
+        played_move_ja="２二角成",
+        recommended_move_usi="7g7f",
+        recommended_move_ja="７六歩",
+        score_before_cp=50,
+        score_after_cp=-180,
+        score_drop_cp=230,
+        is_mated_after=False,
+        mate_in_plies=None,
+        missed_winning_mate=False,
+        verdict=MoveReviewVerdict.QUESTION,
+        summary_ja="21手目 ２二角成：評価値差 -230点相当（やや疑問）",
+        offline_commentary_ja="21手目 ２二角成：評価値差 -230点相当（やや疑問）。",
+        analysis_available=True,
+    )
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE, auto_start_bot=False)
+    try:
+        sfen = svc.get_snapshot().sfen
+        svc.enter_review_mode()
+        q1 = svc.ask_review_question(item1, sfen=sfen, question_text="1問目の質問")
+        q2 = svc.ask_review_question(item2, sfen=sfen, question_text="2問目の質問")
+
+        # 応答前に Q1・Q2 を連続 pop しても上書きされない
+        out1 = svc.wait_for_agent_turn(timeout=1.0)
+        out2 = svc.wait_for_agent_turn(timeout=1.0)
+        assert out1.status is TurnWaitStatus.REVIEW_QUESTION
+        assert out2.status is TurnWaitStatus.REVIEW_QUESTION
+        assert out1.review_question is not None
+        assert out2.review_question is not None
+        assert out1.review_question.request_id == q1.request_id
+        assert out2.review_question.request_id == q2.request_id
+
+        _, r1 = svc.send_agent_mcp_message("1問目の回答")
+        _, r2 = svc.send_agent_mcp_message("2問目の回答")
+        _, r3 = svc.send_agent_mcp_message("追加コメント")
+        assert r1 is not None and r1.request_id == q1.request_id and r1.move_index == 15
+        assert r2 is not None and r2.request_id == q2.request_id and r2.move_index == 21
+        assert r3 is not None and r3.request_id == "" and r3.move_index is None
+    finally:
+        svc.shutdown()
+
+
+def test_start_new_game_exits_review_mode_and_aligns_wait_reason() -> None:
+    """振り返りモード中の start_new_game() で振り返り状態が解除され reason/next_action が整合."""
+    svc = GameApplicationService(
+        initial_human_turn=Turn.GOTE,
+        initial_persona=get_preset_persona(PERSONA_ID_ALICE),
+        auto_start_bot=False,
+    )
+    server = _start_mcp(svc)
+    try:
+
+        async def _scenario() -> None:
+            async with (
+                streamable_http_client(server.endpoint_url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                svc.enter_review_mode()
+
+                # invalid_parameter 時もトップレベル agent_persona が coach 文脈で一致する
+                invalid_res = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": -1})
+                )
+                assert invalid_res["status"] == "invalid_parameter"
+                assert invalid_res["agent_persona"]["role"] == "coach"
+                assert invalid_res["game_state"]["agent_persona"]["role"] == "coach"
+
+                # 振り返り中に新規対局を開始すると _review_mode_active は安全解除される
+                def _restart_later() -> None:
+                    threading.Event().wait(0.08)
+                    svc.start_new_game(human_turn=Turn.GOTE, force=True)
+
+                restarter = threading.Thread(target=_restart_later, daemon=True)
+                restarter.start()
+                restarted = _extract_payload(
+                    await session.call_tool("wait_for_turn", {"timeout_sec": 5.0})
+                )
+                restarter.join(timeout=2.0)
+
+                assert restarted["status"] == TurnWaitStatus.GAME_RESTARTED.value
+                assert svc.is_review_mode_active() is False
+                assert "is_review_mode" not in restarted["game_state"]
+                assert restarted["game_state"]["is_agent_turn"] is True
+                assert "make_move" in restarted["reason"]
+                assert "make_move" in restarted["next_action"]
+
+        asyncio.run(_scenario())
+    finally:
+        server.stop()
+        svc.shutdown()
+
+
+def test_review_question_rejects_blank_question_text() -> None:
+    """ReviewQuestion 直接生成時に空白のみの question_text を拒否する."""
+    with pytest.raises(ValueError, match="question_text"):
+        ReviewQuestion(
+            move_index=1,
+            sfen="lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+            played_move_usi="7g7f",
+            played_move_ja="７六歩",
+            question_text="   ",
+        )
