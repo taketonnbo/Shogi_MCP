@@ -33,9 +33,11 @@ from shogi_mcp.gui import (
     LatestMatchSummary,
     McpConnectionInfo,
     build_app_stylesheet,
+    build_export_preview_text,
     format_history_count_badge,
     review_badge_tokens,
 )
+from shogi_mcp.gui.kif_io_dialog import MAX_KIF_FILE_BYTES
 
 _SAMPLE_UTF8_KIF = """#KIF version=2.0 encoding=UTF-8
 手合割：平手
@@ -443,6 +445,41 @@ def test_kif_io_dialog_import_error_cases(qtbot: Any, tmp_path: Path) -> None:
     assert dlg.error_card.isVisible()
     assert "開けませんでした" in dlg.error_detail_label.text()
 
+    # 5. 空ファイル（0 バイト / 空白のみ）・0 手空棋譜
+    for empty_bytes in (b"", b"   \r\n\t  "):
+        assert dlg.load_from_bytes(empty_bytes, source_name="empty.kif") is False
+        assert dlg.error_card.isVisible()
+        assert not dlg.preview_card.isVisible()
+        assert not dlg.import_add_only_button.isEnabled()
+        assert not dlg.import_and_review_button.isEnabled()
+        assert "空" in dlg.error_detail_label.text()
+
+    for empty_text in ("", "  \n  "):
+        assert dlg.load_from_text(empty_text, source_name="empty.kif") is False
+        assert dlg.error_card.isVisible()
+        assert "空" in dlg.error_detail_label.text()
+
+    header_only = "#KIF version=2.0 encoding=UTF-8\n手合割：平手\n先手：A\n後手：B\n"
+    assert dlg.load_from_text(header_only, source_name="zero_moves.kif") is False
+    assert dlg.error_card.isVisible()
+    assert "指し手" in dlg.error_detail_label.text()
+    assert not dlg.import_add_only_button.isEnabled()
+
+    # 6. ディレクトリ（非ファイル）およびサイズ上限超過の拒否
+    subdir = tmp_path / "folder.kif"
+    subdir.mkdir()
+    assert dlg.load_from_path(subdir) is False
+    assert dlg.error_card.isVisible()
+    assert "非通常ファイル" in dlg.error_detail_label.text()
+
+    oversized = tmp_path / "oversized.kif"
+    with oversized.open("wb") as fp:
+        fp.seek(MAX_KIF_FILE_BYTES)
+        fp.write(b"a")
+    assert dlg.load_from_path(oversized) is False
+    assert dlg.error_card.isVisible()
+    assert "サイズが大きすぎます" in dlg.error_detail_label.text()
+
 
 def test_kif_io_dialog_export_options_preview_and_roundtrip(qtbot: Any, tmp_path: Path) -> None:
     """書出モーダル: 文字コード切替・コメント行有無・抜粋プレビュー・保存往復整合."""
@@ -508,7 +545,7 @@ def test_kif_io_dialog_export_options_preview_and_roundtrip(qtbot: Any, tmp_path
     assert parsed_sjis.header_comment == "序盤の振り返りメモ"
     assert parsed_sjis.entries[0].comment == "角道を開けた好手"
 
-    # Shift-JIS で表現できない絵文字コメントはエラーカード表示で安全に失敗
+    # Shift-JIS で表現できない絵文字コメントはプレビュー時点で検知・無効化される
     dlg3 = KifIoDialog(
         mode=KIF_DIALOG_MODE_EXPORT,
         export_moves=_sample_moves(),
@@ -517,8 +554,28 @@ def test_kif_io_dialog_export_options_preview_and_roundtrip(qtbot: Any, tmp_path
     )
     qtbot.addWidget(dlg3)
     dlg3.show()
+    assert not dlg3.export_error_card.isVisible()
+    assert dlg3.export_save_button.isEnabled()
+
     dlg3.export_sjis_radio.setChecked(True)
-    assert dlg3.export_to_path(tmp_path / "fail_sjis.kif") is False
     assert dlg3.export_error_card.isVisible()
+    assert not dlg3.export_save_button.isEnabled()
+    assert dlg3.export_to_path(tmp_path / "fail_sjis.kif") is False
     assert not (tmp_path / "fail_sjis.kif").exists()
+
+    # コメント出力 OFF または UTF-8 復帰でエラー解消・ボタン再有効化
+    dlg3.export_utf8_radio.setChecked(True)
+    assert not dlg3.export_error_card.isVisible()
+    assert dlg3.export_save_button.isEnabled()
+
+    # ヘッダー文字コード置換は先頭 1 回のみに限定される（コメント内文字列を誤置換しない）
+    preview_once = build_export_preview_text(
+        _sample_moves(),
+        header=header,
+        comments={1: "参照: #KIF version=2.0 encoding=UTF-8"},
+        encoding="cp932",
+    )
+    lines_once = preview_once.splitlines()
+    assert lines_once[0] == "#KIF version=2.0 encoding=Shift_JIS"
+    assert any(line == "*参照: #KIF version=2.0 encoding=UTF-8" for line in lines_once)
     assert isinstance(dlg3.cancel_button, QPushButton)
