@@ -34,10 +34,18 @@ from shogi_mcp.application import (
     EngineSettingsStore,
     GameApplicationService,
     GameSnapshot,
+    MatchHistorySource,
+    MoveReviewItem,
     PersonaSettings,
     PersonaSettingsStore,
+    ReviewAnalyzer,
+    ReviewCacheStore,
+    ReviewQuestion,
+    ReviewQuestionKind,
+    ReviewResponse,
     StrengthLevel,
     SupportFrequency,
+    compute_moves_sha256,
     get_post_game_fallback_comment,
 )
 from shogi_mcp.domain import (
@@ -45,6 +53,8 @@ from shogi_mcp.domain import (
     ChatMessage,
     GameMode,
     GameResult,
+    KifHeader,
+    KifParseError,
     Move,
     Participant,
     PersonaExpression,
@@ -55,8 +65,10 @@ from shogi_mcp.domain import (
     format_move_ja,
     is_in_check,
     normalize_expression,
+    parse_kif,
     reconstruct_position_at,
 )
+from shogi_mcp.engine import UsiEngineClient
 from shogi_mcp.gui.audio_manager import (
     BGM_TRACK_HOME,
     BGM_TRACK_MATCH_CLIMAX,
@@ -93,7 +105,18 @@ from shogi_mcp.gui.coaching_widgets import (
     PreviewReturnBar,
 )
 from shogi_mcp.gui.game_over_overlay import GameOverOverlay, next_bot_strength_level
-from shogi_mcp.gui.home_view import HomeStartConfig, HomeView
+from shogi_mcp.gui.history_view import (
+    HistoryView,
+    format_history_match_title,
+    format_latest_match_summary_text,
+)
+from shogi_mcp.gui.home_view import HomeStartConfig, HomeView, LatestMatchSummary
+from shogi_mcp.gui.kif_io_dialog import (
+    KIF_DIALOG_MODE_EXPORT,
+    KIF_DIALOG_MODE_IMPORT,
+    KifImportResult,
+    KifIoDialog,
+)
 from shogi_mcp.gui.mcp_connection_dialog import McpConnectionDialog
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
@@ -103,6 +126,7 @@ from shogi_mcp.gui.mcp_status_widget import (
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
+from shogi_mcp.gui.review_view import ReviewReturnTarget, ReviewView
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.voice_controller import VoiceController
 
@@ -168,6 +192,10 @@ class ShogiMainWindow(QMainWindow):
         promotion_chooser: PromotionChooser | None = None,
         new_game_chooser: NewGameChooser | None = None,
         confirm_callback: ConfirmCallback | None = None,
+        review_analyzer: ReviewAnalyzer | None = None,
+        review_cache_store: ReviewCacheStore | None = None,
+        open_file_picker: Callable[[QWidget], str] | None = None,
+        save_file_picker: Callable[[QWidget, str], str] | None = None,
         on_close: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -201,6 +229,15 @@ class ShogiMainWindow(QMainWindow):
         self._last_synced_bot_strength: StrengthLevel | None = None
         self._custom_new_game_chooser: NewGameChooser | None = new_game_chooser
         self._confirm: ConfirmCallback = confirm_callback or _default_confirm
+        self._open_file_picker = open_file_picker
+        self._save_file_picker = save_file_picker
+        self._review_cache_store = (
+            review_cache_store if review_cache_store is not None else ReviewCacheStore()
+        )
+        self._owns_review_analyzer = review_analyzer is None
+        self._review_analyzer: ReviewAnalyzer = (
+            review_analyzer if review_analyzer is not None else ReviewAnalyzer(UsiEngineClient())
+        )
         self._on_close = on_close
         self._closed_once = False
         self._current_game_id: int | None = None
@@ -264,6 +301,8 @@ class ShogiMainWindow(QMainWindow):
         self.home_view.open_mcp_settings_requested.connect(self.open_mcp_connection_dialog)
         self.home_view.open_audio_settings_requested.connect(self.open_audio_settings_dialog)
         self.home_view.toggle_mute_requested.connect(self.toggle_quick_mute)
+        self.home_view.open_history_requested.connect(lambda: self.show_history_view())
+        self.home_view.review_latest_requested.connect(self.review_latest_history)
         self.home_view.start_game_config_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
@@ -480,6 +519,8 @@ class ShogiMainWindow(QMainWindow):
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
         self.game_over_overlay.dismiss_requested.connect(self._on_overlay_dismissed)
         self.game_over_overlay.home_requested.connect(self.show_home_view)
+        self.game_over_overlay.review_game_requested.connect(self.open_review_for_current_game)
+        self.game_over_overlay.export_kif_requested.connect(self.open_export_kif_for_current_game)
         self.game_over_overlay.replay_voice_requested.connect(
             self._on_review_voice_replay_requested
         )
@@ -504,6 +545,37 @@ class ShogiMainWindow(QMainWindow):
         self._audio_manager.voice_finished.connect(self._on_voice_playback_finished)
 
         self.view_stack.addWidget(self.game_view)
+
+        # Page 2: 対局履歴一覧画面
+        self.history_view = HistoryView(
+            confirm_callback=self._confirm,
+            parent=self.view_stack,
+        )
+        self.history_view.back_to_home_requested.connect(self.show_home_view)
+        self.history_view.import_kif_requested.connect(self.open_import_kif_dialog)
+        self.history_view.review_requested.connect(
+            lambda record_id: self.open_review_for_record(
+                record_id,
+                return_target=ReviewReturnTarget.HISTORY,
+            )
+        )
+        self.history_view.export_kif_requested.connect(self.open_export_kif_for_record)
+        self.history_view.delete_requested.connect(self._on_history_delete_requested)
+        self.view_stack.addWidget(self.history_view)
+
+        # Page 3: 棋譜振り返り・アドバイス画面
+        self.review_view = ReviewView(
+            review_analyzer=self._review_analyzer,
+            review_cache_store=self._review_cache_store,
+            owns_analyzer=self._owns_review_analyzer,
+            question_sender=self._send_review_question,
+            is_agent_connected=self._is_ai_connected,
+            parent=self.view_stack,
+        )
+        self.review_view.return_requested.connect(self._on_review_return_requested)
+        self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
+        self.view_stack.addWidget(self.review_view)
+
         self.view_stack.setCurrentWidget(self.home_view)
 
         # コーチング UI コントローラ（状態同期・非ブロッキング操作調停）
@@ -566,9 +638,11 @@ class ShogiMainWindow(QMainWindow):
         self._bridge.hint_updated.connect(self._on_hint_updated)
         self._bridge.support_frequency_changed.connect(self._on_support_frequency_changed)
         self._bridge.move_undone.connect(self._on_move_undone)
+        self._bridge.review_response_received.connect(self._on_review_response_received)
 
-        # 初期状態を描画し、ホーム画面 BGM とミュート表示を同期
+        # 初期状態を描画し、ホーム画面 BGM・ミュート表示・履歴件数を同期
         self._sync_audio_mute_buttons()
+        self.sync_history_state(preserve_view_state=False)
         self._apply_snapshot(initial_snapshot)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=0)
         # 初期表示の描画完了後にバックグラウンドで TTS ウォームアップを開始（非ブロッキング）
@@ -740,7 +814,7 @@ class ShogiMainWindow(QMainWindow):
 
     def _resolve_scene_bgm(self, snapshot: GameSnapshot | None = None) -> tuple[str, bool]:
         """現在の画面・対局状態から再生すべき `(track_id, loop)` を決定する (CN-AUD-001)."""
-        if self.is_home_view_active:
+        if self.is_home_view_active or self.is_history_view_active or self.is_review_view_active:
             return (BGM_TRACK_HOME, True)
         snap = snapshot if snapshot is not None else self._current_snapshot
         if snap is None:
@@ -1587,6 +1661,16 @@ class ShogiMainWindow(QMainWindow):
         return self.view_stack.currentWidget() is self.game_view
 
     @property
+    def is_history_view_active(self) -> bool:
+        """現在対局履歴一覧画面を表示中であれば True を返す."""
+        return self.view_stack.currentWidget() is self.history_view
+
+    @property
+    def is_review_view_active(self) -> bool:
+        """現在棋譜振り返り画面を表示中であれば True を返す."""
+        return self.view_stack.currentWidget() is self.review_view
+
+    @property
     def mcp_connection_info(self) -> McpConnectionInfo | None:
         """現在保持している最新の MCP 接続情報を返す."""
         return self._mcp_info
@@ -1598,8 +1682,33 @@ class ShogiMainWindow(QMainWindow):
             return self._mcp_dialog
         return None
 
+    def _leave_review_view_if_active(self) -> None:
+        """振り返り画面から離脱する際に解析中断・タイマー停止・モード解除を確実に実行する."""
+        self.review_view.stop_auto_play()
+        self.review_view.cancel_analysis()
+        if self._service.is_review_mode_active():
+            self._service.exit_review_mode()
+
+    def sync_history_state(self, *, preserve_view_state: bool = True) -> None:
+        """対局履歴ストアの最新状態をホーム画面案 A と履歴一覧画面へ同期する."""
+        entries = self._service.list_history_entries()
+        latest_summary: LatestMatchSummary | None = None
+        if entries:
+            latest = entries[0]
+            latest_summary = LatestMatchSummary(
+                summary_text=format_latest_match_summary_text(latest),
+                is_external_kif=(latest.source is MatchHistorySource.KIF_IMPORT),
+                match_id=latest.record_id,
+            )
+        self.home_view.set_history_state(
+            history_count=len(entries),
+            latest_match=latest_summary,
+        )
+        self.history_view.set_entries(entries, preserve_state=preserve_view_state)
+
     def show_home_view(self) -> None:
         """ホーム画面へ切り替える（進行中対局の状態は破棄しない）."""
+        self._leave_review_view_if_active()
         self.set_board_preview_position(None)
         self.check_cutin_overlay.dismiss()
         if (
@@ -1617,6 +1726,7 @@ class ShogiMainWindow(QMainWindow):
             self.game_over_overlay.set_review_text(fallback_text)
         self._reset_post_game_review_state()
         self._voice_controller.cancel()
+        self.sync_history_state(preserve_view_state=True)
         self._sync_home_resume_state()
         self.home_view.go_to_step(0, reset_progress=True)
         self.view_stack.setCurrentWidget(self.home_view)
@@ -1624,6 +1734,7 @@ class ShogiMainWindow(QMainWindow):
 
     def show_game_view(self) -> None:
         """対局画面へ切り替える."""
+        self._leave_review_view_if_active()
         self.view_stack.setCurrentWidget(self.game_view)
         self._sync_komadai_alignment()
         if (
@@ -1637,6 +1748,300 @@ class ShogiMainWindow(QMainWindow):
             self.game_over_overlay.sync_to_parent()
             self.game_over_overlay.raise_()
             self.game_over_overlay.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def show_history_view(self, *, preserve_state: bool = True) -> None:
+        """対局履歴一覧画面へ切り替える（`preserve_state=True` でフィルタ・検索・位置維持）."""
+        self._leave_review_view_if_active()
+        self.check_cutin_overlay.dismiss()
+        self._voice_controller.cancel()
+        self.sync_history_state(preserve_view_state=preserve_state)
+        self.view_stack.setCurrentWidget(self.history_view)
+        self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
+
+    def _enter_review_screen(
+        self,
+        *,
+        moves: tuple[Move, ...] | list[Move],
+        target_turn: Turn,
+        return_target: ReviewReturnTarget,
+        match_title: str,
+        record_id: str | None = None,
+        kif_header: KifHeader | None = None,
+        is_external_kif: bool = False,
+        initial_position: Position | None = None,
+    ) -> None:
+        self.check_cutin_overlay.dismiss()
+        self._voice_controller.cancel()
+        self._service.enter_review_mode()
+        self.review_view.load_game(
+            moves=moves,
+            target_turn=target_turn,
+            return_target=return_target,
+            match_title=match_title,
+            record_id=record_id,
+            kif_header=kif_header,
+            is_external_kif=is_external_kif,
+            initial_position=initial_position,
+        )
+        self.view_stack.setCurrentWidget(self.review_view)
+        self.review_view.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
+
+    def review_latest_history(self) -> bool:
+        """ホーム画面案 A から直前の対局／直近の外部 `.kif` を振り返り画面で開く."""
+        latest = self._service.get_latest_history_entry()
+        if latest is None:
+            return False
+        return self.open_review_for_record(
+            latest.record_id,
+            return_target=ReviewReturnTarget.HOME,
+        )
+
+    def open_review_for_record(
+        self,
+        record_id: str,
+        *,
+        return_target: ReviewReturnTarget,
+        target_turn_override: Turn | None = None,
+    ) -> bool:
+        """保存済み履歴レコードを振り返り画面で開く（破損時は通知のみ）."""
+        loaded = self._service.load_history_record(record_id)
+        if loaded is None:
+            self.statusBar().showMessage("選択した棋譜データを読み込めませんでした。", 5000)
+            return False
+        try:
+            parsed = parse_kif(loaded.kif_text)
+        except KifParseError as exc:
+            self.statusBar().showMessage(f"棋譜の読み込みに失敗しました: {exc.message}", 5000)
+            return False
+
+        entry = loaded.entry
+        resolved_turn = target_turn_override or entry.human_turn or Turn.SENTE
+        self._enter_review_screen(
+            moves=parsed.moves,
+            target_turn=resolved_turn,
+            return_target=return_target,
+            match_title=format_history_match_title(entry),
+            record_id=entry.record_id,
+            kif_header=parsed.header,
+            is_external_kif=(entry.source is MatchHistorySource.KIF_IMPORT),
+        )
+        return True
+
+    def open_review_for_current_game(self) -> bool:
+        """終局オーバーレイから感想状態を保持したまま振り返り画面へ遷移する."""
+        snap = self._current_snapshot
+        if snap is None or not snap.is_finished:
+            return False
+        self.game_over_overlay.hide_for_preview()
+        latest = self._service.get_latest_history_entry()
+        opponent_name = (
+            f"将棋BOT（{snap.strength_level.short_ja}）"
+            if snap.is_coaching_mode
+            else snap.agent_persona.display_name
+        )
+        if snap.human_turn is Turn.SENTE:
+            sente_name, gote_name = "あなた", opponent_name
+        else:
+            sente_name, gote_name = opponent_name, "あなた"
+        moves_hash = compute_moves_sha256(snap.move_history)
+        record_id = (
+            latest.record_id
+            if latest is not None
+            and latest.moves_sha256.lower() == moves_hash.lower()
+            and latest.move_count == len(snap.move_history)
+            else None
+        )
+        self._enter_review_screen(
+            moves=snap.move_history,
+            target_turn=snap.human_turn,
+            return_target=ReviewReturnTarget.GAME_OVER,
+            match_title=f"{sente_name} vs {gote_name}",
+            record_id=record_id,
+            kif_header=KifHeader(sente_name=sente_name, gote_name=gote_name, handicap="平手"),
+            is_external_kif=False,
+        )
+        return True
+
+    def _on_review_return_requested(self, target: object) -> None:
+        resolved = target if isinstance(target, ReviewReturnTarget) else ReviewReturnTarget.HOME
+        self._leave_review_view_if_active()
+        if resolved is ReviewReturnTarget.GAME_OVER:
+            self.view_stack.setCurrentWidget(self.game_view)
+            self._sync_komadai_alignment()
+            self._update_bgm_for_current_state(fade_ms=_BGM_FADE_MS)
+            if self._current_snapshot is not None and self._current_snapshot.is_finished:
+                self.game_over_overlay.reopen_from_preview()
+            return
+        if resolved is ReviewReturnTarget.HISTORY:
+            self.sync_history_state(preserve_view_state=True)
+            self.view_stack.setCurrentWidget(self.history_view)
+            self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
+            return
+        self.show_home_view()
+
+    def _send_review_question(
+        self,
+        item_or_question: MoveReviewItem | ReviewQuestion,
+        sfen: str,
+        question_text: str,
+        question_kind: ReviewQuestionKind | None,
+    ) -> ReviewQuestion | None:
+        if not self._service.is_review_mode_active():
+            return None
+        return self._service.ask_review_question(
+            item_or_question,
+            sfen=sfen,
+            question_text=question_text,
+            question_kind=question_kind,
+        )
+
+    def _on_review_response_received(self, response: object) -> None:
+        if isinstance(response, ReviewResponse) and self.is_review_view_active:
+            self.review_view.receive_agent_response(response)
+
+    def _on_history_delete_requested(self, record_id: str) -> None:
+        deleted = self._service.delete_history_record(record_id)
+        if deleted:
+            self.sync_history_state(preserve_view_state=True)
+            self.statusBar().showMessage("対局履歴を削除しました。", 4000)
+
+    def open_import_kif_dialog(self) -> KifIoDialog:
+        """`.kif` 読込モーダルを開き、確定時に履歴保存＆任意の即振り返り遷移を行う."""
+        dialog = KifIoDialog(
+            mode=KIF_DIALOG_MODE_IMPORT,
+            open_file_picker=self._open_file_picker,
+            parent=self,
+        )
+        dialog.import_confirmed.connect(self._on_kif_import_confirmed)
+        dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _on_kif_import_confirmed(self, payload: object) -> None:
+        if not isinstance(payload, KifImportResult):
+            return
+        try:
+            kif_text: str | bytes
+            if payload.source_path:
+                from pathlib import Path
+
+                kif_text = Path(payload.source_path).read_bytes()
+            else:
+                from shogi_mcp.domain import export_kif
+
+                comments: dict[int, str] = {}
+                if payload.record.header_comment:
+                    comments[0] = payload.record.header_comment
+                for entry in payload.record.entries:
+                    if entry.comment:
+                        comments[entry.move_number] = entry.comment
+                kif_text = export_kif(
+                    payload.record.moves,
+                    header=payload.record.header,
+                    result=payload.record.result,
+                    comments=comments or None,
+                    include_comments=True,
+                )
+            saved = self._service.import_history_kif(kif_text)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.statusBar().showMessage(f".kif の取り込みに失敗しました: {exc}", 5000)
+            return
+
+        self.sync_history_state(preserve_view_state=True)
+        if saved.duplicate:
+            self.statusBar().showMessage("同一手順の棋譜は既に履歴に存在します。", 4000)
+        else:
+            self.statusBar().showMessage(".kif 棋譜を対局履歴に追加しました。", 4000)
+
+        if payload.open_review_immediately:
+            self.open_review_for_record(
+                saved.entry.record_id,
+                return_target=ReviewReturnTarget.HISTORY,
+                target_turn_override=payload.advice_target_turn,
+            )
+
+    def _open_export_dialog(
+        self,
+        *,
+        moves: tuple[Move, ...] | list[Move],
+        header: KifHeader,
+        result: GameResult | None,
+        comments: dict[int, str] | None = None,
+        default_filename: str = "shogi_match.kif",
+    ) -> KifIoDialog:
+        dialog = KifIoDialog(
+            mode=KIF_DIALOG_MODE_EXPORT,
+            export_moves=moves,
+            export_header=header,
+            export_result=result,
+            export_comments=comments,
+            default_export_filename=default_filename,
+            save_file_picker=self._save_file_picker,
+            parent=self,
+        )
+        dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def open_export_kif_for_current_game(self) -> KifIoDialog | None:
+        """終局オーバーレイから現在対局の `.kif` 書出モーダルを開く."""
+        snap = self._current_snapshot
+        if snap is None:
+            return None
+        opponent_name = (
+            f"将棋BOT（{snap.strength_level.short_ja}）"
+            if snap.is_coaching_mode
+            else snap.agent_persona.display_name
+        )
+        if snap.human_turn is Turn.SENTE:
+            sente_name, gote_name = "あなた", opponent_name
+        else:
+            sente_name, gote_name = opponent_name, "あなた"
+        return self._open_export_dialog(
+            moves=snap.move_history,
+            header=KifHeader(sente_name=sente_name, gote_name=gote_name, handicap="平手"),
+            result=snap.result,
+            default_filename=f"shogi_game_{snap.game_id}.kif",
+        )
+
+    def open_export_kif_for_record(self, record_id: str) -> KifIoDialog | None:
+        """履歴一覧の指定レコードに対する `.kif` 書出モーダルを開く."""
+        loaded = self._service.load_history_record(record_id)
+        if loaded is None:
+            self.statusBar().showMessage("書き出し対象の棋譜を読み込めませんでした。", 5000)
+            return None
+        try:
+            parsed = parse_kif(loaded.kif_text)
+        except KifParseError as exc:
+            self.statusBar().showMessage(f"棋譜の解析に失敗しました: {exc.message}", 5000)
+            return None
+        comments = {e.move_number: e.comment for e in parsed.entries if e.comment}
+        return self._open_export_dialog(
+            moves=parsed.moves,
+            header=parsed.header,
+            result=parsed.result,
+            comments=comments or None,
+            default_filename=loaded.entry.kif_filename,
+        )
+
+    def open_export_kif_for_review(self) -> KifIoDialog | None:
+        """振り返り画面から表示中棋譜の `.kif` 書出モーダルを開く."""
+        comments: dict[int, str] = {}
+        res = self.review_view.review_result
+        if res is not None:
+            for item in res.items:
+                if item.summary_ja:
+                    comments[item.move_index] = item.summary_ja
+        return self._open_export_dialog(
+            moves=self.review_view.moves,
+            header=self.review_view.kif_header,
+            result=None,
+            comments=comments or None,
+            default_filename="shogi_review.kif",
+        )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """盤面リサイズ時に上下駒台の幅を将棋盤の幅へ整列させる."""
@@ -1843,6 +2248,7 @@ class ShogiMainWindow(QMainWindow):
             self.result_banner_label.setText(result_text)
             self.result_banner.setVisible(True)
             if self._overlay_shown_game_id != snapshot.game_id:
+                self.sync_history_state(preserve_view_state=True)
                 self._present_game_over_overlay(snapshot)
                 if self.is_game_view_active:
                     self._play_game_over_audio_once(snapshot)
@@ -1954,6 +2360,7 @@ class ShogiMainWindow(QMainWindow):
             return
         self._last_finished_game_id = snapshot.game_id
         self.check_cutin_overlay.dismiss()
+        self.sync_history_state(preserve_view_state=True)
         summary = format_game_result_ja(
             snapshot.result,
             human_turn=snapshot.human_turn,
@@ -2169,6 +2576,9 @@ class ShogiMainWindow(QMainWindow):
         self._coaching_controller.shutdown()
         self._bridge.dispose()
         self._reset_post_game_review_state()
+        if self._service.is_review_mode_active():
+            self._service.exit_review_mode()
+        self.review_view.shutdown()
         self.game_over_overlay.shutdown()
         self.check_cutin_overlay.shutdown()
         try:
