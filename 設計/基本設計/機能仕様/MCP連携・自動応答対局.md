@@ -28,20 +28,21 @@
 - **合法手一覧の取得**:
   - エージェントが合法手を問い合わせると、現在局面におけるすべての合法手を決定論的順序の USI 形式配列と件数で過不足なく返却する（終局後は 0 件）。
 
-### 2.3 エージェントの着手・投了および非合法手・コーチ専任のガイド付き拒否 `[CN-MCP-004]` `[CN-MCP-007]` `[CN-MCP-INV-001]` `[CN-MCP-INV-002]` `[CN-MCP-INV-003]` `[CN-COACH-INV-003]`
+### 2.3 エージェントの着手・投了および非合法手・コーチ専任のガイド付き拒否 `[CN-MCP-004]` `[CN-MCP-007]` `[CN-MCP-INV-001]` `[CN-MCP-INV-002]` `[CN-MCP-INV-003]` `[CN-COACH-INV-003]` `[CN-COACH-INV-009]`
 - **着手とコメント・表情併記（通常対局のみ）**:
   - 通常対局のエージェントの手番で USI 形式の指し手（および任意の対話コメント `comment`・任意の表情指定 `expression`〔省略可、許可値: `"normal"` / `"smug"` / `"surprised"` / `"frustrated"`〕）を送信すると、合法手であれば盤面へ反映し手番を人間へ移したうえで更新後の対局状態を返却する。`expression` が未指定・空文字・不正値の場合もエラーとせずアプリケーション層の案 C フォールバック判定（盤面・勝敗ルール → `normal`）へ安全に委譲する。
 - **投了（通常対局のみ）**:
   - 通常対局中にエージェントが投了（任意の `comment`・`expression` 添付可）を送信すると、エージェントの負けとして即座に終局を確定し、更新後の対局状態を返却する。
-- **コーチングモード中の着手・投了安全拒否**:
+- **コーチングモード中・振り返りモード中の着手・投了安全拒否**:
   - コーチングモード中は AI エージェントが味方のコーチ専任であるため、`make_move` / `resign` が誤って呼ばれた場合も盤面・持ち駒・手番・手数・対局結果・対話履歴を一切変更せず、構造化エラー（`coaching_mode_move_not_allowed` / `coaching_mode_resign_not_allowed`）とコーチ向け `next_action` を返却して安全に拒否する。
+  - 振り返りモード中も同様に、進行中対局（手番中・終局済みいずれの状態でも）および保存済み棋譜を保護するため、`make_move` / `resign` が呼ばれた場合は盤面・持ち駒・手番・手数・対局結果・対話履歴を一切変更せず、構造化エラー（`review_mode_move_not_allowed` / `review_mode_resign_not_allowed`）と振り返り案内向け `next_action` を返却して安全に拒否する（`get_game_state` では `is_review_mode: true` および `is_agent_turn: false` を返し、`agent_persona` は `role: "coach"` の味方コーチ文脈で合成する）。
 - **非合法手・手番違反・終局後のガイド付き拒否**:
   - エージェントが非合法手・不正 USI・手番外の着手・終局後の着手を送信した場合、局面・手番・手数・対話履歴を一切変更せず、具体的な拒否理由・エラーコード・現在局面の合法手一覧・`next_action` を返却し、エージェントが合法手を選び直して再試行できるようにする。
 - **ルール厳守と排他制御**:
   - 盤面や持ち駒の直接改ざん・手番スキップ・強制勝利宣言・進行中対局の無断リセットを行うツールは一切公開しない（公開ツールは全 8 ツール固定）。
   - 同時または連続して複数の着手リクエストが到達した場合でも排他制御により 1 件のみが検証・適用され、二重着手や状態不整合を起こさない。
 
-### 2.4 話しかけ不要の自動手番引き継ぎ・コーチング構造化イベント配信・対話と安全解除 `[CN-MCP-005]` `[CN-MCP-006]` `[CN-MCP-008]` `[CN-MCP-INV-004]` `[CN-APP-003]` `[CN-APP-INV-001]` `[CN-COACH-003]` `[CN-COACH-009]`
+### 2.4 話しかけ不要の自動手番引き継ぎ・コーチング構造化イベント配信・対話と安全解除 `[CN-MCP-005]` `[CN-MCP-006]` `[CN-MCP-008]` `[CN-MCP-INV-004]` `[CN-APP-003]` `[CN-APP-INV-001]` `[CN-COACH-003]` `[CN-COACH-009]` `[CN-COACH-011]` `[CN-COACH-INV-008]` `[CN-COACH-INV-009]`
 - **人間の着手による自動引き継ぎ（通常対局）**:
   - 通常対局でエージェントが手番待機ツールを呼び出して待機している間に人間が合法手を着手すると、人間のチャット等での話しかけなしで即座に待機が完了し、最新局面・全合法手一覧・人間の直前対話メッセージが自動返却される。
 - **エージェント先手時の自動初手開始（通常対局）**:
@@ -49,6 +50,10 @@
 - **コーチングモードの構造化イベント配信（`coaching_event`）**:
   - コーチングモードでは `turn_arrived` の代わりに、検証済み事実データを伴う `status: "coaching_event"`（`coaching_event_type`: `bot_move_commentary` / `blunder_warning` / `chance_notice` / `intent_question` / `proxy_move_done` / `move_undone` / `bot_error`）および `coaching_payload` を非ブロッキングに返却する（段階ヒントの切替は盤面とチップ表示で完結し、切替のたびに自動発話イベントを発火しない。開示済みヒント情報は `get_game_state` の `coaching_context.hint` でマスク付き提供される）。
   - エージェントは `make_move` / `resign` を呼ばず、イベント種別・開示段階マスク（`strategy` / `piece` 段階や先回り案内・チャンス通知でのネタバレ厳禁）・検証済み事実準拠（固定原因ラベル不使用）・キャラ没入（将棋エンジン／解析／評価値数値／松・竹・梅の読み等のメタ用語厳禁、必ずキャラクター自身の読みとして語る）を守って `send_chat_message` で 1〜2 文のテンポよい実況・警告解説・質問回答を送った直後に `wait_for_turn` へ復帰する。
+- **振り返り質問の検証済み事実配信と応答分離（`review_question`）**:
+  - 振り返りモード中（`enter_review_mode`〜`exit_review_mode`）に質問が送信されると、`wait_for_turn` は `status: "review_question"` および `review_mode: true`・ホワイトリスト準拠の検証済み事実ペイロード `review_question`（`request_id`・対象手数 `move_index`・`sfen`・質問文 `question_text`・任意 `question_kind` / `question_label_ja`・実戦手・推奨手・評価値差 `score_drop_cp`・詰み有無 `is_mated_after` / `mate_in_plies` / `missed_winning_mate`・短い読み筋 `actual_pv` / `recommended_pv`・他候補・`offline_response_ja`）を返却する（`MoveReviewItem.to_mcp_fact_payload()` 連携。断定できない固定原因ラベルは一切含めない）。
+  - 振り返りモード中は、終局済みであっても進行中対局のエージェント手番であっても `review_question` を優先し、質問キュー空時は `game_finished` / `turn_arrived` / `coaching_event` / `chat_received` へフォールスルーしない（`exit_review_mode` で通常／コーチング待機判定へ即座に復帰する）。
+  - 公開ツール 8 件固定契約を維持したまま、振り返りモード中に `send_chat_message` が呼ばれた場合は通常対局のチャット履歴へ誤混入させず、専用の振り返り応答（`ReviewResponse` / `GameEventKind.REVIEW_RESPONSE_RECEIVED`）として GUI 側へ分離配信する（応答には `review_mode: true` と `request_id` を付与）。`next_action` ではキャラ口調厳守・固定原因ラベル非捏造・メタ用語厳禁・`make_move` / `resign` 禁止・`send_chat_message` 送信後の `wait_for_turn` 復帰を明示する。
 - **対話メッセージ送受信・人間手番中のチャット即時通知と非ブロッキング動作**:
   - エージェントは対局中いつでも対話メッセージを送信でき、人間の対話メッセージも取得できる（対話送受信は局面・持ち駒・手番・手数・結果を一切変更しない）。
   - 人間の手番中またはコーチングモード中に人間が対話メッセージを送信すると、待機が即座に `chat_received` ステータスおよび未読の人間メッセージ一覧とともに返却される。エージェントは `make_move` / `resign` を呼ばずに `send_chat_message` で返答したあと、再び手番待機ツールを呼び出して待機を継続できる（既読カーソル管理によりエージェント自身の返信や既読メッセージでの誤起床・無限ループを防止し、返答中に人間が連続送信した場合も取りこぼさない）。
