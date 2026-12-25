@@ -1081,6 +1081,28 @@ class ShogiBoardWidget(QFrame):
                 painter.setPen(token_color("text-on-accent"))
                 painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, arrow.drop_piece.kanji())
 
+    def review_arrow_endpoints(self, arrow: BoardArrow) -> tuple[QPointF, QPointF]:
+        """振り返り比較矢印の描画座標（始点, 終点）を `arrow.role` 非依存で算出する.
+
+        打ち手（`from_square is None`）は `DANGER` / `OFFENSE` に依らず共通の始点方向
+        （下辺に空きがあれば下→上、なければ上→下）で算出し、同一打ち手比較時に
+        上下逆向きへ分離しないようにする。
+        """
+        if arrow.from_square is not None:
+            return self.arrow_endpoints(arrow)
+
+        layout = self._compute_layout()
+        to_rect = self.square_rect(arrow.to_square)
+        to_center = to_rect.center()
+        start_y = to_rect.bottom() + layout.cell_h * 0.52
+        if start_y <= layout.inner_rect.bottom() - 4.0:
+            start = QPointF(to_center.x(), start_y)
+            end = QPointF(to_center.x(), to_center.y() + layout.cell_h * 0.10)
+        else:
+            start = QPointF(to_center.x(), to_rect.top() - layout.cell_h * 0.48)
+            end = QPointF(to_center.x(), to_center.y() - layout.cell_h * 0.10)
+        return (start, end)
+
     def _draw_single_arrow(
         self,
         painter: QPainter,
@@ -1092,9 +1114,10 @@ class ShogiBoardWidget(QFrame):
         dashed: bool,
         show_drop_badge: bool,
         perp_offset: float = 0.0,
+        endpoints: tuple[QPointF, QPointF] | None = None,
     ) -> None:
         """セマンティックトークンを用いて単一矢印（縁取り＋軸＋矢頭＋任意駒バッジ）を描画する."""
-        start, end = self.arrow_endpoints(arrow)
+        start, end = endpoints if endpoints is not None else self.arrow_endpoints(arrow)
         dx = end.x() - start.x()
         dy = end.y() - start.y()
         dist = math.hypot(dx, dy)
@@ -1191,6 +1214,7 @@ class ShogiBoardWidget(QFrame):
         offset = max(4.0, layout.cell_w * 0.09) if same_trajectory else 0.0
 
         # おすすめ手（青実線）と実戦手（赤点線）を同時描画（一致時は軽く平行シフト）
+        # 打ち手時は `review_arrow_endpoints()` で共通方向を用い、同一手時はバッジ重複を避ける
         if best is not None:
             self._draw_single_arrow(
                 painter,
@@ -1201,6 +1225,7 @@ class ShogiBoardWidget(QFrame):
                 dashed=False,
                 show_drop_badge=True,
                 perp_offset=-offset,
+                endpoints=self.review_arrow_endpoints(best),
             )
         if actual is not None:
             self._draw_single_arrow(
@@ -1210,8 +1235,9 @@ class ShogiBoardWidget(QFrame):
                 main_token="review-actual-arrow",
                 stroke_token="review-actual-text",
                 dashed=True,
-                show_drop_badge=False,
+                show_drop_badge=(not same_trajectory),
                 perp_offset=offset,
+                endpoints=self.review_arrow_endpoints(actual),
             )
 
     def _draw_preview_frame(self, painter: QPainter, layout: _BoardLayout) -> None:
