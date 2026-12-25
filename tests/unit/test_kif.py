@@ -275,7 +275,85 @@ def test_reject_invalid_syntax_and_non_consecutive_move_number() -> None:
 
 
 def test_export_rejects_unsupported_handicap() -> None:
-    """export_kif も非対応手合割を明示拒否する."""
+    """export_kif も非対応手合割および空手合割を明示拒否する."""
     with pytest.raises(KifParseError) as exc_info:
         export_kif([], header=KifHeader(handicap="角落ち"))
     assert exc_info.value.reason_code == "unsupported_handicap"
+
+    with pytest.raises(KifParseError) as exc_empty:
+        export_kif([], header=KifHeader(handicap="   "))
+    assert exc_empty.value.reason_code == "unsupported_handicap"
+
+
+def test_export_rejects_inconsistent_result() -> None:
+    """手番と不整合な終局勝者を export_kif に明示指定した場合は拒否する."""
+    moves = [Move.from_usi("7g7f")]
+    # 1 手目後は後手番なので、投了時は先手勝ちのみ整合する
+    with pytest.raises(KifParseError) as exc_info:
+        export_kif(moves, result=GameResult(winner=Turn.GOTE, reason=GameEndReason.RESIGNATION))
+    assert exc_info.value.reason_code == "inconsistent_result"
+
+
+def test_roundtrip_header_comment_and_perpetual_check() -> None:
+    """冒頭コメント（comments[0]）および連続王手の千日手の明示往復."""
+    moves = [Move.from_usi("7g7f"), Move.from_usi("3c3d")]
+    perpetual = GameResult(winner=Turn.SENTE, reason=GameEndReason.PERPETUAL_CHECK)
+    kif_text = export_kif(
+        moves,
+        result=perpetual,
+        comments={0: "対局開始前コメント\n2行目", 1: "初手コメント"},
+    )
+    parsed = parse_kif(kif_text)
+    assert parsed.header_comment == "対局開始前コメント\n2行目"
+    assert parsed.entries[0].comment == "初手コメント"
+    assert parsed.result == perpetual
+
+
+@pytest.mark.parametrize(
+    ("move_line", "expected_code"),
+    [
+        ("   1 ７六飛(77)", "piece_mismatch"),
+        ("   1 ７六と(77)", "piece_mismatch"),
+        ("   1 ７六玉(77)", "piece_mismatch"),
+        ("   1 ５五王打", "invalid_drop_piece"),
+        ("   1 ７七歩", "illegal_move"),
+        ("   １ ７六歩(77)", "invalid_syntax"),
+    ],
+)
+def test_reject_piece_mismatch_king_drop_same_square_and_fullwidth_number(
+    move_line: str, expected_code: str
+) -> None:
+    """駒種/成り不一致・玉打ち・移動元省略同一マス・全角手数を KifParseError で拒否する."""
+    raw = f"手合割：平手\n手数----指手---------消費時間--\n{move_line}\n"
+    with pytest.raises(KifParseError) as exc_info:
+        parse_kif(raw)
+    assert exc_info.value.reason_code == expected_code
+
+
+def test_reject_empty_handicap_header() -> None:
+    """空の 手合割： ヘッダーを安全に拒否する."""
+    raw = "手合割：\n手数----指手---------消費時間--\n   1 ７六歩(77)\n"
+    with pytest.raises(KifParseError) as exc_info:
+        parse_kif(raw)
+    assert exc_info.value.reason_code == "unsupported_handicap"
+
+
+def test_reject_leaves_king_in_check_and_uchifuzume() -> None:
+    """王手放置および打ち歩詰めを行番号付き KifParseError で拒否する."""
+    # 王手放置: 7g7f, 3c3d, 8h2b+ は王手ではないが、5e3c+ 後に 4a3b が王手放置になる
+    check_leave_raw = """\
+手合割：平手
+手数----指手---------消費時間--
+   1 ７六歩(77)
+   2 ３四歩(33)
+   3 ２二角成(88)
+   4 同　銀(31)
+   5 ５五角打
+   6 ３三銀(22)
+   7 同　角成(55)
+   8 ３二金(41)
+"""
+    with pytest.raises(KifParseError) as exc_check:
+        parse_kif(check_leave_raw)
+    assert exc_check.value.line_number == 10
+    assert exc_check.value.reason_code == "leaves_king_in_check"
