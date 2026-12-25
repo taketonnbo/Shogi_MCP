@@ -2442,4 +2442,270 @@ def build_app_stylesheet() -> str:
     QRadioButton:disabled {{
         color: {t["text-disabled"]};
     }}
+
+    /* 対局履歴一覧画面・振り返り画面・まとめカルテダイアログ */
+    QScrollArea[scrollRole="historyList"],
+    QScrollArea[scrollRole="historyList"] > QWidget > QWidget,
+    QScrollArea[scrollRole="reviewSummaryScroll"],
+    QScrollArea[scrollRole="reviewSummaryScroll"] > QWidget > QWidget {{
+        background-color: transparent;
+        border: none;
+    }}
+
+    QLineEdit[inputRole="search"],
+    QLineEdit[inputRole="reviewQuestion"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-size: 12px;
+    }}
+    QLineEdit[inputRole="search"]:focus,
+    QLineEdit[inputRole="reviewQuestion"]:focus {{
+        border-color: {t["accent-primary"]};
+    }}
+
+    QComboBox[inputRole="filterSelect"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+        padding: 4px 10px;
+        font-size: 12px;
+        min-height: 24px;
+    }}
+    QComboBox[inputRole="filterSelect"]:hover {{
+        border-color: {t["board-frame-accent"]};
+    }}
+    QComboBox[inputRole="filterSelect"] QAbstractItemView {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        selection-background-color: {t["accent-primary-soft"]};
+        selection-color: {t["status-connected-text"]};
+    }}
+
+    QLabel[badgeRole="latestMatch"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 8px;
+        padding: 1px 7px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    QLabel[badgeRole="historyResultWin"] {{
+        background-color: {t["review-badge-good-bg"]};
+        color: {t["review-badge-good-text"]};
+        border: 1px solid {t["review-badge-good-border"]};
+        border-radius: 8px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[badgeRole="historyResultLoss"] {{
+        background-color: {t["review-badge-blunder-bg"]};
+        color: {t["review-badge-blunder-text"]};
+        border: 1px solid {t["review-badge-blunder-border"]};
+        border-radius: 8px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QLabel[badgeRole="historyResultNeutral"] {{
+        background-color: {t["review-badge-natural-bg"]};
+        color: {t["review-badge-natural-text"]};
+        border: 1px solid {t["review-badge-natural-border"]};
+        border-radius: 8px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+
+    QFrame[panelRole="reviewToolbar"] {{
+        background-color: {t["surface-elevated"]};
+        border-bottom: 1px solid {t["border-default"]};
+    }}
+
+    QFrame[panelRole="reviewPlaybackBar"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+
+    QPushButton[btnRole="reviewChip"] {{
+        background-color: {t["review-badge-natural-bg"]};
+        color: {t["review-badge-natural-text"]};
+        border: 1px solid {t["review-badge-natural-border"]};
+        border-radius: 12px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewChip"]:hover {{
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="reviewChip"][verdict="blunder"] {{
+        background-color: {t["review-badge-blunder-bg"]};
+        color: {t["review-badge-blunder-text"]};
+        border-color: {t["review-badge-blunder-border"]};
+    }}
+    QPushButton[btnRole="reviewChip"][verdict="question"] {{
+        background-color: {t["review-badge-dubious-bg"]};
+        color: {t["review-badge-dubious-text"]};
+        border-color: {t["review-badge-dubious-border"]};
+    }}
+    QPushButton[btnRole="reviewChip"][verdict="good"] {{
+        background-color: {t["review-badge-good-bg"]};
+        color: {t["review-badge-good-text"]};
+        border-color: {t["review-badge-good-border"]};
+    }}
+    QPushButton[btnRole="reviewChip"][selected="true"] {{
+        border: 2px solid {t["accent-primary"]};
+    }}
+
+    QPushButton[btnRole="reviewQuestionChip"] {{
+        background-color: {t["coaching-chip-bg"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["coaching-chip-border"]};
+        border-radius: 12px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewQuestionChip"]:hover {{
+        background-color: {t["coaching-chip-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="reviewQuestionChip"]:pressed {{
+        background-color: {t["coaching-chip-pressed"]};
+    }}
+    QPushButton[btnRole="reviewQuestionChip"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="playbackControl"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="playbackControl"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="playbackControl"]:pressed {{
+        background-color: {t["accent-secondary-pressed"]};
+    }}
+    QPushButton[btnRole="playbackControl"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
+    QPushButton[btnRole="reviewToggle"] {{
+        background-color: {t["accent-secondary"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 4px 9px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewToggle"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+    }}
+    QPushButton[btnRole="reviewToggle"][active="true"] {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        border: 1px solid {t["accent-primary"]};
+    }}
+    QPushButton[btnRole="reviewToggle"][active="true"]:hover {{
+        background-color: {t["accent-primary-soft-hover"]};
+    }}
+
+    QTabWidget[tabRole="reviewRight"]::pane {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+    QTabWidget[tabRole="reviewRight"] QTabBar::tab {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-secondary"]};
+        border: 1px solid {t["border-default"]};
+        border-bottom: none;
+        border-top-left-radius: 8px;
+        border-top-right-radius: 8px;
+        padding: 6px 12px;
+        margin-right: 4px;
+        font-size: 12px;
+        font-weight: bold;
+    }}
+    QTabWidget[tabRole="reviewRight"] QTabBar::tab:selected {{
+        background-color: {t["surface-panel"]};
+        color: {t["status-connected-text"]};
+        border-color: {t["accent-primary"]};
+    }}
+    QTabWidget[tabRole="reviewRight"] QTabBar::tab:hover:!selected {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+
+    QListWidget[listRole="reviewMoveList"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: none;
+        border-radius: 8px;
+        font-size: 12px;
+        padding: 4px;
+    }}
+    QListWidget[listRole="reviewMoveList"]::item {{
+        padding: 5px 8px;
+        border-radius: 6px;
+    }}
+    QListWidget[listRole="reviewMoveList"]::item:selected {{
+        background-color: {t["accent-primary-soft"]};
+        color: {t["status-connected-text"]};
+        font-weight: bold;
+    }}
+    QListWidget[listRole="reviewMoveList"]::item:hover:!selected {{
+        background-color: {t["surface-subtle"]};
+    }}
+
+    QProgressBar[progressRole="reviewAnalysis"] {{
+        background-color: {t["surface-subtle"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 5px;
+        max-height: 10px;
+        text-align: center;
+    }}
+    QProgressBar[progressRole="reviewAnalysis"]::chunk {{
+        background-color: {t["accent-primary"]};
+        border-radius: 4px;
+    }}
+
+    QFrame[panelRole="reviewCommentaryCard"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-left: 3px solid {t["accent-primary"]};
+        border-radius: 10px;
+    }}
+
+    QFrame[panelRole="reviewSummaryCard"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+    QFrame[panelRole="reviewSummaryFocus"] {{
+        background-color: {t["accent-primary-soft"]};
+        border: 1px solid {t["status-connected-border"]};
+        border-radius: 10px;
+    }}
     """

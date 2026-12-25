@@ -65,6 +65,24 @@ from shogi_mcp.gui.game_over_overlay import (
     format_review_highlight_label_ja,
     next_bot_strength_level,
 )
+from shogi_mcp.gui.history_view import (
+    FILTER_OUTCOME_ALL,
+    FILTER_OUTCOME_DRAW,
+    FILTER_OUTCOME_LOSS,
+    FILTER_OUTCOME_WIN,
+    FILTER_SOURCE_ALL,
+    FILTER_SOURCE_COACHING,
+    FILTER_SOURCE_KIF_IMPORT,
+    FILTER_SOURCE_NORMAL,
+    HistoryRowWidget,
+    HistoryView,
+    filter_history_entries,
+    format_history_datetime_local,
+    format_history_match_title,
+    format_history_outcome_badge,
+    format_latest_match_summary_text,
+    resolve_history_outcome_key,
+)
 from shogi_mcp.gui.home_view import (
     HomeStartConfig,
     HomeView,
@@ -112,6 +130,13 @@ from shogi_mcp.gui.persona_selector_widget import (
 )
 from shogi_mcp.gui.piece_renderer import build_piece_polygon, draw_shogi_piece
 from shogi_mcp.gui.promotion_dialog import PromotionDialog
+from shogi_mcp.gui.review_summary_dialog import (
+    ReviewSummaryDialog,
+    format_review_summary_markdown,
+    format_score_diff_ja,
+    verdict_badge_info,
+)
+from shogi_mcp.gui.review_view import ReviewReturnTarget, ReviewView
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.theme import (
     THEME_TOKENS,
@@ -165,9 +190,19 @@ __all__ = [
     "ConnectionInfoSubscriber",
     "CropDialogRunner",
     "CustomPersonaDialog",
+    "FILTER_OUTCOME_ALL",
+    "FILTER_OUTCOME_DRAW",
+    "FILTER_OUTCOME_LOSS",
+    "FILTER_OUTCOME_WIN",
+    "FILTER_SOURCE_ALL",
+    "FILTER_SOURCE_COACHING",
+    "FILTER_SOURCE_KIF_IMPORT",
+    "FILTER_SOURCE_NORMAL",
     "GameOverOverlay",
     "GameSignalBridge",
     "HandPieceButton",
+    "HistoryRowWidget",
+    "HistoryView",
     "HomeStartConfig",
     "HomeView",
     "ImageFilePicker",
@@ -191,6 +226,9 @@ __all__ = [
     "PreviewReturnBar",
     "PromotionChooser",
     "PromotionDialog",
+    "ReviewReturnTarget",
+    "ReviewSummaryDialog",
+    "ReviewView",
     "ShogiBoardWidget",
     "ShogiMainWindow",
     "StrengthSelectorWidget",
@@ -207,12 +245,19 @@ __all__ = [
     "format_encoding_label_ja",
     "format_game_result_ja",
     "format_history_count_badge",
+    "format_history_datetime_local",
+    "format_history_match_title",
+    "format_history_outcome_badge",
     "format_home_persona_short_name",
     "format_home_start_summary",
+    "format_latest_match_summary_text",
     "format_next_level_button_text",
     "format_overlay_headline_ja",
     "format_quick_start_chip_text",
     "format_review_highlight_label_ja",
+    "format_review_summary_markdown",
+    "format_score_diff_ja",
+    "filter_history_entries",
     "has_audio_output_device",
     "next_bot_strength_level",
     "overlay_role_tokens",
@@ -220,6 +265,8 @@ __all__ = [
     "render_circular_avatar_image",
     "resolve_audio_assets_dir",
     "resolve_coaching_turn_status",
+    "resolve_history_outcome_key",
     "review_badge_tokens",
     "token_color",
+    "verdict_badge_info",
 ]

@@ -58,6 +58,7 @@ class GameSignalBridge(QObject):
     hint_updated = Signal(object)
     support_frequency_changed = Signal(object)
     move_undone = Signal(object)
+    review_response_received = Signal(object)
 
     def __init__(
         self,
@@ -122,6 +123,11 @@ class GameSignalBridge(QObject):
             self.support_frequency_changed.emit(snapshot.support_frequency)
         elif event.kind is GameEventKind.MOVE_UNDONE:
             self.move_undone.emit(snapshot)
+        elif (
+            event.kind is GameEventKind.REVIEW_RESPONSE_RECEIVED
+            and event.review_response is not None
+        ):
+            self.review_response_received.emit(event.review_response)
 
     def dispose(self) -> None:
         """イベント購読を解除して破棄後のシグナル配信を防止する（冪等）."""

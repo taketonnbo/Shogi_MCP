@@ -1,16 +1,27 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/kif_io_dialog.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/history_view.py`, `src/shogi_mcp/gui/review_view.py`, `src/shogi_mcp/gui/review_summary_dialog.py`, `src/shogi_mcp/gui/kif_io_dialog.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-011`, `CN-PLAY-INV-001`〜`006`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-009`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`）
 
 ## 1. 画面概要・画面遷移
 
-Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィジェットに `QStackedWidget` を採用し、和モダンテーマのもとで **ホーム／スタート画面（`HomeView`：3 ステップ・ウィザード型）** と **対局画面（`game_view`）** を切り替える 2 画面構成を提供する。
+Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィジェットに `QStackedWidget` を採用し、和モダンテーマのもとで **ホーム／スタート画面（`HomeView`：3 ステップ・ウィザード型）**・**対局画面（`game_view`）**・**対局履歴一覧画面（`HistoryView`）**・**棋譜振り返り・アドバイス画面（`ReviewView`）** の 4 画面構成を提供する。
 アプリ起動時・対局画面の「← ホーム」押下時・終局オーバーレイの「ホームへ戻る」押下時は `HomeView` の Step 1 を表示し、MCP 接続設定および 2 段ステータス詳細確認はヘッダー右上の 3 段階ステータスバッジ（`McpStatusBadge`）または Step 1 バナーから開く **MCP 接続・エージェント状態モーダル（`McpConnectionDialog`）** へ集約する。
 
 ```mermaid
 flowchart LR
     Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局を開始する」／「コーチング対局を開始する」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
+    Home -->|"「📜 対局履歴」 / 「対局履歴一覧を見る →」"| History["対局履歴一覧画面<br/>(HistoryView)"]
+    Home -->|"「📜 直前を振り返る」"| Review["棋譜振り返り画面<br/>(ReviewView)"]
+    History -->|"「← ホーム」"| Home
+    History -->|"「振り返る」 / 「追加してすぐ振り返る →」"| Review
+    History -->|"「📥 .kif を読み込む…」"| KifModal["`.kif` 読込/書出モーダル<br/>(KifIoDialog)"]
+    History -->|"「.kif」"| KifModal
+    Overlay -->|"「📜 この対局を振り返る」"| Review
+    Overlay -->|"「📤 .kif 書き出し」"| KifModal
+    Review -->|"「← ホームへ戻る」 / 「← 対局履歴へ戻る」 / 「← 終局画面へ戻る」"| Home
+    Review -->|"「📋 まとめカルテ」"| SummaryModal["まとめカルテダイアログ<br/>(ReviewSummaryDialog)"]
+    Review -->|"「📤 .kif」"| KifModal
     Home -->|"Step 2 カスタム「カスタムキャラクターを編集…」"| CustomModal["カスタムキャラクター編集モーダル<br/>(CustomPersonaDialog)"]
     CustomModal -->|"「立ち絵画像を選択…」 / 「アイコン位置を調整」"| CropModal["丸形アイコントリミングモーダル<br/>(AvatarCropDialog)"]
     CropModal -->|"決定 / キャンセル"| CustomModal
@@ -225,4 +236,6 @@ flowchart LR
 - **持ち駒クリック（`HandPieceButton`）**: ミニ五角形駒ボタン選択で `piece_selected` 発火 → 盤面の合法打ち先をドットガイド表示。盤面クリックで打ち着手確定・`selection_cleared` により持ち駒選択解除。
 - **チャット送信・表示設定ポップアップ（アイコンサイズ／文字サイズ切替）・プロフィール閲覧**: 複数行一体型コンポーザー上で `Enter`（修飾キーなし・IME 変換確定時を除く）または紙飛行機アイコン付き「送信」ピルボタン押下で送信し、`Shift+Enter` で改行を挿入する。空文字・空白・改行のみの入力は送信抑止。入力欄フォーカス中はコンポーザーカードの枠線を強調する。送信成功時に入力欄をクリアし、吹き出しカード追記後に最下部へ自動スクロールする。ヘッダー右上の「表示」ポップアップボタン押下で軽量ポップアップカードを開閉し、内部の「アイコンサイズ（小 36px / 中 52px / 大 72px）」および「文字サイズ（小 / 中 / 大 / 特大）」セグメント押下で既存・新規の AI 吹き出しアイコンサイズ・バブル最大幅・文字サイズ・入力欄高さを即時更新し、`QSettings` へ永続化する（ヘッダー左上 26px および相手駒台 20px のミニアイコンは省スペースのため固定）。チャットヘッダー・AI 吹き出し左横・相手駒台の丸形アイコン押下で閲覧専用 `PersonaProfileDialog` を開き、対局中いつでも盤面・手番・自動応答を妨害せずに立ち絵と紹介文を確認できる。
 - **音声設定・クイックミュート・BGM/SE・ボイス読み上げ・王手カットイン連動**: ホーム／対局ヘッダーのクイックミュートボタン（`btnRole="audioMute"`）押下で BGM・SE・ボイスを一括消音／個別ミュート状態を保持した解除に切り替え、「音声設定」ボタンから `AudioSettingsDialog` を開いて各チャンネル音量・ミュート・読み上げ／カットイン ON/OFF を即時反映・永続化する。画面遷移・モード（通常対局: `bgm_match_normal.ogg` / コーチングモード: `bgm_match_coaching.ogg`）・着手・駒取り・打ち・成り・王手・対局開始・終局・AI チャット受信に合わせて `AudioManager` の BGM/SE を自動再生し、アプリ起動描画後に `VoiceController.warmup()` を非ブロッキング実行したうえで、対局画面表示中の AI 発言受信時は文分割先行合成による `VoiceController` 非ブロッキング順次再生（重複抑止・試し聴き連動・`QBuffer` メモリ再生・終局／新規対局／ホーム復帰時キャンセル・終了時停止）を行う。未終局かつ対局画面表示中の王手発生時（`cutin_enabled=True`）は `se_check.wav` と同期して `CheckCutInOverlay`（クリック透過・連続王手割り込みリスタート・終局時抑止）を約 1.15 秒間表示する。
+- **対局履歴一覧画面（`HistoryView`）**: `panelRole="slimHeader" / "reviewToolbar" / "historyRow" / "card"`, `inputRole="filterSelect" / "search"`, `badgeRole="historyCount" / "latestMatch" / "sourceKif" / "historyResultWin" / "historyResultLoss" / "historyResultNeutral"`, `scrollRole="historyList"` を適用。ヘッダー（`← ホーム`・件数バッジ・`📥 .kif を読み込む…`）、勝敗／種別フィルタ＋検索＋リセット、一覧行（直前バッジ・外部 `.kif` タグ・`振り返る`・`.kif`・確認付き `削除`）、0 件／一致なし空状態カードを備え、振り返り画面往復時にフィルタ・検索・スクロール位置を維持する。
+- **棋譜振り返り画面（`ReviewView`）とまとめカルテ（`ReviewSummaryDialog`）**: `panelRole="reviewToolbar" / "reviewPlaybackBar" / "reviewCompareActual" / "reviewCompareBest" / "reviewCommentaryCard" / "reviewSummaryCard" / "reviewSummaryFocus"`, `btnRole="reviewChip" / "reviewQuestionChip" / "playbackControl" / "reviewToggle"`, `tabRole="reviewRight"`, `listRole="reviewMoveList"`, `progressRole="reviewAnalysis"`, `inputRole="reviewQuestion"` を適用。左上戻り先ボタンは呼び出し元に応じて `← ホームへ戻る` / `← 対局履歴へ戻る` / `← 終局画面へ戻る` へ自動切替する。
 - **コーチングモード操作トリガー（`CoachingActionBar` / `BlunderBannerWidget` / `ChatPanel`）**: 盤面下の `💡 ヒント` ボタン押下で `ヒント ○○○` → `方針 ●○○` → `駒 ●●○` → `矢印 ●●●` → `ヒント ○○○` を非ブロッキング循環し、段階に応じたヒント要約・盤面強調・攻め(青)/守り(緑)矢印を更新する。`↩ 待った` で人間の直前手番へ巻き戻し、`？ 相手の狙いは` およびクイック質問チップ「相手の狙いは？」で直前 BOT 手の事実データを添えてコーチへ質問を送り、その他チップでチャット送信を行う。`✨ 1手おまかせ` は推奨手を非ブロッキング代理着手して BOT 応手へ進める。大悪手保留時は非ブロッキングの「⚠️ ちょっと待った！」バナーから `↩ やり直す` または `そのまま指す` を選択でき、サポート頻度セグメントの切替は盤面・手番・チャットを破壊せず即時反映・永続化する。
