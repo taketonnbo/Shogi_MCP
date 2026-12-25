@@ -460,8 +460,13 @@ class HistoryView(QWidget):
         preserve_state: bool = True,
     ) -> None:
         """一覧データを更新する（`preserve_state=True` 時はフィルタ・検索・スクロールを保持）."""
-        saved_scroll = self.list_scroll.verticalScrollBar().value() if preserve_state else 0
-        if not preserve_state:
+        if preserve_state:
+            current_scroll = self.list_scroll.verticalScrollBar().value()
+            saved_scroll = current_scroll if current_scroll > 0 else self._saved_scroll_value
+            self._saved_scroll_value = saved_scroll
+        else:
+            saved_scroll = 0
+            self._saved_scroll_value = 0
             self.reset_filters(rebuild=False)
         self._all_entries = list(entries)
         total = len(self._all_entries)
@@ -495,6 +500,7 @@ class HistoryView(QWidget):
             self.source_combo.blockSignals(False)
             self.search_input.blockSignals(False)
         if rebuild:
+            self._saved_scroll_value = 0
             self._rebuild_rows(restore_scroll=0)
 
     def _clear_rows(self) -> None:
@@ -558,6 +564,7 @@ class HistoryView(QWidget):
         target = next((e for e in self._all_entries if e.record_id == record_id), None)
         if target is None:
             return
+        self.save_scroll_position()
         title = format_history_match_title(target)
         confirmed = self._confirm_delete(
             self,
