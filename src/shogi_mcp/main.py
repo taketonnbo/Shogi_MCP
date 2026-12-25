@@ -12,6 +12,7 @@ from shogi_mcp.application import (
     AudioSettingsStore,
     CoachingSettingsStore,
     EngineSettingsStore,
+    FileMatchHistoryStore,
     GameApplicationService,
     PersonaSettingsStore,
 )
@@ -129,10 +130,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine_store = EngineSettingsStore()
     initial_strength_level = engine_store.resolve_strength_level()
     coaching_store = CoachingSettingsStore()
+    history_store = FileMatchHistoryStore()
     service = GameApplicationService(
         initial_persona=initial_persona,
         initial_strength_level=initial_strength_level,
         coaching_settings_store=coaching_store,
+        history_repository=history_store,
     )
     try:
         mcp_server = EmbeddedMcpServer(

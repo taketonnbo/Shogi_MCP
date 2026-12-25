@@ -432,7 +432,9 @@ class CoachingCoordinator:
                         coaching_payload=err_payload,
                     )
                 )
+            should_save_history = False
             if snap.is_finished:
+                should_save_history = svc._begin_history_save_locked(snap)
                 events.append(GameEvent(GameEventKind.GAME_FINISHED, snap))
             else:
                 baseline = (
@@ -458,6 +460,8 @@ class CoachingCoordinator:
             svc._enqueue_locked(events)
             svc._turn_cond.notify_all()
 
+        if should_save_history:
+            svc._persist_finished_game_safe(snap, already_reserved=True)
         svc._drain_events()
         if ctx is not None:
             self._run_post_bot_analysis(analyzer, coach_level, ctx)

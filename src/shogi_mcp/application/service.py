@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from shogi_mcp.application import coaching_actions
 from shogi_mcp.application.coaching import (
@@ -44,6 +45,13 @@ from shogi_mcp.application.events import (
     TurnWaitStatus,
     build_match_summary,
 )
+from shogi_mcp.application.history_store import (
+    MatchHistoryEntry,
+    MatchHistoryRecord,
+    MatchHistoryRepository,
+    MatchHistorySaveResult,
+    MatchHistorySource,
+)
 from shogi_mcp.application.persona import (
     AgentPersona,
     get_default_persona,
@@ -54,8 +62,10 @@ from shogi_mcp.domain import (
     ChatMessage,
     Game,
     GameAlreadyFinishedError,
+    GameEndReason,
     GameInProgressError,
     GameMode,
+    KifHeader,
     Move,
     NotYourTurnError,
     Participant,
@@ -63,6 +73,8 @@ from shogi_mcp.domain import (
     PieceType,
     Position,
     Turn,
+    decode_kif_bytes,
+    export_kif,
     format_board_human,
     format_move_ja,
     is_in_check,
@@ -102,6 +114,7 @@ class GameApplicationService:
         coaching_settings_store: CoachingSettingsStore | None = None,
         coaching_analyzer: CoachingAnalyzer | None = None,
         coach_strength_level: StrengthLevel | None = None,
+        history_repository: MatchHistoryRepository | None = None,
         auto_start_bot: bool = True,
         bot_min_move_delay_sec: float = DEFAULT_BOT_MIN_MOVE_DELAY_SEC,
     ) -> None:
@@ -110,6 +123,9 @@ class GameApplicationService:
         self._game_id = 1
         self._revision = 0
         self._coaching_generation = 0
+        self._history_repository: MatchHistoryRepository | None = history_repository
+        self._last_saved_history_game_id: int = 0
+        self._pending_history_save_game_ids: set[int] = set()
 
         resolved_mode = GameMode.from_raw(initial_game_mode, default=DEFAULT_GAME_MODE)
         self._coaching_settings_store = coaching_settings_store
@@ -185,6 +201,183 @@ class GameApplicationService:
             store.save(settings)
         except Exception:
             logger.warning("コーチング設定の永続化に失敗しました。")
+
+    def _begin_history_save_locked(self, snapshot: GameSnapshot) -> bool:
+        """終局スナップショットの履歴保存を予約し、呼び出し元が保存を担うべきなら True を返す.
+
+        予約中は `_pending_history_save_game_ids` により `GAME_FINISHED` の先行配信および
+        `wait_for_agent_turn` の保存完了前起床を抑制する。
+        """
+        if snapshot.result is None or self._history_repository is None:
+            return False
+        if (
+            snapshot.game_id in self._pending_history_save_game_ids
+            or snapshot.game_id <= self._last_saved_history_game_id
+        ):
+            return False
+        self._last_saved_history_game_id = snapshot.game_id
+        self._pending_history_save_game_ids.add(snapshot.game_id)
+        return True
+
+    def _persist_finished_game_safe(
+        self,
+        snapshot: GameSnapshot,
+        *,
+        already_reserved: bool = False,
+    ) -> None:
+        """終局スナップショットをロック外で非破壊に履歴ストアへ自動保存する."""
+        if snapshot.result is None:
+            return
+        with self._lock:
+            repo = self._history_repository
+            if repo is None:
+                self._pending_history_save_game_ids.discard(snapshot.game_id)
+                self._turn_cond.notify_all()
+                return
+            if not already_reserved and not self._begin_history_save_locked(snapshot):
+                return
+
+        try:
+            played_at = datetime.now(UTC)
+            is_coaching = snapshot.game_mode is GameMode.COACHING
+            source = MatchHistorySource.COACHING if is_coaching else MatchHistorySource.NORMAL
+            opponent_name = (
+                f"将棋BOT（{snapshot.strength_level.short_ja}）"
+                if is_coaching
+                else snapshot.agent_persona.display_name
+            )
+            if snapshot.human_turn is Turn.SENTE:
+                sente_name, gote_name = "あなた", opponent_name
+            else:
+                sente_name, gote_name = opponent_name, "あなた"
+            event_name = "Shogi_MCP コーチング" if is_coaching else "Shogi_MCP 対局"
+            header = KifHeader(
+                sente_name=sente_name,
+                gote_name=gote_name,
+                handicap="平手",
+                event=event_name,
+                start_datetime=played_at.astimezone().strftime("%Y/%m/%d %H:%M:%S"),
+            )
+            result = snapshot.result
+            is_out_of_turn_resign = (
+                result.reason is GameEndReason.RESIGNATION
+                and result.winner is not snapshot.position.turn.opponent
+            )
+            if is_out_of_turn_resign:
+                # KIF 仕様の厳格検証と整合させるため本体は result=None＋コメントで保存する。
+                # index.json 破損後の再スキャン復旧時は result_summary_ja が「中断・未終局」になる。
+                kif_text = export_kif(
+                    snapshot.move_history,
+                    header=header,
+                    result=None,
+                    comments={len(snapshot.move_history): f"{result.summary_ja}（相手手番中投了）"},
+                    include_comments=True,
+                )
+            else:
+                kif_text = export_kif(
+                    snapshot.move_history,
+                    header=header,
+                    result=result,
+                    include_comments=True,
+                )
+            repo.save_record(
+                kif_text=kif_text,
+                source=source,
+                played_at=played_at,
+                human_turn=snapshot.human_turn,
+                persona_id=snapshot.agent_persona.persona_id,
+                strength_level=snapshot.strength_level,
+                result_override=result if is_out_of_turn_resign else None,
+                allow_duplicate=True,
+            )
+        except Exception:
+            logger.warning(
+                "終局対局履歴の自動保存に失敗しました（対局進行には影響しません）。",
+                exc_info=True,
+            )
+        finally:
+            with self._lock:
+                self._pending_history_save_game_ids.discard(snapshot.game_id)
+                self._turn_cond.notify_all()
+
+    def get_latest_history_entry(
+        self,
+        *,
+        source: MatchHistorySource | None = None,
+    ) -> MatchHistoryEntry | None:
+        """直前の対局履歴メタデータ 1 件を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.get_latest(source=source)
+
+    def get_history_count(self, *, source: MatchHistorySource | None = None) -> int:
+        """保存済みの対局履歴件数を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return 0
+        return repo.count(source=source)
+
+    def list_history_entries(
+        self,
+        *,
+        source: MatchHistorySource | None = None,
+        limit: int | None = None,
+    ) -> tuple[MatchHistoryEntry, ...]:
+        """新しい順の対局履歴一覧を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return ()
+        return repo.list_entries(source=source, limit=limit)
+
+    def load_history_kif_text(self, record_id: str) -> str | None:
+        """指定履歴 ID の UTF-8 正規化済み `.kif` 本文を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.load_kif_text(record_id)
+
+    def load_history_record(self, record_id: str) -> MatchHistoryRecord | None:
+        """指定履歴 ID のメタデータと `.kif` 本文を取得する."""
+        repo = self._history_repository
+        if repo is None:
+            return None
+        return repo.load_record(record_id)
+
+    def delete_history_record(self, record_id: str) -> bool:
+        """指定履歴 ID の記録および関連キャッシュを削除する."""
+        repo = self._history_repository
+        if repo is None:
+            return False
+        return repo.delete_record(record_id)
+
+    def import_history_kif(
+        self,
+        source_data: str | bytes | Path,
+        *,
+        played_at: datetime | None = None,
+        allow_duplicate: bool = False,
+    ) -> MatchHistorySaveResult:
+        """外部 `.kif`（ファイルパス・バイト列・文字列）を検証して履歴へコピー取込する.
+
+        元ファイルパスへの参照は一切保持せず、UTF-8 正規化したコピーを内部保存する。
+        """
+        repo = self._history_repository
+        if repo is None:
+            raise RuntimeError("対局履歴ストアが設定されていません。")
+        if isinstance(source_data, Path):
+            raw_bytes = source_data.read_bytes()
+            kif_text, _ = decode_kif_bytes(raw_bytes)
+        elif isinstance(source_data, bytes):
+            kif_text, _ = decode_kif_bytes(source_data)
+        else:
+            kif_text = source_data
+        return repo.save_record(
+            kif_text=kif_text,
+            source=MatchHistorySource.KIF_IMPORT,
+            played_at=played_at,
+            allow_duplicate=allow_duplicate,
+        )
 
     def subscribe(self, listener: GameEventListener) -> Callable[[], None]:
         """状態変化イベントの購読を登録し、購読解除関数を返す."""
@@ -268,6 +461,15 @@ class GameApplicationService:
             while True:
                 with self._lock:
                     if not self._event_queue:
+                        self._dispatching = False
+                        return
+                    head = self._event_queue[0]
+                    if (
+                        head.kind is GameEventKind.GAME_FINISHED
+                        and head.snapshot.game_id in self._pending_history_save_game_ids
+                    ):
+                        # 履歴保存完了前に他スレッドが GAME_FINISHED を先行配信しないよう
+                        # キューへ残したまま非ブロッキングで抜け、保存完了後の drain に委ねる
                         self._dispatching = False
                         return
                     event = self._event_queue.popleft()
@@ -683,12 +885,16 @@ class GameApplicationService:
                         chat_message=added_chat,
                     )
                 )
+            should_save_history = False
             if snapshot.is_finished:
+                should_save_history = self._begin_history_save_locked(snapshot)
                 events.append(GameEvent(kind=GameEventKind.GAME_FINISHED, snapshot=snapshot))
 
             self._enqueue_locked(events)
             self._turn_cond.notify_all()
 
+        if should_save_history:
+            self._persist_finished_game_safe(snapshot, already_reserved=True)
         self._drain_events()
 
         if post_human_task is not None:
@@ -812,6 +1018,9 @@ class GameApplicationService:
                         chat_message=added_chat,
                     )
                 )
+            should_save_history = (
+                self._begin_history_save_locked(snapshot) if snapshot.is_finished else False
+            )
             events.append(GameEvent(kind=GameEventKind.GAME_FINISHED, snapshot=snapshot))
 
             self._enqueue_locked(events)
@@ -819,6 +1028,8 @@ class GameApplicationService:
 
         if cancel_needed:
             self.cancel_engine_analysis()
+        if should_save_history:
+            self._persist_finished_game_safe(snapshot, already_reserved=True)
         self._drain_events()
         return snapshot
 
@@ -967,14 +1178,35 @@ class GameApplicationService:
                     )
 
                 if self._game.is_finished:
-                    self._agent_seen_chat_index = len(self._chat_messages)
-                    snap = self._build_snapshot_locked()
-                    assert snap.result is not None
-                    return TurnWaitOutcome(
-                        status=TurnWaitStatus.GAME_FINISHED,
-                        snapshot=snap,
-                        reason=f"対局が終局しました: {snap.result.summary_ja}",
-                    )
+                    if self._game_id not in self._pending_history_save_game_ids:
+                        self._agent_seen_chat_index = len(self._chat_messages)
+                        snap = self._build_snapshot_locked()
+                        assert snap.result is not None
+                        return TurnWaitOutcome(
+                            status=TurnWaitStatus.GAME_FINISHED,
+                            snapshot=snap,
+                            reason=f"対局が終局しました: {snap.result.summary_ja}",
+                        )
+                    save_wait_slice: float | None
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return TurnWaitOutcome(
+                                status=TurnWaitStatus.TIMEOUT,
+                                snapshot=self._build_snapshot_locked(),
+                                reason=(
+                                    "手番待機がタイムアウトしましたが対局は継続中です。"
+                                    "待機を終了してユーザーへ返答せず、即座に `wait_for_turn` を"
+                                    "再呼び出しして待機を継続してください。"
+                                ),
+                            )
+                        save_wait_slice = (
+                            min(remaining, 0.1) if cancel_event is not None else remaining
+                        )
+                    else:
+                        save_wait_slice = 0.1 if cancel_event is not None else None
+                    self._turn_cond.wait(timeout=save_wait_slice)
+                    continue
 
                 if self._game.mode is GameMode.COACHING:
                     if self._coaching.pending_events:
