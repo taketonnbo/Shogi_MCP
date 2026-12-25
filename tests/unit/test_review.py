@@ -19,6 +19,7 @@ from shogi_mcp.application.review import (
     MoveReviewVerdict,
     ReviewAnalyzer,
     ReviewCacheStore,
+    ReviewCandidateSummary,
     ReviewProgress,
     ReviewQuestionKind,
     ReviewThresholds,
@@ -30,6 +31,7 @@ from shogi_mcp.application.review import (
     select_good_moves,
     validate_review_record_id,
 )
+from shogi_mcp.application.review_models import arrow_from_dict
 from shogi_mcp.domain import (
     Move,
     Position,
@@ -212,6 +214,7 @@ def test_review_thresholds_validation_and_roundtrip() -> None:
         (300, False, False, False, MoveReviewVerdict.BLUNDER),
         (0, True, False, True, MoveReviewVerdict.BLUNDER),
         (10, False, True, False, MoveReviewVerdict.BLUNDER),
+        (0, False, True, True, MoveReviewVerdict.GOOD),
     ],
 )
 def test_classify_move_verdict_boundaries(
@@ -732,3 +735,252 @@ def test_wait_for_idle_when_no_thread() -> None:
     t0 = time.monotonic()
     analyzer.cancel_current_analysis()
     assert time.monotonic() - t0 < 1.0
+
+
+def test_missed_winning_mate_and_no_30000_leakage() -> None:
+    moves = ("7g7f", "3c3d")
+    positions = _make_positions(moves)
+    sfens = [position_to_sfen(p) for p in positions]
+
+    # 推奨手(2g2f)とは別の手(7g7f)を指して勝ち詰みを逃したケース
+    resp_miss = {
+        sfens[0]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "2g2f", "2六歩", None, mate_plies=3, pv=("2g2f",)),),
+            best_move="2g2f",
+        ),
+        sfens[1]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "3c3d", "3四歩", -100, mate_plies=None, pv=("3c3d",)),),
+            best_move="3c3d",
+        ),
+    }
+    res_miss = ReviewAnalyzer(
+        _MockEngineAnalyzer(lambda p, _l, _m: resp_miss[position_to_sfen(p)])
+    ).analyze_moves(moves[:1], target_turn=Turn.SENTE)
+    item_miss = res_miss.items[0]
+    assert item_miss.missed_winning_mate is True
+    assert item_miss.verdict is MoveReviewVerdict.BLUNDER
+    assert item_miss.score_drop_cp == 0
+    rec_resp = build_review_question_response(item_miss, ReviewQuestionKind.RECOMMENDED_AIM)
+    assert "30000" not in rec_resp
+    assert "勝ちの詰み筋" in rec_resp
+    for tip in res_miss.next_game_focus_ja:
+        assert "30000" not in tip
+        _assert_no_forbidden_labels(tip)
+
+    # 推奨手(7g7f)一致時に探索揺らぎで着手後詰みが消えたケース -> GOOD（誤爆しない）
+    resp_match = {
+        sfens[0]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "7g7f", "7六歩", None, mate_plies=3, pv=("7g7f",)),),
+            best_move="7g7f",
+        ),
+        sfens[1]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "3c3d", "3四歩", -100, mate_plies=None, pv=("3c3d",)),),
+            best_move="3c3d",
+        ),
+    }
+    res_match = ReviewAnalyzer(
+        _MockEngineAnalyzer(lambda p, _l, _m: resp_match[position_to_sfen(p)])
+    ).analyze_moves(moves[:1], target_turn=Turn.SENTE)
+    assert res_match.items[0].missed_winning_mate is False
+    assert res_match.items[0].verdict is MoveReviewVerdict.GOOD
+    assert res_match.items[0].score_drop_cp == 0
+
+
+def test_was_already_mated_and_other_candidates_mate_display() -> None:
+    moves = ("7g7f",)
+    positions = _make_positions(moves)
+    sfens = [position_to_sfen(p) for p in positions]
+    responses = {
+        sfens[0]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(
+                _cand(1, "2g2f", "2六歩", None, mate_plies=-5, pv=("2g2f",)),
+                _cand(2, "5g5f", "5六歩", None, mate_plies=-3, pv=("5g5f",)),
+                _cand(3, "7g7f", "7六歩", None, mate_plies=3, pv=("7g7f",)),
+            ),
+            best_move="2g2f",
+        ),
+        sfens[1]: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "3c3d", "3四歩", None, mate_plies=3, pv=("3c3d",)),),
+            best_move="3c3d",
+        ),
+    }
+    res = ReviewAnalyzer(
+        _MockEngineAnalyzer(lambda p, _l, _m: responses[position_to_sfen(p)])
+    ).analyze_moves(moves, target_turn=Turn.SENTE)
+    item = res.items[0]
+    assert item.is_mated_after is False
+    assert item.score_drop_cp == 0
+
+    others_resp = build_review_question_response(item, ReviewQuestionKind.OTHER_CANDIDATES)
+    assert "被詰み（3手）" in others_resp
+    assert "詰み（3手）" in others_resp
+
+    # ReviewCandidateSummary 単体での負の mate_plies 表示確認
+    neg_item = MoveReviewItem(
+        move_index=1,
+        turn=Turn.SENTE,
+        played_move_usi="7g7f",
+        played_move_ja="7六歩",
+        recommended_move_usi="2g2f",
+        recommended_move_ja="2六歩",
+        score_before_cp=None,
+        score_after_cp=None,
+        score_drop_cp=0,
+        is_mated_after=False,
+        mate_in_plies=None,
+        missed_winning_mate=False,
+        verdict=MoveReviewVerdict.NORMAL,
+        other_candidates=(
+            ReviewCandidateSummary(
+                rank=2, move_usi="5g5f", move_ja="5六歩", score_cp=None, mate_plies=-3
+            ),
+        ),
+    )
+    assert "被詰み（3手）" in build_review_question_response(
+        neg_item, ReviewQuestionKind.OTHER_CANDIDATES
+    )
+
+
+def test_cache_incomplete_cancelled_initial_sfen_and_arrow_dashed_strict(tmp_path: Path) -> None:
+    store = ReviewCacheStore(base_dir=tmp_path / "reviews")
+    moves_sha = compute_moves_sha256(("7g7f",))
+    custom_sfen = "8k/9/7G1/9/9/9/9/9/K8 b G 1"
+
+    base_res = GameReviewResult(
+        target_turn=Turn.SENTE,
+        moves_sha256=moves_sha,
+        total_moves=1,
+        initial_sfen=custom_sfen,
+        completed=True,
+        cancelled=False,
+    )
+    store.save("custom_pos", base_res)
+    assert (
+        store.load(
+            "custom_pos",
+            expected_moves_sha256=moves_sha,
+            expected_initial_sfen=custom_sfen,
+        )
+        == base_res
+    )
+    assert (
+        store.load(
+            "custom_pos",
+            expected_moves_sha256=moves_sha,
+            expected_initial_sfen="lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+        )
+        is None
+    )
+
+    incomplete = GameReviewResult(
+        target_turn=Turn.SENTE,
+        moves_sha256=moves_sha,
+        total_moves=1,
+        completed=False,
+        cancelled=False,
+    )
+    store.save("incomplete", incomplete)
+    assert store.load("incomplete") is None
+
+    cancelled = GameReviewResult(
+        target_turn=Turn.SENTE,
+        moves_sha256=moves_sha,
+        total_moves=1,
+        completed=True,
+        cancelled=True,
+    )
+    store.save("cancelled", cancelled)
+    assert store.load("cancelled") is None
+
+    # arrow_from_dict の dashed 厳格検証
+    valid_arrow = {
+        "from_square_usi": "2g",
+        "to_square_usi": "2f",
+        "role": "offense",
+        "dashed": True,
+    }
+    assert arrow_from_dict(valid_arrow) is not None
+    assert arrow_from_dict({**valid_arrow, "dashed": "false"}) is None
+    assert arrow_from_dict({**valid_arrow, "dashed": 1}) is None
+
+
+def test_async_restart_after_cancel_and_shutdown_race() -> None:
+    moves = ("7g7f", "3c3d")
+    mock = _MockEngineAnalyzer(
+        lambda pos, _lvl, _mpv: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(
+                _cand(
+                    1,
+                    "2g2f" if pos.turn is Turn.SENTE else "3c3d",
+                    "テスト手",
+                    0,
+                    pv=("2g2f" if pos.turn is Turn.SENTE else "3c3d",),
+                ),
+            ),
+            best_move="2g2f" if pos.turn is Turn.SENTE else "3c3d",
+        )
+    )
+    analyzer = ReviewAnalyzer(mock)
+    analyzer.cancel_current_analysis()
+
+    done_event = threading.Event()
+    results: list[tuple[int, GameReviewResult]] = []
+
+    def _on_complete(g: int, r: GameReviewResult) -> None:
+        results.append((g, r))
+        done_event.set()
+
+    gen = analyzer.start_analysis(moves, target_turn=Turn.SENTE, on_complete=_on_complete)
+    assert done_event.wait(timeout=3.0)
+    assert analyzer.wait_for_idle(timeout_sec=2.0) is True
+    assert len(results) == 1
+    assert results[0][0] == gen
+    assert results[0][1].completed is True
+
+    # shutdown 並行呼び出しでもクラッシュ・孤立スレッドが起きない
+    def _try_start() -> None:
+        for _ in range(10):
+            try:
+                analyzer.start_analysis(moves, target_turn=Turn.SENTE)
+            except RuntimeError:
+                return
+
+    t = threading.Thread(target=_try_start)
+    t.start()
+    analyzer.shutdown(timeout_sec=2.0)
+    t.join(timeout=2.0)
+    assert analyzer.wait_for_idle(timeout_sec=2.0) is True
+    assert mock.close_count >= 1
+
+
+def test_analyze_moves_non_standard_initial_position_linear() -> None:
+    start_pos = sfen_to_position("8k/9/7G1/9/9/9/9/9/K8 b G 1", validate_conservation=False)
+    moves = ("G*1b",)
+    mock = _MockEngineAnalyzer(
+        lambda _p, _l, _m: EngineAnalysisResult(
+            available=True,
+            strength_level=StrengthLevel.MATSU,
+            candidates=(_cand(1, "G*1b", "1二金打", None, mate_plies=1, pv=("G*1b",)),),
+            best_move="G*1b",
+        )
+    )
+    res = ReviewAnalyzer(mock).analyze_moves(
+        moves, target_turn=Turn.SENTE, initial_position=start_pos
+    )
+    assert res.initial_sfen == position_to_sfen(start_pos)
+    assert res.completed is True
+    assert res.items[0].mate_in_plies == 0
