@@ -51,7 +51,8 @@
       "code_patterns": [
         "src/shogi_mcp/domain/__init__.py",
         "src/shogi_mcp/domain/rules.py",
-        "src/shogi_mcp/domain/game.py"
+        "src/shogi_mcp/domain/game.py",
+        "src/shogi_mcp/domain/kif.py"
       ],
       "primary_specs": [
         "設計/基本設計/機能仕様/将棋ルール・対局進行.md",
