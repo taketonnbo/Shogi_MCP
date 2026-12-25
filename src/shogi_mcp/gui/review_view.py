@@ -45,6 +45,7 @@ from shogi_mcp.application import (
     compute_moves_sha256,
 )
 from shogi_mcp.domain import (
+    GameResult,
     KifHeader,
     Move,
     Position,
@@ -212,6 +213,7 @@ class ReviewView(QWidget):
         self._record_id: str | None = None
         self._match_title = ""
         self._kif_header = KifHeader()
+        self._game_result: GameResult | None = None
         self._is_external_kif = False
         self._target_turn: Turn = Turn.SENTE
         self._moves: tuple[Move, ...] = ()
@@ -637,6 +639,16 @@ class ReviewView(QWidget):
         return self._kif_header
 
     @property
+    def game_result(self) -> GameResult | None:
+        """現在の振り返り対象棋譜の終局結果を返す（未終局・不明時は None）."""
+        return self._game_result
+
+    @property
+    def is_showing_pre_move_position(self) -> bool:
+        """比較矢印との整合のため現在着手直前局面を表示中であれば True を返す."""
+        return self._current_index >= 1 and self._compare_arrows_enabled
+
+    @property
     def review_result(self) -> GameReviewResult | None:
         """現在の振り返り解析結果を返す."""
         return self._review_result
@@ -683,6 +695,7 @@ class ReviewView(QWidget):
         match_title: str = "",
         record_id: str | None = None,
         kif_header: KifHeader | None = None,
+        game_result: GameResult | None = None,
         is_external_kif: bool = False,
         initial_position: Position | None = None,
         precomputed_result: GameReviewResult | None = None,
@@ -697,6 +710,7 @@ class ReviewView(QWidget):
         self._record_id = record_id
         self._match_title = match_title.strip() or "対局記録"
         self._kif_header = kif_header if kif_header is not None else KifHeader()
+        self._game_result = game_result
         self._is_external_kif = bool(is_external_kif)
         self._target_turn = target_turn
         self._moves = tuple(moves)
@@ -925,11 +939,18 @@ class ReviewView(QWidget):
             "true" if self._compare_arrows_enabled else "false",
         )
         refresh_widget_style(self.compare_arrows_button)
+        self._sync_board_and_captured()
         self._sync_advice_and_arrows()
 
     # ===== UI 同期 =====
+    def _display_position_for_current_state(self) -> Position:
+        """比較矢印表示中は着手直前局面、それ以外は現在手数局面を返す."""
+        if self.is_showing_pre_move_position:
+            return self._positions[self._current_index - 1]
+        return self._positions[self._current_index]
+
     def _sync_board_and_captured(self) -> None:
-        pos = self._positions[self._current_index]
+        pos = self._display_position_for_current_state()
         self.board_widget.set_review_flipped(self._flipped)
         self.board_widget.set_preview_position(pos)
 
@@ -967,12 +988,9 @@ class ReviewView(QWidget):
 
     def _sync_advice_and_arrows(self) -> None:
         item = self._items_by_move_index.get(self._current_index)
-        # 矢印は「その手を指す前の盤面」へ出すのではなく、比較しやすいように
-        # 対象手数（1..N）の着手前局面または現在手数に合わせて表示する:
-        # ここでは選択中手数の実戦手・おすすめ手矢印を盤面へ比較描画する。
-        if self._current_index >= 1:
-            # 比較矢印（移動元→移動先）は着手直前の駒位置を基準に見ると最も自然だが、
-            # プレビュー盤面自体は `positions[current_index]` を維持しつつ矢印を表示する
+        # 比較矢印（赤点線／青実線）は `_sync_board_and_captured()` が表示する
+        # 着手直前局面（positions[current_index - 1]）基準の移動元・移動先と厳密一致させる。
+        if self._current_index >= 1 and self._compare_arrows_enabled:
             actual_arrow, best_arrow = _resolve_comparison_arrows(
                 self._current_index,
                 self._moves,
@@ -981,10 +999,14 @@ class ReviewView(QWidget):
             self.board_widget.set_review_arrows(
                 actual_arrow=actual_arrow,
                 recommended_arrow=best_arrow,
-                visible=self._compare_arrows_enabled,
+                visible=True,
             )
         else:
-            self.board_widget.clear_review_arrows()
+            self.board_widget.set_review_arrows(
+                actual_arrow=None,
+                recommended_arrow=None,
+                visible=self._compare_arrows_enabled,
+            )
 
         if self._current_index == 0:
             self.diag_move_label.setText("開始局面（平手）")
@@ -1203,11 +1225,10 @@ class ReviewView(QWidget):
         self._show_offline_answer(item, kind, text)
 
     def receive_agent_response(self, response: ReviewResponse) -> None:
-        """GUI スレッド上で MCP 振り返り応答を受信しアドバイスカードへ反映する."""
+        """GUI スレッド上で待機中質問 ID と完全一致する MCP 振り返り応答のみ反映する."""
         if (
-            self._pending_question_request_id is not None
-            and response.request_id
-            and response.request_id != self._pending_question_request_id
+            not self._pending_question_request_id
+            or response.request_id != self._pending_question_request_id
         ):
             return
         self._clear_pending_question()
