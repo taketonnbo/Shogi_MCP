@@ -412,6 +412,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                     snapshot.agent_persona,
                     game_mode=snapshot.game_mode,
                     strength_label_ja=snapshot.strength_level.label_ja,
+                    is_review_mode=snapshot.is_review_mode,
                 ),
                 "next_action": (
                     f"timeout_sec に 0 以上 {_MAX_WAIT_TIMEOUT_SEC:g} 以下の数値を指定して "
@@ -442,6 +443,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "対局中いつでも人間へ対話メッセージを送信します。"
             "コーチングモードでは味方のコーチとして実況・ヒント・警告解説・質問回答・終局総評を"
             "伝える主要ツールです。"
+            "振り返りモード中は通常対局のチャット履歴へ混入させず、振り返り応答（`ReviewResponse`）"
+            "として GUI 側へ分離配信されます。"
             "盤面・持ち駒・手番・手数・対局結果には一切影響しません。"
             "任意の表情指定 `expression`（省略可、許可値: 'normal' / 'smug' / 'surprised' / "
             "'frustrated'、空文字・不正値時は局面・勝敗ルールへフォールバック）を指定できます。"
