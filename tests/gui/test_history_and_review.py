@@ -414,9 +414,13 @@ def test_three_return_paths_and_state_preservation(
         qtbot.mouseClick(window.home_view.history_button, Qt.MouseButton.LeftButton)
         assert window.is_history_view_active
         window.history_view.search_input.setText("テスト名人戦")
-        window.history_view.source_combo.setCurrentIndex(3)  # kif_import
+        qtbot.mouseClick(
+            window.history_view.source_buttons[MatchHistorySource.KIF_IMPORT.value],
+            Qt.MouseButton.LeftButton,
+        )
         QApplication.processEvents()
         assert len(window.history_view.visible_entries) == 1
+        assert window.history_view.reset_filter_button.isVisible()
         row = window.history_view.row_widgets[0]
         qtbot.mouseClick(row.review_button, Qt.MouseButton.LeftButton)
         assert window.is_review_view_active
@@ -488,18 +492,26 @@ def test_history_filter_and_confirmed_delete(
         QApplication.processEvents()
         assert len(window.history_view.visible_entries) == 3
 
-        # 勝敗フィルタ: 勝ち
-        window.history_view.outcome_combo.setCurrentIndex(1)
+        # 初期状態ではクリアボタンは非表示
+        assert window.history_view.reset_filter_button.isHidden()
+
+        # 勝敗フィルタ: 勝ち（セグメントボタン 1 クリック）
+        qtbot.mouseClick(window.history_view.outcome_buttons["win"], Qt.MouseButton.LeftButton)
+        assert window.history_view.outcome_buttons["win"].property("selected") == "true"
+        assert window.history_view.outcome_buttons["all"].property("selected") == "false"
+        assert not window.history_view.reset_filter_button.isHidden()
         assert len(window.history_view.visible_entries) == 1
         assert window.history_view.visible_entries[0].source is MatchHistorySource.COACHING
 
         # 勝敗フィルタ: 負け
-        window.history_view.outcome_combo.setCurrentIndex(2)
+        qtbot.mouseClick(window.history_view.outcome_buttons["loss"], Qt.MouseButton.LeftButton)
+        assert window.history_view.outcome_buttons["loss"].property("selected") == "true"
         assert len(window.history_view.visible_entries) == 1
         assert window.history_view.visible_entries[0].source is MatchHistorySource.NORMAL
 
-        # フィルタ解除 → 削除キャンセル時は件数維持
+        # フィルタ解除 → 削除キャンセル時は件数維持・クリアボタン非表示
         window.history_view.reset_filters()
+        assert window.history_view.reset_filter_button.isHidden()
         assert len(window.history_view.visible_entries) == 3
         first_id = window.history_view.visible_entries[0].record_id
         qtbot.mouseClick(
