@@ -388,6 +388,7 @@ def test_three_return_paths_and_state_preservation(
     qapp: QApplication,
     qtbot: Any,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ホーム／対局履歴一覧／終局オーバーレイの 3 経路からの戻り先切替と状態保持."""
     prev = qapp.styleSheet()
@@ -395,6 +396,18 @@ def test_three_return_paths_and_state_preservation(
     window, service, store, _engine = _create_window(tmp_path)
     qtbot.addWidget(window)
     try:
+        setup_prompts: list[str] = []
+
+        def _accept_setup(
+            *,
+            match_title: str,
+            move_count: int,
+            initial_turn: Turn,
+        ) -> tuple[Any, Turn]:
+            setup_prompts.append(match_title)
+            return (service.get_persona(), initial_turn)
+
+        monkeypatch.setattr(window, "_prompt_review_setup", _accept_setup)
         ids = _seed_history(store)
         window.sync_history_state()
         window.resize(1120, 760)
@@ -453,6 +466,7 @@ def test_three_return_paths_and_state_preservation(
         assert window.is_review_view_active
         assert window.review_view.back_button.text() == "← 終局画面へ戻る"
         assert str(window.review_view.return_target) == ReviewReturnTarget.GAME_OVER.value
+        assert len(setup_prompts) == 3
         assert not window.game_over_overlay.isVisible()
 
         qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
@@ -1266,12 +1280,13 @@ def test_review_plan_a_persona_and_scrollable_chips_over_12(
         qapp.setStyleSheet(prev)
 
 
-def test_review_plan_a_advisor_picker_and_independence(
+def test_review_plan_b_setup_dialog_and_locked_session(
     qapp: QApplication,
     qtbot: Any,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """案 A アドバイザー切替ポップオーバー・対局設定からの独立・MCP反映を検証."""
+    """案 B 開始前モーダル（アドバイザー・視点選択）と振り返り中の固定・離脱解除を検証."""
     from shogi_mcp.application import (
         PERSONA_ID_ALICE,
         PERSONA_ID_CUSTOM,
@@ -1281,65 +1296,97 @@ def test_review_plan_a_advisor_picker_and_independence(
         PersonaSettings,
         get_preset_persona,
     )
+    from shogi_mcp.gui.review_setup_dialog import ReviewSetupDialog
 
     prev = qapp.styleSheet()
     qapp.setStyleSheet(build_app_stylesheet())
-    window, service, _store, _engine = _create_window(tmp_path)
+    window, service, store, _engine = _create_window(tmp_path)
     qtbot.addWidget(window)
     try:
+        ids = _seed_history(store)
         alice = get_preset_persona(PERSONA_ID_ALICE)
         sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
         kanade = get_preset_persona(PERSONA_ID_KANADE)
         service.set_persona(alice)
         window._sync_persona_widgets(alice, force=True)
+
+        # ダイアログ単体: カスタム未設定は無効、選択したキャラと視点が確定ボタン文言へ反映
+        dlg = ReviewSetupDialog(
+            match_title="あなた vs アリス・白鷺",
+            move_count=12,
+            persona_settings=PersonaSettings(),
+            initial_persona=alice,
+            initial_turn=Turn.SENTE,
+        )
+        qtbot.addWidget(dlg)
+        assert not dlg.advisor_buttons[PERSONA_ID_CUSTOM].isEnabled()
+        qtbot.mouseClick(dlg.advisor_buttons[PERSONA_ID_SEBASTIAN], Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(dlg.turn_buttons[Turn.GOTE], Qt.MouseButton.LeftButton)
+        assert dlg.selected_persona.persona_id == PERSONA_ID_SEBASTIAN
+        assert dlg.selected_turn is Turn.GOTE
+        assert dlg.start_button.text() == "セバスチャンと振り返る"
+
+        # カスタム設定済みの場合は選択可能
+        dlg_custom = ReviewSetupDialog(
+            match_title="テスト対局",
+            move_count=4,
+            persona_settings=PersonaSettings(
+                selected_persona_id=PERSONA_ID_CUSTOM,
+                custom=CustomPersonaConfig(display_name="自作先生", profile_text="丁寧な先生"),
+            ),
+            initial_persona=alice,
+            initial_turn=Turn.SENTE,
+        )
+        qtbot.addWidget(dlg_custom)
+        assert dlg_custom.advisor_buttons[PERSONA_ID_CUSTOM].isEnabled()
+        qtbot.mouseClick(dlg_custom.advisor_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+        assert dlg_custom.selected_persona.display_name == "自作先生"
+
+        # キャンセル時は振り返り画面へ遷移しない
+        monkeypatch.setattr(window, "_prompt_review_setup", lambda **_kw: None)
+        assert not window.open_review_for_record(
+            ids[-1],
+            return_target=ReviewReturnTarget.HISTORY,
+            prompt_setup=True,
+        )
+        assert not service.is_review_mode_active()
+
+        # 確定時は選んだアドバイザー・視点で開始し、セッション中は対局側変更で上書きされない
+        monkeypatch.setattr(
+            window,
+            "_prompt_review_setup",
+            lambda **_kw: (sebastian, Turn.GOTE),
+        )
+        assert window.open_review_for_record(
+            ids[-1],
+            return_target=ReviewReturnTarget.HISTORY,
+            prompt_setup=True,
+        )
         rv = window.review_view
-        window.view_stack.setCurrentWidget(rv)
-        window.resize(1080, 780)
-        window.show()
-        QApplication.processEvents()
-
-        # 初期状態: 対局ペルソナ（アリス）を継承し、ポップオーバーは閉じていてカスタムは未設定無効
-        assert rv.advisor_persona.persona_id == PERSONA_ID_ALICE
-        assert not rv.is_advisor_picker_open()
-        assert not rv.advisor_option_buttons[PERSONA_ID_CUSTOM].isEnabled()
-
-        # ポップオーバーを開いてセバスチャンへ切替 → 対局ペルソナはアリスのまま独立保持
-        qtbot.mouseClick(rv.advisor_picker_button, Qt.MouseButton.LeftButton)
-        assert rv.is_advisor_picker_open()
-        qtbot.mouseClick(rv.advisor_option_buttons[PERSONA_ID_SEBASTIAN], Qt.MouseButton.LeftButton)
-        assert not rv.is_advisor_picker_open()
+        assert rv.is_advisor_locked
         assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
         assert rv.advisor_name_label.text() == sebastian.display_name
-        assert sebastian.display_name in rv.commentary_label.text()
         assert service.get_persona().persona_id == PERSONA_ID_ALICE
+        assert service.get_review_advisor_persona().persona_id == PERSONA_ID_SEBASTIAN
+        assert "後手" in rv.perspective_label.text()
 
-        # キャラアイコンクリックで現在選択中アドバイザー（セバスチャン）の説明ダイアログを開く
+        # 対局側をかなでへ変更しても振り返り中はセバスチャン固定を維持
+        service.set_persona(kanade)
+        window._sync_persona_widgets(kanade, force=True)
+        assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
+
+        # キャラアイコンクリックで振り返り担当（セバスチャン）の説明ダイアログを開く
         qtbot.mouseClick(rv.advisor_avatar_label, Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         profile_dlg = window.active_persona_profile_dialog
         assert profile_dlg is not None
         assert profile_dlg.persona.persona_id == PERSONA_ID_SEBASTIAN
         profile_dlg.reject()
-        assert service.get_review_advisor_persona().persona_id == PERSONA_ID_SEBASTIAN
 
-        # 対局側をかなでへ変更しても、振り返り側で明示選択したセバスチャンは上書きされない
-        service.set_persona(kanade)
-        window._sync_persona_widgets(kanade, force=True)
-        assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
-
-        # ホーム側でカスタムキャラ設定が追加されたら選択肢が有効化される
-        rv.set_persona_settings(
-            PersonaSettings(
-                selected_persona_id=PERSONA_ID_CUSTOM,
-                custom=CustomPersonaConfig(display_name="自作先生", profile_text="丁寧な先生"),
-            )
-        )
-        assert rv.advisor_option_buttons[PERSONA_ID_CUSTOM].isEnabled()
-        qtbot.mouseClick(rv.advisor_picker_button, Qt.MouseButton.LeftButton)
-        qtbot.mouseClick(rv.advisor_option_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
-        assert rv.advisor_persona.persona_id == PERSONA_ID_CUSTOM
-        assert rv.advisor_name_label.text() == "自作先生"
-        assert service.get_review_advisor_persona().display_name == "自作先生"
+        # 振り返り画面から離脱すると固定解除・review_advisor_persona クリア
+        window._leave_review_view_if_active()
+        assert not rv.is_advisor_locked
+        assert service.get_review_advisor_persona().persona_id == PERSONA_ID_KANADE
     finally:
         window.close()
         service.shutdown()
@@ -1404,7 +1451,7 @@ def test_review_font_size_sync_and_reply_tts_once(
 
         monkeypatch.setattr(window, "_speak_review_voice", _fake_speak)
         sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
-        rv.select_advisor(PERSONA_ID_SEBASTIAN)
+        rv.set_persona(sebastian, locked=True)
         sample = _sample_moves()
         precomputed = _build_precomputed_review(sample)
         service.enter_review_mode()
@@ -1451,31 +1498,24 @@ def test_review_font_size_sync_and_reply_tts_once(
         )
         assert len(spoken) == 1
 
-        # 表示済み回答（replied）時に別キャラへ切り替えると新キャラ待機状態へ戻る
-        rv.select_advisor("alice")
-        assert rv.advisor_persona.persona_id == "alice"
-        assert rv.commentary_card.property("bubbleState") == "idle"
-        assert "セバスチャン" not in rv.commentary_label.text()
-
-        # 回答待ち中に別キャラへ切り替えた場合、旧キャラ宛の遅延応答は破棄される
+        # 回答待ち中に別セッションとしてアドバイザーを再設定した場合、旧応答は破棄される
         qtbot.mouseClick(
             rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
             Qt.MouseButton.LeftButton,
         )
-        alice_req_id = rv._pending_question_request_id or ""
-        assert alice_req_id
-        rv.select_advisor(PERSONA_ID_SEBASTIAN)
+        old_req_id = rv._pending_question_request_id or ""
+        assert old_req_id
+        rv.set_persona(get_preset_persona("alice"), locked=True)
         assert rv._pending_question_request_id is None
-        assert rv.commentary_card.property("bubbleState") == "idle"
         window._on_review_response_received(
             ReviewResponse(
-                request_id=alice_req_id,
-                text="遅れて届いたアリスの回答ですわ。",
+                request_id=old_req_id,
+                text="遅れて届いた旧セッションの回答",
                 timestamp=datetime.now(UTC),
                 move_index=1,
             )
         )
-        assert "遅れて届いたアリス" not in rv.commentary_label.text()
+        assert "旧セッションの回答" not in rv.commentary_label.text()
         assert len(spoken) == 1
     finally:
         window.close()
