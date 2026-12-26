@@ -13,6 +13,16 @@ from shogi_mcp.domain.errors import (
     UndoNotAllowedError,
 )
 from shogi_mcp.domain.game import Game, reconstruct_position_at
+from shogi_mcp.domain.kif import (
+    KifHeader,
+    KifMoveEntry,
+    KifParseError,
+    KifRecord,
+    decode_kif_bytes,
+    export_kif,
+    export_kif_bytes,
+    parse_kif,
+)
 from shogi_mcp.domain.move import Move, format_move_ja
 from shogi_mcp.domain.rules import (
     apply_move,
@@ -66,6 +76,10 @@ __all__ = [
     "IllegalMoveError",
     "InvalidSfenError",
     "InvalidUsiError",
+    "KifHeader",
+    "KifMoveEntry",
+    "KifParseError",
+    "KifRecord",
     "Move",
     "NotYourTurnError",
     "Participant",
@@ -83,6 +97,9 @@ __all__ = [
     "UndoNotAllowedError",
     "apply_move",
     "create_initial_position",
+    "decode_kif_bytes",
+    "export_kif",
+    "export_kif_bytes",
     "format_board_human",
     "format_captured_ja",
     "format_move_ja",
@@ -93,6 +110,7 @@ __all__ = [
     "list_attackers",
     "list_piece_attack_squares",
     "normalize_expression",
+    "parse_kif",
     "position_to_sfen",
     "reconstruct_position_at",
     "sfen_to_position",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 
 from shogi_mcp.application.coaching import (
@@ -16,6 +17,12 @@ from shogi_mcp.application.coaching import (
     SupportFrequency,
 )
 from shogi_mcp.application.persona import AgentPersona, get_default_persona
+from shogi_mcp.application.review_models import (
+    MoveReviewItem,
+    MoveReviewVerdict,
+    ReviewCandidateSummary,
+    ReviewQuestionKind,
+)
 from shogi_mcp.domain import (
     DEFAULT_GAME_MODE,
     ChatMessage,
@@ -24,6 +31,7 @@ from shogi_mcp.domain import (
     GameResult,
     Move,
     Participant,
+    PersonaExpression,
     Position,
     ShogiError,
     Turn,
@@ -66,6 +74,9 @@ class GameEventKind(StrEnum):
     HINT_UPDATED = "hint_updated"
     SUPPORT_FREQUENCY_CHANGED = "support_frequency_changed"
     MOVE_UNDONE = "move_undone"
+    REVIEW_MODE_CHANGED = "review_mode_changed"
+    REVIEW_QUESTION_ASKED = "review_question_asked"
+    REVIEW_RESPONSE_RECEIVED = "review_response_received"
     SHUTDOWN = "shutdown"
 
 
@@ -88,6 +99,7 @@ class TurnWaitStatus(StrEnum):
     TURN_ARRIVED = "turn_arrived"
     CHAT_RECEIVED = "chat_received"
     COACHING_EVENT = "coaching_event"
+    REVIEW_QUESTION = "review_question"
     GAME_FINISHED = "game_finished"
     GAME_RESTARTED = "game_restarted"
     SERVER_SHUTDOWN = "server_shutdown"
@@ -153,6 +165,186 @@ class CoachingState:
         }
 
 
+REVIEW_FACT_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "request_id",
+        "move_index",
+        "turn",
+        "turn_ja",
+        "verdict",
+        "verdict_ja",
+        "sfen",
+        "question_text",
+        "question_kind",
+        "question_label_ja",
+        "played_move_usi",
+        "played_move_ja",
+        "recommended_move_usi",
+        "recommended_move_ja",
+        "score_before_cp",
+        "score_after_cp",
+        "score_drop_cp",
+        "is_mated_after",
+        "mate_in_plies",
+        "missed_winning_mate",
+        "actual_pv",
+        "actual_pv_ja",
+        "recommended_pv",
+        "recommended_pv_ja",
+        "other_candidates",
+        "summary_ja",
+        "analysis_available",
+        "offline_response_ja",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReviewQuestion:
+    """振り返り画面から MCP エージェントへ送る検証済み事実ベースの質問イベント値オブジェクト.
+
+    `CN-COACH-011`, `CN-COACH-INV-008` に従い、固定の原因ラベル等の推測項目は一切保持しない。
+    """
+
+    move_index: int
+    sfen: str
+    played_move_usi: str
+    played_move_ja: str
+    question_text: str
+    request_id: str = ""
+    turn: Turn | None = None
+    verdict: MoveReviewVerdict | None = None
+    question_kind: ReviewQuestionKind | None = None
+    recommended_move_usi: str | None = None
+    recommended_move_ja: str | None = None
+    score_before_cp: int | None = None
+    score_after_cp: int | None = None
+    score_drop_cp: int = 0
+    is_mated_after: bool = False
+    mate_in_plies: int | None = None
+    missed_winning_mate: bool = False
+    actual_pv: tuple[str, ...] = ()
+    actual_pv_ja: tuple[str, ...] = ()
+    recommended_pv: tuple[str, ...] = ()
+    recommended_pv_ja: tuple[str, ...] = ()
+    other_candidates: tuple[ReviewCandidateSummary, ...] = ()
+    summary_ja: str = ""
+    analysis_available: bool = True
+    offline_response_ja: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.move_index < 1:
+            raise ValueError(f"move_index は 1 以上である必要があります: {self.move_index}")
+        if not self.sfen.strip():
+            raise ValueError("sfen は空にできません。")
+        if not self.played_move_usi.strip():
+            raise ValueError("played_move_usi は空にできません。")
+        if not self.question_text.strip():
+            raise ValueError("question_text は空にできません。")
+        if self.score_drop_cp < 0:
+            raise ValueError(f"score_drop_cp は 0 以上である必要があります: {self.score_drop_cp}")
+
+    @classmethod
+    def from_review_item(
+        cls,
+        item: MoveReviewItem,
+        *,
+        sfen: str,
+        question_text: str | None = None,
+        question_kind: ReviewQuestionKind | None = None,
+        request_id: str = "",
+    ) -> ReviewQuestion:
+        """`MoveReviewItem.to_mcp_fact_payload()` を経由して `ReviewQuestion` を構築する."""
+        fact = item.to_mcp_fact_payload(question_kind=question_kind)
+        resolved_question = (question_text or "").strip()
+        if not resolved_question:
+            label = fact.get("question_label_ja")
+            resolved_question = (
+                str(label)
+                if isinstance(label, str) and label.strip()
+                else "この局面について教えてください。"
+            )
+        offline_raw = fact.get("offline_response_ja")
+        offline_text = str(offline_raw) if isinstance(offline_raw, str) else None
+        return cls(
+            request_id=request_id,
+            move_index=item.move_index,
+            sfen=sfen.strip(),
+            played_move_usi=item.played_move_usi,
+            played_move_ja=item.played_move_ja,
+            question_text=resolved_question,
+            turn=item.turn,
+            verdict=item.verdict,
+            question_kind=question_kind,
+            recommended_move_usi=item.recommended_move_usi,
+            recommended_move_ja=item.recommended_move_ja,
+            score_before_cp=item.score_before_cp,
+            score_after_cp=item.score_after_cp,
+            score_drop_cp=item.score_drop_cp,
+            is_mated_after=item.is_mated_after,
+            mate_in_plies=item.mate_in_plies,
+            missed_winning_mate=item.missed_winning_mate,
+            actual_pv=item.actual_pv,
+            actual_pv_ja=item.actual_pv_ja,
+            recommended_pv=item.recommended_pv,
+            recommended_pv_ja=item.recommended_pv_ja,
+            other_candidates=item.other_candidates,
+            summary_ja=item.summary_ja,
+            analysis_available=item.analysis_available,
+            offline_response_ja=offline_text,
+        )
+
+    def to_fact_payload(self) -> dict[str, object]:
+        """ホワイトリスト準拠の検証済み事実ペイロード辞書を生成する (`CN-COACH-INV-008`)."""
+        payload: dict[str, object] = {
+            "request_id": self.request_id,
+            "move_index": self.move_index,
+            "turn": self.turn.value if self.turn is not None else None,
+            "turn_ja": self.turn.display_ja if self.turn is not None else None,
+            "verdict": self.verdict.value if self.verdict is not None else None,
+            "verdict_ja": self.verdict.display_ja if self.verdict is not None else None,
+            "sfen": self.sfen,
+            "question_text": self.question_text,
+            "played_move_usi": self.played_move_usi,
+            "played_move_ja": self.played_move_ja,
+            "recommended_move_usi": self.recommended_move_usi,
+            "recommended_move_ja": self.recommended_move_ja,
+            "score_before_cp": self.score_before_cp,
+            "score_after_cp": self.score_after_cp,
+            "score_drop_cp": self.score_drop_cp,
+            "is_mated_after": self.is_mated_after,
+            "mate_in_plies": self.mate_in_plies,
+            "missed_winning_mate": self.missed_winning_mate,
+            "actual_pv": list(self.actual_pv),
+            "actual_pv_ja": list(self.actual_pv_ja),
+            "recommended_pv": list(self.recommended_pv),
+            "recommended_pv_ja": list(self.recommended_pv_ja),
+            "other_candidates": [c.to_dict() for c in self.other_candidates],
+            "summary_ja": self.summary_ja,
+            "analysis_available": self.analysis_available,
+        }
+        if self.question_kind is not None:
+            payload["question_kind"] = self.question_kind.value
+            payload["question_label_ja"] = self.question_kind.label_ja
+        if self.offline_response_ja is not None:
+            payload["offline_response_ja"] = self.offline_response_ja
+        return {k: v for k, v in payload.items() if k in REVIEW_FACT_ALLOWED_KEYS}
+
+
+@dataclass(frozen=True)
+class ReviewResponse:
+    """振り返り質問に対して AI エージェントから返却された回答値オブジェクト.
+
+    通常対局・コーチングの `ChatMessage` 履歴とは分離して GUI へ配信する。
+    """
+
+    request_id: str
+    text: str
+    timestamp: datetime
+    expression: PersonaExpression | None = None
+    move_index: int | None = None
+
+
 @dataclass(frozen=True)
 class GameSnapshot:
     """スレッド間で安全に共有できる不変の対局スナップショット."""
@@ -175,6 +367,15 @@ class GameSnapshot:
     game_mode: GameMode = DEFAULT_GAME_MODE
     support_frequency: SupportFrequency = DEFAULT_SUPPORT_FREQUENCY
     coaching_state: CoachingState | None = None
+    is_review_mode: bool = False
+    review_advisor_persona: AgentPersona | None = None
+
+    @property
+    def effective_persona(self) -> AgentPersona:
+        """振り返りモード中は専用アドバイザー設定、それ以外は対局ペルソナを返す."""
+        if self.is_review_mode and self.review_advisor_persona is not None:
+            return self.review_advisor_persona
+        return self.agent_persona
 
     @property
     def is_finished(self) -> bool:
@@ -202,6 +403,8 @@ class GameEvent:
     chat_message: ChatMessage | None = None
     coaching_event_type: CoachingEventType | None = None
     coaching_payload: dict[str, object] | None = None
+    review_question: ReviewQuestion | None = None
+    review_response: ReviewResponse | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +417,7 @@ class TurnWaitOutcome:
     recent_human_messages: tuple[ChatMessage, ...] = ()
     coaching_event_type: CoachingEventType | None = None
     coaching_payload: dict[str, object] | None = None
+    review_question: ReviewQuestion | None = None
 
 
 @dataclass(frozen=True)

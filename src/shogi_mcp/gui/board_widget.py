@@ -120,6 +120,10 @@ class ShogiBoardWidget(QFrame):
         self._hover_square: Square | None = None
         self._coaching_highlights: tuple[BoardHighlight, ...] = ()
         self._coaching_arrows: tuple[BoardArrow, ...] = ()
+        self._review_actual_arrow: BoardArrow | None = None
+        self._review_recommended_arrow: BoardArrow | None = None
+        self._review_arrows_visible: bool = True
+        self._review_flipped_override: bool | None = None
         self._preview_position: Position | None = None
 
         self.resize(self.sizeHint())
@@ -172,20 +176,25 @@ class ShogiBoardWidget(QFrame):
             right_margin=right_margin,
         )
 
+    def _effective_flipped(self) -> bool:
+        if self._preview_position is not None and self._review_flipped_override is not None:
+            return self._review_flipped_override
+        return self._flipped
+
     def _grid_to_square(self, row: int, col: int) -> Square:
-        if self._flipped:
+        if self._effective_flipped():
             return Square(file=col + 1, rank=9 - row)
         return Square(file=9 - col, rank=row + 1)
 
     def _square_to_grid(self, square: Square) -> tuple[int, int]:
-        if self._flipped:
+        if self._effective_flipped():
             return (9 - square.rank, square.file - 1)
         return (square.rank - 1, 9 - square.file)
 
     @property
     def is_flipped(self) -> bool:
         """後手視点へ反転描画中であれば True を返す."""
-        return self._flipped
+        return self._effective_flipped()
 
     @property
     def selected_square(self) -> Square | None:
@@ -211,6 +220,65 @@ class ShogiBoardWidget(QFrame):
     def coaching_arrows(self) -> tuple[BoardArrow, ...]:
         """現在描画中のコーチング矢印一覧を返す."""
         return self._coaching_arrows
+
+    @property
+    def review_actual_arrow(self) -> BoardArrow | None:
+        """振り返り比較表示の実戦手矢印（赤点線）を返す."""
+        return self._review_actual_arrow
+
+    @property
+    def review_recommended_arrow(self) -> BoardArrow | None:
+        """振り返り比較表示のおすすめ手矢印（青実線）を返す."""
+        return self._review_recommended_arrow
+
+    @property
+    def review_arrows_visible(self) -> bool:
+        """振り返り比較矢印の表示状態（ON/OFF）を返す."""
+        return self._review_arrows_visible
+
+    def set_review_arrows(
+        self,
+        actual_arrow: BoardArrow | None = None,
+        recommended_arrow: BoardArrow | None = None,
+        *,
+        visible: bool | None = None,
+    ) -> None:
+        """振り返り用の比較矢印（実戦手＝赤点線 / おすすめ手＝青実線）を更新する."""
+        next_visible = self._review_arrows_visible if visible is None else bool(visible)
+        if (
+            actual_arrow == self._review_actual_arrow
+            and recommended_arrow == self._review_recommended_arrow
+            and next_visible == self._review_arrows_visible
+        ):
+            return
+        self._review_actual_arrow = actual_arrow
+        self._review_recommended_arrow = recommended_arrow
+        self._review_arrows_visible = next_visible
+        self.update()
+
+    def set_review_arrows_visible(self, visible: bool) -> None:
+        """振り返り比較矢印の表示 ON/OFF を切り替える."""
+        next_visible = bool(visible)
+        if next_visible == self._review_arrows_visible:
+            return
+        self._review_arrows_visible = next_visible
+        self.update()
+
+    def clear_review_arrows(self) -> None:
+        """振り返り比較矢印をすべて消去する."""
+        if self._review_actual_arrow is None and self._review_recommended_arrow is None:
+            return
+        self._review_actual_arrow = None
+        self._review_recommended_arrow = None
+        self.update()
+
+    def set_review_flipped(self, flipped: bool | None) -> None:
+        """読み取り専用プレビュー表示時の盤面視点反転を上書き設定する（None で解除）."""
+        normalized = None if flipped is None else bool(flipped)
+        if normalized == self._review_flipped_override:
+            return
+        self._review_flipped_override = normalized
+        self.update()
 
     @property
     def preview_position(self) -> Position | None:
@@ -373,8 +441,8 @@ class ShogiBoardWidget(QFrame):
         piece = pos.board.get(square)
         if piece is None:
             return False
-        human_turn = self._snapshot.human_turn if self._snapshot is not None else Turn.SENTE
-        return piece.owner is not human_turn
+        bottom_turn = Turn.GOTE if self._effective_flipped() else Turn.SENTE
+        return piece.owner is not bottom_turn
 
     def cell_state(self, square: Square) -> str:
         """指定マスの視覚状態（selected / legal / last_move / normal）を返す."""
@@ -390,13 +458,13 @@ class ShogiBoardWidget(QFrame):
 
     def file_labels(self) -> tuple[str, ...]:
         """上辺に描画する筋座標ラベル列（左から右）を返す."""
-        if self._flipped:
+        if self._effective_flipped():
             return tuple(str(col + 1) for col in range(9))
         return tuple(str(9 - col) for col in range(9))
 
     def rank_labels(self) -> tuple[str, ...]:
         """右辺に描画する段座標ラベル列（上から下）を返す."""
-        if self._flipped:
+        if self._effective_flipped():
             return tuple(_RANK_KANJI[8 - row] for row in range(9))
         return _RANK_KANJI
 
@@ -621,6 +689,7 @@ class ShogiBoardWidget(QFrame):
         self._draw_pieces(painter, layout)
         self._draw_legal_guides(painter, layout)
         self._draw_coaching_arrows(painter, layout)
+        self._draw_review_arrows(painter, layout)
         if self._preview_position is not None:
             self._draw_preview_frame(painter, layout)
 
@@ -832,7 +901,7 @@ class ShogiBoardWidget(QFrame):
         if pos is None:
             return
         board = pos.board
-        human_turn = self._snapshot.human_turn if self._snapshot is not None else Turn.SENTE
+        bottom_turn = Turn.GOTE if self._effective_flipped() else Turn.SENTE
 
         for row in range(9):
             for col in range(9):
@@ -851,7 +920,7 @@ class ShogiBoardWidget(QFrame):
                     rect,
                     piece.kanji,
                     piece_type=piece.piece_type,
-                    rotated=(piece.owner is not human_turn),
+                    rotated=(piece.owner is not bottom_turn),
                     promoted=piece.promoted,
                 )
 
@@ -1011,6 +1080,165 @@ class ShogiBoardWidget(QFrame):
                 painter.setFont(badge_font)
                 painter.setPen(token_color("text-on-accent"))
                 painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, arrow.drop_piece.kanji())
+
+    def review_arrow_endpoints(self, arrow: BoardArrow) -> tuple[QPointF, QPointF]:
+        """振り返り比較矢印の描画座標（始点, 終点）を `arrow.role` 非依存で算出する.
+
+        打ち手（`from_square is None`）は `DANGER` / `OFFENSE` に依らず共通の始点方向
+        （下辺に空きがあれば下→上、なければ上→下）で算出し、同一打ち手比較時に
+        上下逆向きへ分離しないようにする。
+        """
+        if arrow.from_square is not None:
+            return self.arrow_endpoints(arrow)
+
+        layout = self._compute_layout()
+        to_rect = self.square_rect(arrow.to_square)
+        to_center = to_rect.center()
+        start_y = to_rect.bottom() + layout.cell_h * 0.52
+        if start_y <= layout.inner_rect.bottom() - 4.0:
+            start = QPointF(to_center.x(), start_y)
+            end = QPointF(to_center.x(), to_center.y() + layout.cell_h * 0.10)
+        else:
+            start = QPointF(to_center.x(), to_rect.top() - layout.cell_h * 0.48)
+            end = QPointF(to_center.x(), to_center.y() - layout.cell_h * 0.10)
+        return (start, end)
+
+    def _draw_single_arrow(
+        self,
+        painter: QPainter,
+        layout: _BoardLayout,
+        arrow: BoardArrow,
+        *,
+        main_token: str,
+        stroke_token: str,
+        dashed: bool,
+        show_drop_badge: bool,
+        perp_offset: float = 0.0,
+        endpoints: tuple[QPointF, QPointF] | None = None,
+    ) -> None:
+        """セマンティックトークンを用いて単一矢印（縁取り＋軸＋矢頭＋任意駒バッジ）を描画する."""
+        start, end = endpoints if endpoints is not None else self.arrow_endpoints(arrow)
+        dx = end.x() - start.x()
+        dy = end.y() - start.y()
+        dist = math.hypot(dx, dy)
+        if dist < 1.0:
+            return
+
+        ux = dx / dist
+        uy = dy / dist
+        if perp_offset != 0.0:
+            ox = -uy * perp_offset
+            oy = ux * perp_offset
+            start = QPointF(start.x() + ox, start.y() + oy)
+            end = QPointF(end.x() + ox, end.y() + oy)
+
+        pen_style = Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
+        head_len = max(10.0, min(dist * 0.45, layout.cell_w * 0.32))
+        head_half = head_len * 0.58
+        shaft_end = QPointF(
+            end.x() - ux * (head_len * 0.70),
+            end.y() - uy * (head_len * 0.70),
+        )
+
+        shaft_w = max(3.4, layout.cell_w * 0.095)
+        halo_pen = QPen(
+            token_color("overlay-outline", alpha=170),
+            shaft_w + 2.4,
+            pen_style,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(halo_pen)
+        painter.drawLine(start, shaft_end)
+
+        main_pen = QPen(
+            token_color(main_token, alpha=215),
+            shaft_w,
+            pen_style,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(main_pen)
+        painter.drawLine(start, shaft_end)
+
+        base_center = QPointF(end.x() - ux * head_len, end.y() - uy * head_len)
+        perp_x = -uy
+        perp_y = ux
+        left_wing = QPointF(
+            base_center.x() + perp_x * head_half,
+            base_center.y() + perp_y * head_half,
+        )
+        right_wing = QPointF(
+            base_center.x() - perp_x * head_half,
+            base_center.y() - perp_y * head_half,
+        )
+        head_poly = QPolygonF([end, left_wing, right_wing])
+        painter.setPen(QPen(token_color("overlay-outline", alpha=190), 1.2))
+        painter.setBrush(token_color(main_token, alpha=228))
+        painter.drawPolygon(head_poly)
+
+        if show_drop_badge and arrow.from_square is None and arrow.drop_piece is not None:
+            badge_r = max(8.5, layout.cell_w * 0.20)
+            badge_rect = QRectF(
+                start.x() - badge_r,
+                start.y() - badge_r,
+                badge_r * 2.0,
+                badge_r * 2.0,
+            )
+            painter.setPen(QPen(token_color("overlay-outline", alpha=220), 1.4))
+            painter.setBrush(token_color(stroke_token, alpha=235))
+            painter.drawEllipse(badge_rect)
+            badge_font = QFont("Yu Gothic UI")
+            badge_font.setBold(True)
+            badge_font.setPixelSize(max(9, round(badge_r * 1.15)))
+            painter.setFont(badge_font)
+            painter.setPen(token_color("text-on-accent"))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, arrow.drop_piece.kanji())
+
+    def _draw_review_arrows(self, painter: QPainter, layout: _BoardLayout) -> None:
+        """読み取り専用振り返り表示で実戦手（赤点線）とおすすめ手（青実線）を比較描画する."""
+        if self._preview_position is None or not self._review_arrows_visible:
+            return
+        actual = self._review_actual_arrow
+        best = self._review_recommended_arrow
+        if actual is None and best is None:
+            return
+
+        same_trajectory = (
+            actual is not None
+            and best is not None
+            and actual.from_square == best.from_square
+            and actual.to_square == best.to_square
+            and actual.drop_piece == best.drop_piece
+        )
+        offset = max(4.0, layout.cell_w * 0.09) if same_trajectory else 0.0
+
+        # おすすめ手（青実線）と実戦手（赤点線）を同時描画（一致時は軽く平行シフト）
+        # 打ち手時は `review_arrow_endpoints()` で共通方向を用い、同一手時はバッジ重複を避ける
+        if best is not None:
+            self._draw_single_arrow(
+                painter,
+                layout,
+                best,
+                main_token="review-best-arrow",
+                stroke_token="review-best-text",
+                dashed=False,
+                show_drop_badge=True,
+                perp_offset=-offset,
+                endpoints=self.review_arrow_endpoints(best),
+            )
+        if actual is not None:
+            self._draw_single_arrow(
+                painter,
+                layout,
+                actual,
+                main_token="review-actual-arrow",
+                stroke_token="review-actual-text",
+                dashed=True,
+                show_drop_badge=(not same_trajectory),
+                perp_offset=offset,
+                endpoints=self.review_arrow_endpoints(actual),
+            )
 
     def _draw_preview_frame(self, painter: QPainter, layout: _BoardLayout) -> None:
         """振り返りプレビュー表示中であることを盤面外枠の控えめな縁取りで示す."""

@@ -24,6 +24,8 @@ from shogi_mcp.mcp_server.schemas import (
     serialize_legal_moves,
     serialize_move_rejection,
     serialize_resign_rejection,
+    serialize_review_question,
+    serialize_review_response,
     serialize_wait_outcome,
 )
 from shogi_mcp.mcp_server.server import create_shogi_mcp_server
@@ -80,6 +82,8 @@ __all__ = [
     "serialize_legal_moves",
     "serialize_move_rejection",
     "serialize_resign_rejection",
+    "serialize_review_question",
+    "serialize_review_response",
     "serialize_wait_outcome",
     "validate_bind_host",
     "validate_bridge_url",

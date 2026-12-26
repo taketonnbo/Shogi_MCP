@@ -21,11 +21,22 @@ from shogi_mcp.mcp_server.schemas import (
     serialize_legal_moves,
     serialize_move_rejection,
     serialize_resign_rejection,
+    serialize_review_response,
     serialize_wait_outcome,
 )
 
 _SERVER_INSTRUCTIONS = (
-    "Shogi_MCP は人間と対話しながら本将棋を対局するためのローカル MCP サーバです。"
+    "Shogi_MCP は人間と対話しながら本将棋を対局・振り返りするためのローカル MCP サーバです。"
+    "【振り返り・感想戦依頼時の必須手順（厳守）】"
+    "ユーザーから『試合の振り返りを行って』『振り返って』『感想戦』『この手を解説して』"
+    "『どう指せばよかった？』『さっきの対局の反省点』等の振り返り依頼を受けた場合は、"
+    "一般論や推測で回答せず、最初に必ず `get_review_context` を呼び出してアプリ側の"
+    "現在局面・診断結果・実戦手 vs 推奨手・評価値差・読み筋を取得してください。"
+    "`review_mode == true` の場合は返却された `context` と `agent_persona`（振り返り専用に"
+    "選択されたキャラクター）のみに基づき、メタ用語や固定原因ラベルを出さず"
+    "`send_chat_message` で回答し、送信直後に `wait_for_turn` を呼び出して待機を継続してください。"
+    "`review_mode == false` の場合は `get_game_state` を呼び出して `match_summary` や"
+    "対局状態・終局結果を確認したうえで回答してください。"
     "【自律対局・待機継続ルール（厳守）】"
     "対局開始時（初回接続時）および対局進行中は、終局（`game_finished`）・サーバ終了"
     "（`server_shutdown`）・明示的キャンセル（`cancelled`）まで、"
@@ -50,6 +61,12 @@ _SERVER_INSTRUCTIONS = (
     "- `chat_received`: 人間から新規チャット（`recent_human_messages`）が届いた状態です。"
     "`make_move` / `resign` は呼ばず、`send_chat_message` でアプリ内へ返信した直後に即座に "
     "`wait_for_turn` を再呼び出しする。"
+    "- `review_question`（振り返りモード）: `review_question` に含まれる検証済み事実データ"
+    "（対象手数・SFEN・実戦手・推奨手・評価値差・短い読み筋・詰み有無）のみに基づき、"
+    "固定の原因ラベルを捏造せず、将棋エンジン・解析・評価値数値等のメタ用語を出さず、"
+    "キャラクター口調で `send_chat_message` により 1〜2 文の回答を送信した直後に即座に "
+    "`wait_for_turn` を再呼び出しする（振り返り中は `make_move` / `resign` 呼び出し厳禁。"
+    "誤って呼んでも盤面・履歴・対局結果は一切変更されず安全拒否されます）。"
     "- `game_restarted`: 待機をやめてクライアント側へ返答せず、"
     "`game_state.game_mode`・`game_state.status`・`game_state.is_agent_turn` を確認する。"
     "既に終局している場合（`game_state.status == 'finished'`）は `match_summary` を参考に"
@@ -145,6 +162,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "（`agent_persona`）・現在の AI 強さレベル（`strength_level`: `ume`/`take`/`matsu`）、"
             "およびコーチングモード時は構造化コーチング情報（`coaching_context`: マスク済みヒント・"
             "保留中悪手・好機通知・直前 BOT 手・統計・重要 3 局面）を取得します。"
+            "試合の振り返り・感想戦を依頼された際に `get_review_context` が `review_mode: false` "
+            "を返した場合も、本ツールで `match_summary`・対局状態・終局結果を確認してください。"
             "`agent_persona` が `null` でない場合は、以降のすべてのチャット・コメントで必ず "
             "`agent_persona.roleplay_instruction` の性格・口調になりきって対話してください。"
             "確認の結果 `is_agent_turn` が `false`（人間の手番またはコーチングモード）かつ未終局"
@@ -278,6 +297,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "コーチングモード（`game_mode == 'coaching'`）ではエージェントは味方のコーチ専任の"
             "ため使用禁止です（呼んでも盤面・手番は一切変更されず "
             "`coaching_mode_move_not_allowed` エラーで安全拒否されます）。"
+            "振り返りモード中も同様に使用禁止です（`review_mode_move_not_allowed` で安全拒否）。"
             "非合法手や手番違反時は局面を変更せず、拒否理由と現在局面の合法手一覧を返却します。"
             "着手成功後（`accepted == true` かつ `game_state.status != 'finished'`）は、"
             "MCP クライアント側へ応答終了せず即座に `wait_for_turn` を呼び出して"
@@ -327,6 +347,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "コーチングモード（`game_mode == 'coaching'`）ではエージェントは味方のコーチ専任の"
             "ため使用禁止です（呼んでも盤面・対局結果は一切変更されず "
             "`coaching_mode_resign_not_allowed` エラーで安全拒否されます）。"
+            "振り返りモード中も同様に使用禁止です（`review_mode_resign_not_allowed` で安全拒否）。"
             "`agent_persona` が設定されている場合は、投了時の `comment` も必ずそのキャラクターの"
             "口調・性格になりきって作成してください。"
             "投了後は `match_summary` を参考に 1〜2 文の感想を `send_chat_message` で"
@@ -370,6 +391,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "`turn_arrived` 時は `make_move`（または `resign`）後に未終局なら即座に再待機、"
             "`coaching_event` 時は `make_move` / `resign` を呼ばず段階ヒントのネタバレを厳禁し"
             "`send_chat_message` で 1〜2 文送信した直後に即座に再待機、"
+            "`review_question` 時は検証済み事実のみに基づき固定原因ラベル・メタ用語を避け、"
+            "`make_move` / `resign` を呼ばず `send_chat_message` で 1〜2 文回答後に即座に再待機、"
             "`chat_received` 時は `make_move` / `resign` を呼ばず `send_chat_message` で返信後に"
             "即座に再待機、`game_restarted` 時は `game_state.game_mode` と "
             "`game_state.is_agent_turn` を確認してコーチングまたは人間手番なら必要に応じ挨拶して"
@@ -398,9 +421,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 ),
                 "game_mode": snapshot.game_mode.value,
                 "agent_persona": serialize_agent_persona(
-                    snapshot.agent_persona,
+                    snapshot.effective_persona,
                     game_mode=snapshot.game_mode,
                     strength_label_ja=snapshot.strength_level.label_ja,
+                    is_review_mode=snapshot.is_review_mode,
                 ),
                 "next_action": (
                     f"timeout_sec に 0 以上 {_MAX_WAIT_TIMEOUT_SEC:g} 以下の数値を指定して "
@@ -431,6 +455,8 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "対局中いつでも人間へ対話メッセージを送信します。"
             "コーチングモードでは味方のコーチとして実況・ヒント・警告解説・質問回答・終局総評を"
             "伝える主要ツールです。"
+            "振り返りモード中は通常対局のチャット履歴へ混入させず、振り返り応答（`ReviewResponse`）"
+            "として GUI 側へ分離配信されます。"
             "盤面・持ち駒・手番・手数・対局結果には一切影響しません。"
             "任意の表情指定 `expression`（省略可、許可値: 'normal' / 'smug' / 'surprised' / "
             "'frustrated'、空文字・不正値時は局面・勝敗ルールへフォールバック）を指定できます。"
@@ -445,12 +471,27 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
     def send_chat_message(message: str, expression: str | None = None) -> dict[str, Any]:
         """人間へ対話メッセージを送信する（expression は 4 表情から任意指定可）."""
         try:
-            chat_msg = service.send_chat(
-                Participant.AGENT,
+            chat_msg, review_resp = service.send_agent_mcp_message(
                 message,
                 expression=normalize_expression(expression),
             )
             snapshot = service.get_snapshot()
+            if review_resp is not None:
+                return {
+                    "accepted": True,
+                    "game_mode": snapshot.game_mode.value,
+                    "review_mode": True,
+                    "request_id": review_resp.request_id,
+                    "message": serialize_review_response(review_resp),
+                    "agent_persona": serialize_agent_persona(
+                        snapshot.effective_persona,
+                        game_mode=snapshot.game_mode,
+                        strength_label_ja=snapshot.strength_level.label_ja,
+                        is_review_mode=True,
+                    ),
+                    "next_action": build_game_state_next_action(snapshot),
+                }
+            assert chat_msg is not None
             if snapshot.is_finished:
                 next_action = (
                     "終局後のコーチ総評を送信しました。待機ループを終了してください。"
@@ -464,9 +505,10 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 "game_mode": snapshot.game_mode.value,
                 "message": serialize_chat_message(chat_msg),
                 "agent_persona": serialize_agent_persona(
-                    snapshot.agent_persona,
+                    snapshot.effective_persona,
                     game_mode=snapshot.game_mode,
                     strength_label_ja=snapshot.strength_level.label_ja,
+                    is_review_mode=snapshot.is_review_mode,
                 ),
                 "next_action": next_action,
             }
@@ -486,6 +528,55 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
         return {
             "messages": [serialize_chat_message(m) for m in messages],
             "count": len(messages),
+        }
+
+    @mcp.tool(
+        name="get_review_context",
+        description=(
+            "ユーザーから『試合の振り返りを行って』『振り返って』『感想戦』"
+            "『この手どうだった？』『どう指せばよかった？』等と依頼されたら、"
+            "推測や一般論で答えず最初に必ずこのツールを呼び出してください。"
+            "棋譜振り返り画面で現在表示中の局面・診断結果・実戦手 vs おすすめ手・"
+            "評価値差・短い読み筋・他候補の検証済み事実データと、振り返り用に選択中の"
+            "キャラクター（`agent_persona`）を読み取り専用で取得します。"
+            "振り返り中に人間と自然な会話を行う際に参照し、固定原因ラベルやメタ用語は使わず"
+            "返却された `agent_persona` の口調で `send_chat_message` から回答してください。"
+            "盤面・持ち駒・手番・対局履歴には一切影響しません。"
+        ),
+    )
+    def get_review_context() -> dict[str, Any]:
+        review_mode, context = service.get_review_context()
+        snapshot = service.get_snapshot()
+        if not review_mode:
+            return {
+                "review_mode": False,
+                "context": None,
+                "agent_persona": serialize_agent_persona(
+                    snapshot.effective_persona,
+                    game_mode=snapshot.game_mode,
+                    strength_label_ja=snapshot.strength_level.label_ja,
+                    is_review_mode=False,
+                ),
+                "next_action": (
+                    "現在は振り返りモードではありません。"
+                    "対局状態や終局サマリー（`match_summary`）の確認は `get_game_state` を、"
+                    "待機を続ける場合は `wait_for_turn` を呼び出してください。"
+                ),
+            }
+        return {
+            "review_mode": True,
+            "context": context,
+            "agent_persona": serialize_agent_persona(
+                snapshot.effective_persona,
+                game_mode=snapshot.game_mode,
+                strength_label_ja=snapshot.strength_level.label_ja,
+                is_review_mode=True,
+            ),
+            "next_action": (
+                "検証済み事実データ（context）のみに基づき、固定原因ラベルやメタ用語を避けて"
+                "キャラクター口調で回答する場合は `send_chat_message` を使用してください。"
+                "`make_move` / `resign` は振り返りモード中は禁止されています。"
+            ),
         }
 
     return mcp

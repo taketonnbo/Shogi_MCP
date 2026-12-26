@@ -142,6 +142,7 @@ async def test_stdio_bridge_e2e_shares_state_and_auto_handoff() -> None:
                 "wait_for_turn",
                 "send_chat_message",
                 "get_chat_messages",
+                "get_review_context",
             }
 
             # 2. 初期状態取得

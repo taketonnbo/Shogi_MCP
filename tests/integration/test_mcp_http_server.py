@@ -89,6 +89,7 @@ async def test_mcp_http_tools_state_legal_moves_and_auto_turn_handoff() -> None:
                 "wait_for_turn",
                 "send_chat_message",
                 "get_chat_messages",
+                "get_review_context",
             }
 
             # 2. 初期局面状態・合法手取得 (CN-MCP-002, CN-MCP-003)

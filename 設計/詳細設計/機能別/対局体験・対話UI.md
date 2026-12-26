@@ -21,6 +21,14 @@ flowchart TD
     McpBridge --> MainWin
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
     MainWin --> HomeView["HomeView<br/>(3ステップ・ウィザード：モード→相手/コーチ→手番・強さ・確認)"]
+    MainWin --> HistoryView["HistoryView<br/>(対局履歴一覧・フィルタ・検索・確認付き削除)"]
+    MainWin --> ReviewView["ReviewView<br/>(棋譜振り返り・比較矢印・質問応答)"]
+    ReviewView --> SummaryDlg["ReviewSummaryDialog<br/>(最大3局面まとめカルテ)"]
+    HistoryView --> Theme
+    ReviewView --> Board
+    ReviewView --> Captured
+    ReviewView --> Theme
+    SummaryDlg --> Theme
     MainWin --> CoachCtrl["CoachingUiController<br/>(コーチング状態同期・非ブロッキング操作調停)"]
     MainWin --> CoachWidgets["coaching_widgets.py<br/>(BOTバー・バナー・プレビュー復帰バー・アクションバー・頻度UI)"]
     CoachCtrl --> CoachWidgets
@@ -50,6 +58,8 @@ flowchart TD
     HomeView --> McpBadge
     HomeView --> PersonaSel["PersonaSelectorWidget<br/>(5択キャラ選択・カスタム編集)"]
     HomeView --> StrengthSel
+    KifDlg["KifIoDialog / KifDropZone<br/>(.kif 読込・書出共通モーダル)"] --> Domain
+    KifDlg --> Theme
     NewGameDlg --> PersonaSel
     NewGameDlg --> StrengthSel
     PersonaSel --> CustomDlg["CustomPersonaDialog<br/>(カスタムキャラ編集モーダル)"]
@@ -243,3 +253,26 @@ sequenceDiagram
   - `AgentPersona` / `CustomPersonaConfig` に `voice_id` / `voice_speed` を保持（既定: 如月 かなで=`jf_alpha`/`1.05`、アリス・白鷺=`jf_tebukuro`/`1.1`、セバスチャン・桐生=`jm_kumo`/`1.05`）し、`PersonaSettingsStore` で保存・復元・不正値フォールバックを行う。
   - `PersonaSelectorWidget` のカスタム編集パネルおよび `CustomPersonaDialog` は日本語 5 ボイス選択コンボ・話速スライダー（`0.60x`〜`1.60x`）・「試し聴き」ボタン（`voice_preview_requested(voice_id, speed)` シグナル）を提供し、`ShogiMainWindow`（`voice_controller` 省略可能 DI 引数付き）でホーム画面および `NewGameDialog` の同シグナルを `VoiceController.preview("対局よろしくお願いします。", ...)` へ接続する。
   - `ShogiMainWindow._on_agent_chat_received()` は対局画面表示中の `Participant.AGENT` メッセージ受信時に着信 SE とあわせて `VoiceController.speak(message.text, voice_id=persona.voice_id, speed=persona.voice_speed)` を 1 回のみ実行する（`_apply_snapshot` 差分と `_on_chat_added` の重複発火を抑止）。終局時（同一対局初回遷移のみ）・新規対局開始／対局切替時（`game_changed`）・ホーム復帰時・対局再開時・`NewGameDialog` クローズ時は `VoiceController.cancel()`、`closeEvent()` 時は例外保護付きで `AudioManager.shutdown()` より前に `VoiceController.shutdown()` を呼び出す。
+
+---
+
+## 8. ホーム画面案 A・終局オーバーレイ導線・`.kif` 共通モーダル（`home_view.py` / `game_over_overlay.py` / `kif_io_dialog.py`）`[CN-APP-007]` `[CN-PLAY-009]` `[CN-PLAY-010]` `[CN-PLAY-INV-005]` `[CN-PLAY-INV-006]`
+
+- **`HomeView` 案 A（統合型）履歴・振り返り導線**:
+  - `LatestMatchSummary`（表示サマリー・外部 `.kif` フラグ・任意 ID・任意ソースバッジ文言）と `format_history_count_badge()`（`100` 以上は `99+`）を提供し、スリムヘッダーの `history_button`（`open_history_requested`）＋ `history_count_label`、`quick_start_frame` 内の `review_latest_button`（`review_latest_requested`）・`latest_match_caption_label`・`latest_match_source_badge`・`latest_match_summary_label`・`open_history_link_button`（`open_history_requested`）を `set_history_state(history_count=..., latest_match=...)` で一括更新する（4 状態対応・既存 `quick_start_button` 非破壊）。
+- **`GameOverOverlay` 振り返り・`.kif` 書出導線**:
+  - 通常対局・コーチングモード双方のアクションコンテナに `review_game_requested` / `export_kif_requested` シグナルへ接続されたボタン（`review_game_button` / `export_kif_button`、`coaching_review_game_button` / `coaching_export_kif_button`）を追加し、応答待ち中も常時クリック可能とする。
+- **`KifIoDialog` / `KifDropZone`（`src/shogi_mcp/gui/kif_io_dialog.py`）**:
+  - `domain.kif` の `parse_kif()` / `export_kif()` / `export_kif_bytes()` のみに依存し、`application` 層・`main_window.py` と疎結合な共通モーダルとして実装する。ファイル選択ダイアログは `open_file_picker` / `save_file_picker` の DI 引数で差し替え可能とする。
+  - 読込モードは `load_from_bytes()` / `load_from_text()` / `load_from_path()` および `KifDropZone` の `file_dropped` シグナルを共通検証フローへ集約し、事前ガード（`is_file()` チェック・`MAX_KIF_FILE_BYTES=2 MiB` 上限・空入力／0 手かつ終局情報なしの空棋譜拒否）を通過し合法手検証に成功した場合のみ `import_add_only_button` / `import_and_review_button` を有効化して `import_confirmed(KifImportResult)` を発火する。
+  - 書出モードは `build_export_preview_text()`（先頭ヘッダー置換は 1 回のみ）による抜粋プレビュー・`export_kif_bytes()` による事前エンコード検査、`build_export_bytes()`、`export_to_path()` を提供し、保存成功時に `export_confirmed(KifExportResult)` を発火する。
+
+---
+
+## 9. 対局履歴一覧・棋譜振り返り・まとめカルテおよび画面遷移統合（`history_view.py` / `review_view.py` / `review_summary_dialog.py` / `board_widget.py` / `bridge.py` / `main_window.py`）`[CN-APP-007]` `[CN-PLAY-009]` `[CN-PLAY-010]` `[CN-PLAY-011]` `[CN-PLAY-INV-006]` `[CN-ENG-007]` `[CN-ENG-INV-005]` `[CN-COACH-010]` `[CN-COACH-011]` `[CN-COACH-INV-008]` `[CN-COACH-INV-009]`
+
+- **`GameSignalBridge.review_response_received`**: `GameEventKind.REVIEW_RESPONSE_RECEIVED` を `Qt.ConnectionType.QueuedConnection` で GUI メインスレッドへ安全転送する。
+- **`ShogiBoardWidget` 比較矢印・反転上書き**: 読み取り専用プレビュー表示中に `set_review_arrows(actual_arrow, recommended_arrow, visible=...)` / `clear_review_arrows()` / `set_review_arrows_visible()`、`review_arrow_endpoints()` および `set_review_flipped(flipped | None)` を提供する。`_draw_review_arrows()` は実戦手（`review-actual-arrow` 赤点線）とおすすめ手（`review-best-arrow` 青実線）を `arrow.role` 非依存の共通始点方向（打ち手含む）で描画し、同一経路の場合は垂直オフセットを掛けてバッジ重複を避ける。通常対局・コーチングの既存オーバーレイは非破壊とする。
+- **`HistoryView`（`src/shogi_mcp/gui/history_view.py`）**: `filter_history_entries()` 等の純粋ヘルパーにより勝敗・種別のセグメント切替ボタン（`set_outcome_filter()` / `set_source_filter()`、`QComboBox` 非使用）と検索で絞り込み（`✕ クリア` は絞り込み中のみ表示）、`set_entries(..., preserve_state=True)` と `save_scroll_position()` / `restore_scroll_position()`（`_saved_scroll_value` 優先・表示切替直後復元）で振り返り往復時のフィルタ・検索・スクロール位置を維持する。削除時は `confirm_callback` で確認する。
+- **`ReviewView`（`src/shogi_mcp/gui/review_view.py`）＆ `ReviewSummaryDialog`（`src/shogi_mcp/gui/review_summary_dialog.py`）**: `ReviewReturnTarget`（`HOME` / `HISTORY` / `GAME_OVER`）で戻り先ボタン表示・遷移先を切り替え、`ReviewCacheStore` 互換照合と `ReviewAnalyzer.start_analysis()` 非同期実行（進捗・完了コールバックを `QueuedConnection` シグナルでメインスレッド転送）を行う。見直したい手チップは上限撤廃のうえ種別ミニフィルタ（`すべて` / `??` / `?` / `!`）と横スクロール（`‹`/`›` ナビ＋アクティブ手自動追従）で全件アクセス可能とする。右パネル「💡 アドバイス」は上段のシステム「⚙ 解析メモ」枠（`reviewAnalysisNote`）に定型診断要点・オフライン質問応答・読み筋を集約し、下段は丸アバター（`PersonaAssetLoader.load_avatar_pixmap()` 再利用・クリックで `PersonaProfileDialog` 表示）＋診断連動表情（好手=`smug`、やや疑問=`surprised`、見直し推奨=`frustrated`、自然=`normal`）＋**会話専用の吹き出し**（`bubbleState`: `offline` / `idle` / `waiting` / `replied`、読み上げボタンなし・MCP 返信受理時に選択中アドバイザーの声で 1 回自動読み上げ）に明確分離して表示する。アドバイザーと視点（先手／後手）は振り返り開始前のミニ選択モーダル `ReviewSetupDialog`（案 B）で確定してセッション中は固定する（離脱時に固定解除）。また回答吹き出し・解析メモ・質問入力欄の文字サイズは `ChatFontSize`（`小`/`中`/`大`/`特大`）で `ChatPanel` と双方向同期する。手数切替時に `context_changed` シグナル経由で `service.set_review_context()` を更新して MCP `get_review_context` と連携する。比較矢印 ON 時は着手直前局面（`positions[current_index - 1]`）を表示し、OFF 時は着手後局面を表示する。`game_result` を保持して振り返り画面からの `.kif` 書出へ終局結果を引き継ぐ。MCP 接続時は `question_sender`（`service.ask_review_question()`）で検証済み事実ペイロードを送り、`receive_agent_response()` は待機中 `request_id` 完全一致の応答のみを通常チャット履歴と分離表示する（未接続・失敗・タイムアウト時はオフライン定型応答）。
+- **`ShogiMainWindow` 統合・障害隔離・終了回収**: `QStackedWidget` に `history_view` / `review_view` を追加し、全導線（ホーム案 A・終局オーバーレイ感想保持往復・履歴一覧・`.kif` モーダル）を配線する。履歴未作成やストア未設定・読込失敗時でも起動・対局継続を妨げない（`CN-APP-007`）。振り返り滞在中は `service.enter_review_mode()`、離脱時は `service.exit_review_mode()` を保証し、`closeEvent()` では `review_view.shutdown()` で解析ワーカーおよび所有エンジン子プロセスを確実に回収する（`CN-ENG-INV-005`, `CN-COACH-INV-009`）。`main.py` は `FileMatchHistoryStore.reviews_dir` と一致する `ReviewCacheStore` を注入する。

@@ -12,8 +12,10 @@ from shogi_mcp.application import (
     AudioSettingsStore,
     CoachingSettingsStore,
     EngineSettingsStore,
+    FileMatchHistoryStore,
     GameApplicationService,
     PersonaSettingsStore,
+    ReviewCacheStore,
 )
 from shogi_mcp.gui import (
     AudioManager,
@@ -129,10 +131,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine_store = EngineSettingsStore()
     initial_strength_level = engine_store.resolve_strength_level()
     coaching_store = CoachingSettingsStore()
+    history_store = FileMatchHistoryStore()
     service = GameApplicationService(
         initial_persona=initial_persona,
         initial_strength_level=initial_strength_level,
         coaching_settings_store=coaching_store,
+        history_repository=history_store,
     )
     try:
         mcp_server = EmbeddedMcpServer(
@@ -192,6 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine_store=engine_store,
             audio_manager=audio_manager,
             audio_settings_store=audio_settings_store,
+            review_cache_store=ReviewCacheStore(history_store.reviews_dir),
             on_close=shutdown_once,
         )
         if mcp_info.running:
