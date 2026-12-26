@@ -160,7 +160,7 @@ def serialize_review_response(response: ReviewResponse) -> dict[str, str | int |
 
 def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
     """キャラクター設定が有効な場合、次アクション案内の先頭へロールプレイ厳守指示を付与する."""
-    persona = snapshot.agent_persona
+    persona = snapshot.effective_persona
     if snapshot.is_review_mode:
         if not persona.has_roleplay_instruction:
             return (
