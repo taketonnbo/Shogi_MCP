@@ -1110,3 +1110,139 @@ def test_history_view_restores_saved_scroll_value_after_hide(
         window.close()
         service.shutdown()
         qapp.setStyleSheet(prev)
+
+
+def test_review_plan_a_persona_and_scrollable_chips_over_12(
+    qapp: QApplication,
+    qtbot: Any,
+) -> None:
+    """案 A キャラアバター・表情連動（読み上げなし）と案 1 全件横スクロールチップ検証."""
+    from shogi_mcp.application import (
+        PERSONA_ID_ALICE,
+        MoveReviewItem,
+        MoveReviewVerdict,
+        get_preset_persona,
+    )
+    from shogi_mcp.domain import PersonaExpression
+    from shogi_mcp.gui.review_view import ReviewView
+
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    alice = get_preset_persona(PERSONA_ID_ALICE)
+    view = ReviewView(initial_persona=alice)
+    qtbot.addWidget(view)
+    try:
+        assert view.advisor_name_label.text() == alice.display_name
+        assert not view.advisor_avatar_label.pixmap().isNull()
+
+        # 34 手分の手順と 16 件の注目手（12 件上限撤廃で全件表示）
+        long_moves = tuple(
+            Move.from_usi(u)
+            for u in (
+                "7g7f",
+                "3c3d",
+                "2g2f",
+                "8c8d",
+                "2f2e",
+                "8d8e",
+                "6i7h",
+                "4a3b",
+                "3i3h",
+                "7a6b",
+                "5i5h",
+                "5a5b",
+                "9g9f",
+                "9c9d",
+                "1g1f",
+                "1c1d",
+                "4g4f",
+                "4c4d",
+                "6g6f",
+                "6c6d",
+                "3g3f",
+                "3b4c",
+                "3h3g",
+                "6b6c",
+                "5h4h",
+                "5b4b",
+                "7i6h",
+                "8b9b",
+                "2h3h",
+                "9b8b",
+                "3h2h",
+                "8b9b",
+                "2h3h",
+                "9b8b",
+            )
+        )
+        verdicts = (
+            MoveReviewVerdict.BLUNDER,
+            MoveReviewVerdict.QUESTION,
+            MoveReviewVerdict.GOOD,
+        )
+        items = tuple(
+            MoveReviewItem(
+                move_index=i * 2 + 1,
+                turn=Turn.SENTE,
+                played_move_usi=long_moves[i * 2].to_usi(),
+                played_move_ja=f"▲テスト{i * 2 + 1}",
+                recommended_move_usi=long_moves[i * 2].to_usi(),
+                recommended_move_ja=f"▲推奨{i * 2 + 1}",
+                score_before_cp=100,
+                score_after_cp=0 if i % 3 == 0 else 100,
+                score_drop_cp=350 if i % 3 == 0 else (150 if i % 3 == 1 else 0),
+                is_mated_after=False,
+                mate_in_plies=None,
+                missed_winning_mate=False,
+                verdict=verdicts[i % 3],
+                summary_ja=f"診断{i}",
+                offline_commentary_ja=f"解説{i}",
+                analysis_available=True,
+            )
+            for i in range(16)
+        )
+        result = GameReviewResult(
+            target_turn=Turn.SENTE,
+            moves_sha256="dummy",
+            total_moves=len(long_moves),
+            items=items,
+            completed=True,
+        )
+        view.load_game(
+            record_id="rec-scroll",
+            match_title="スクロール検証",
+            moves=long_moves,
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HOME,
+            precomputed_result=result,
+            auto_analyze=False,
+        )
+        QApplication.processEvents()
+
+        # 12 件上限撤廃で全 16 件表示される
+        assert len(view.verdict_chip_buttons) == 16
+        assert "すべて (16)" in view.verdict_filter_buttons["all"].text()
+
+        # 種別ミニフィルタ（?? / ? / !）
+        qtbot.mouseClick(view.verdict_filter_buttons["blunder"], Qt.MouseButton.LeftButton)
+        assert len(view.verdict_chip_buttons) == 6
+        qtbot.mouseClick(view.verdict_filter_buttons["question"], Qt.MouseButton.LeftButton)
+        assert len(view.verdict_chip_buttons) == 5
+        qtbot.mouseClick(view.verdict_filter_buttons["good"], Qt.MouseButton.LeftButton)
+        assert len(view.verdict_chip_buttons) == 5
+        qtbot.mouseClick(view.verdict_filter_buttons["all"], Qt.MouseButton.LeftButton)
+        assert len(view.verdict_chip_buttons) == 16
+
+        # 診断連動表情（BLUNDER -> FRUSTRATED / QUESTION -> SURPRISED / GOOD -> SMUG）
+        view.go_to_move(1)  # BLUNDER
+        assert view.advisor_expression is PersonaExpression.FRUSTRATED
+        assert view.advisor_expr_tag.text() == "惜しい"
+        view.go_to_move(3)  # QUESTION
+        assert view.advisor_expression is PersonaExpression.SURPRISED
+        assert view.advisor_expr_tag.text() == "むむっ"
+        view.go_to_move(5)  # GOOD
+        assert view.advisor_expression is PersonaExpression.SMUG
+        assert view.advisor_expr_tag.text() == "お見事"
+    finally:
+        view.shutdown()
+        qapp.setStyleSheet(prev)

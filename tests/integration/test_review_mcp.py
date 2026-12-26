@@ -116,7 +116,7 @@ def test_review_question_wait_payload_and_response_flow() -> None:
             ):
                 await session.initialize()
 
-                # 公開ツール 8 件固定契約を維持
+                # 公開ツール 9 件固定契約（get_review_context を含む）
                 tools_res = await session.list_tools()
                 assert {t.name for t in tools_res.tools} == {
                     "get_game_state",
@@ -127,11 +127,27 @@ def test_review_question_wait_payload_and_response_flow() -> None:
                     "wait_for_turn",
                     "send_chat_message",
                     "get_chat_messages",
+                    "get_review_context",
                 }
+
+                # 振り返りモード外では review_mode=False を安全に返す
+                outside_ctx = _extract_payload(await session.call_tool("get_review_context", {}))
+                assert outside_ctx["review_mode"] is False
+                assert outside_ctx["context"] is None
 
                 review_snap = service.enter_review_mode()
                 assert review_snap.is_review_mode is True
                 assert service.is_review_mode_active() is True
+
+                sample_ctx: dict[str, object] = {
+                    "match_title": "テスト対局",
+                    "move_index": 3,
+                    "sfen": "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
+                }
+                service.set_review_context(sample_ctx)
+                inside_ctx = _extract_payload(await session.call_tool("get_review_context", {}))
+                assert inside_ctx["review_mode"] is True
+                assert inside_ctx["context"] == sample_ctx
 
                 state = _extract_payload(await session.call_tool("get_game_state", {}))
                 assert state["is_review_mode"] is True

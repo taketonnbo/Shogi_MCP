@@ -183,7 +183,7 @@ async def test_coaching_instructions_tool_descriptions_and_game_state_schema() -
                 ):
                     assert keyword in instructions
 
-                # 公開ツール一覧は既存 8 ツール厳密一致（ルール逸脱ツールを追加しない）
+                # 公開ツール一覧は 9 ツール厳密一致（ルール逸脱ツールを追加しない）
                 tools_res = await session.list_tools()
                 tool_map = {t.name: (t.description or "") for t in tools_res.tools}
                 assert set(tool_map) == {
@@ -195,6 +195,7 @@ async def test_coaching_instructions_tool_descriptions_and_game_state_schema() -
                     "wait_for_turn",
                     "send_chat_message",
                     "get_chat_messages",
+                    "get_review_context",
                 }
                 assert "coaching_context" in tool_map["get_game_state"]
                 assert "coaching_mode_move_not_allowed" in tool_map["make_move"]

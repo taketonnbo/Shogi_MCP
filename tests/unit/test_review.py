@@ -201,20 +201,29 @@ def test_review_thresholds_validation_and_roundtrip() -> None:
 
 
 @pytest.mark.parametrize(
-    ("drop_cp", "is_mated", "missed_mate", "matched_rec", "expected"),
+    ("drop_cp", "is_mated", "missed_mate", "matched_rec", "gap_cp", "win_mate", "expected"),
     [
-        (0, False, False, True, MoveReviewVerdict.GOOD),
-        (500, False, False, True, MoveReviewVerdict.GOOD),
-        (0, False, False, False, MoveReviewVerdict.GOOD),
-        (30, False, False, False, MoveReviewVerdict.GOOD),
-        (31, False, False, False, MoveReviewVerdict.NORMAL),
-        (120, False, False, False, MoveReviewVerdict.NORMAL),
-        (121, False, False, False, MoveReviewVerdict.QUESTION),
-        (299, False, False, False, MoveReviewVerdict.QUESTION),
-        (300, False, False, False, MoveReviewVerdict.BLUNDER),
-        (0, True, False, True, MoveReviewVerdict.BLUNDER),
-        (10, False, True, False, MoveReviewVerdict.BLUNDER),
-        (0, False, True, True, MoveReviewVerdict.GOOD),
+        # 推奨手一致でも 2 位候補との差が 100cp 未満／未指定なら NORMAL（自然）
+        (0, False, False, True, None, False, MoveReviewVerdict.NORMAL),
+        (0, False, False, True, 99, False, MoveReviewVerdict.NORMAL),
+        # 推奨手一致かつ 2 位候補との差 >= 100cp なら GOOD（好手）
+        (0, False, False, True, 100, False, MoveReviewVerdict.GOOD),
+        (500, False, False, True, 150, False, MoveReviewVerdict.GOOD),
+        # 勝ち詰み発見・維持（被詰みなし）なら GOOD（好手）
+        (0, False, False, False, None, True, MoveReviewVerdict.GOOD),
+        # 非最善手は QUESTION / BLUNDER 閾値以下ならすべて NORMAL（自然）
+        (0, False, False, False, None, False, MoveReviewVerdict.NORMAL),
+        (30, False, False, False, None, False, MoveReviewVerdict.NORMAL),
+        (31, False, False, False, None, False, MoveReviewVerdict.NORMAL),
+        (120, False, False, False, None, False, MoveReviewVerdict.NORMAL),
+        (121, False, False, False, None, False, MoveReviewVerdict.QUESTION),
+        (299, False, False, False, None, False, MoveReviewVerdict.QUESTION),
+        (300, False, False, False, None, False, MoveReviewVerdict.BLUNDER),
+        # 新規被詰み・勝ち詰み逃し
+        (0, True, False, True, 200, True, MoveReviewVerdict.BLUNDER),
+        (10, False, True, False, None, False, MoveReviewVerdict.BLUNDER),
+        # 推奨一致時は探索揺らぎによる missed_winning_mate 誤爆を防ぐ（NORMAL）
+        (0, False, True, True, None, False, MoveReviewVerdict.NORMAL),
     ],
 )
 def test_classify_move_verdict_boundaries(
@@ -222,6 +231,8 @@ def test_classify_move_verdict_boundaries(
     is_mated: bool,
     missed_mate: bool,
     matched_rec: bool,
+    gap_cp: int | None,
+    win_mate: bool,
     expected: MoveReviewVerdict,
 ) -> None:
     actual = classify_move_verdict(
@@ -229,6 +240,8 @@ def test_classify_move_verdict_boundaries(
         is_mated_after=is_mated,
         missed_winning_mate=missed_mate,
         matched_recommended=matched_rec,
+        second_best_gap_cp=gap_cp,
+        has_winning_mate=win_mate,
     )
     assert actual is expected
 
@@ -311,13 +324,13 @@ def test_analyze_moves_uses_matsu_and_builds_facts() -> None:
             candidates=(_cand(1, "3c3d", "３四歩", -80, pv=("3c3d", "2g2f")),),
             best_move="3c3d",
         ),
-        # 3手目前（先手: 2g2f を指し推奨手一致 -> GOOD、評価低下モックでも一致優先）
+        # 3手目前（先手: 2g2f を指し推奨手一致かつ 2 位との差 110cp >= 100cp -> GOOD）
         sfens[2]: EngineAnalysisResult(
             available=True,
             strength_level=StrengthLevel.MATSU,
             candidates=(
                 _cand(1, "2g2f", "２六歩", 150, pv=("2g2f", "8c8d")),
-                _cand(2, "8h2b+", "２二角成", 100, pv=("8h2b+", "3a2b")),
+                _cand(2, "8h2b+", "２二角成", 40, pv=("8h2b+", "3a2b")),
             ),
             best_move="2g2f",
         ),
@@ -771,7 +784,7 @@ def test_missed_winning_mate_and_no_30000_leakage() -> None:
         assert "30000" not in tip
         _assert_no_forbidden_labels(tip)
 
-    # 推奨手(7g7f)一致時に探索揺らぎで着手後詰みが消えたケース -> GOOD（誤爆しない）
+    # 推奨手(7g7f)一致時に探索揺らぎで着手後詰みが消えたケース -> BLUNDER 誤爆しない（NORMAL）
     resp_match = {
         sfens[0]: EngineAnalysisResult(
             available=True,
@@ -790,7 +803,7 @@ def test_missed_winning_mate_and_no_30000_leakage() -> None:
         _MockEngineAnalyzer(lambda p, _l, _m: resp_match[position_to_sfen(p)])
     ).analyze_moves(moves[:1], target_turn=Turn.SENTE)
     assert res_match.items[0].missed_winning_mate is False
-    assert res_match.items[0].verdict is MoveReviewVerdict.GOOD
+    assert res_match.items[0].verdict is MoveReviewVerdict.NORMAL
     assert res_match.items[0].score_drop_cp == 0
 
 
