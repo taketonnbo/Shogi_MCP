@@ -342,7 +342,7 @@ class ReviewAnalyzer:
                 is_mated_after=False,
                 mate_in_plies=None,
                 missed_winning_mate=False,
-                verdict=MoveReviewVerdict.GOOD if matched_recommended else MoveReviewVerdict.NORMAL,
+                verdict=MoveReviewVerdict.NORMAL,
                 recommended_pv=rec_pv_usi,
                 recommended_pv_ja=rec_pv_ja,
                 other_candidates=tuple(other_candidates),
@@ -375,11 +375,25 @@ class ReviewAnalyzer:
             matched_recommended=matched_recommended,
         )
 
+        second_best_gap_cp: int | None = None
+        if other_candidates:
+            second = other_candidates[0]
+            if (
+                best_cand.mate_plies is not None
+                and best_cand.mate_plies > 0
+                and (second.mate_plies is None or second.mate_plies <= 0)
+            ):
+                second_best_gap_cp = self._thresholds.good_min_lead_cp
+            elif best_cand.score_cp is not None and second.score_cp is not None:
+                second_best_gap_cp = max(0, best_cand.score_cp - second.score_cp)
+
         verdict = classify_move_verdict(
             score_drop_cp=score_drop_cp,
             is_mated_after=is_mated_after,
             missed_winning_mate=missed_winning_mate,
             matched_recommended=matched_recommended,
+            second_best_gap_cp=second_best_gap_cp,
+            has_winning_mate=still_has_winning_mate and not is_mated_after,
             thresholds=self._thresholds,
         )
 

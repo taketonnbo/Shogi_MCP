@@ -33,8 +33,9 @@ REVIEW_DEFAULT_MULTI_PV: int = 3
 REVIEW_DEFAULT_MOVETIME_MS: int = 400
 REVIEW_DEFAULT_TIMEOUT_SEC: float = DEFAULT_ANALYSIS_TIMEOUT_SEC
 
-# 診断分類しきい値の既定値（評価値ロス cp）
+# 診断分類しきい値の既定値（評価値ロス cp / 好手判定に必要な 2 位候補との最小リード cp）
 DEFAULT_REVIEW_GOOD_MAX_LOSS_CP: int = 30
+DEFAULT_REVIEW_GOOD_MIN_LEAD_CP: int = 100
 DEFAULT_REVIEW_NORMAL_MAX_LOSS_CP: int = 120
 DEFAULT_REVIEW_QUESTION_MAX_LOSS_CP: int = 299
 
@@ -131,6 +132,7 @@ class ReviewThresholds:
     """診断分類・要点抽出に用いる決定論的しきい値ポリシー."""
 
     good_max_loss_cp: int = DEFAULT_REVIEW_GOOD_MAX_LOSS_CP
+    good_min_lead_cp: int = DEFAULT_REVIEW_GOOD_MIN_LEAD_CP
     normal_max_loss_cp: int = DEFAULT_REVIEW_NORMAL_MAX_LOSS_CP
     question_max_loss_cp: int = DEFAULT_REVIEW_QUESTION_MAX_LOSS_CP
     blunder_on_mate: bool = True
@@ -140,6 +142,8 @@ class ReviewThresholds:
     def __post_init__(self) -> None:
         if self.good_max_loss_cp < 0:
             raise ValueError("good_max_loss_cp は 0 以上である必要があります。")
+        if self.good_min_lead_cp < 0:
+            raise ValueError("good_min_lead_cp は 0 以上である必要があります。")
         if self.normal_max_loss_cp < self.good_max_loss_cp:
             raise ValueError("normal_max_loss_cp は good_max_loss_cp 以上である必要があります。")
         if self.question_max_loss_cp < self.normal_max_loss_cp:
@@ -155,6 +159,7 @@ class ReviewThresholds:
         """JSON 互換辞書へ変換する."""
         return {
             "good_max_loss_cp": self.good_max_loss_cp,
+            "good_min_lead_cp": self.good_min_lead_cp,
             "normal_max_loss_cp": self.normal_max_loss_cp,
             "question_max_loss_cp": self.question_max_loss_cp,
             "blunder_on_mate": self.blunder_on_mate,
@@ -169,6 +174,11 @@ class ReviewThresholds:
             raise ValueError("thresholds は辞書である必要があります。")
         return cls(
             good_max_loss_cp=_require_int(raw, "good_max_loss_cp"),
+            good_min_lead_cp=(
+                _require_int(raw, "good_min_lead_cp")
+                if "good_min_lead_cp" in raw
+                else DEFAULT_REVIEW_GOOD_MIN_LEAD_CP
+            ),
             normal_max_loss_cp=_require_int(raw, "normal_max_loss_cp"),
             question_max_loss_cp=_require_int(raw, "question_max_loss_cp"),
             blunder_on_mate=_require_bool(raw, "blunder_on_mate"),

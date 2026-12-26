@@ -19,6 +19,7 @@ from shogi_mcp.application.review_diagnosis import (
 from shogi_mcp.application.review_models import (
     DEFAULT_REVIEW_ENGINE_ID,
     DEFAULT_REVIEW_GOOD_MAX_LOSS_CP,
+    DEFAULT_REVIEW_GOOD_MIN_LEAD_CP,
     DEFAULT_REVIEW_NORMAL_MAX_LOSS_CP,
     DEFAULT_REVIEW_QUESTION_MAX_LOSS_CP,
     REVIEW_CACHE_DIRNAME,
@@ -41,6 +42,7 @@ from shogi_mcp.application.review_models import (
 __all__ = [
     "DEFAULT_REVIEW_ENGINE_ID",
     "DEFAULT_REVIEW_GOOD_MAX_LOSS_CP",
+    "DEFAULT_REVIEW_GOOD_MIN_LEAD_CP",
     "DEFAULT_REVIEW_NORMAL_MAX_LOSS_CP",
     "DEFAULT_REVIEW_QUESTION_MAX_LOSS_CP",
     "REVIEW_CACHE_DIRNAME",

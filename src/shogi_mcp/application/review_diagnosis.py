@@ -26,18 +26,27 @@ def classify_move_verdict(
     is_mated_after: bool,
     missed_winning_mate: bool,
     matched_recommended: bool,
+    second_best_gap_cp: int | None = None,
+    has_winning_mate: bool = False,
     thresholds: ReviewThresholds = DEFAULT_REVIEW_THRESHOLDS,
 ) -> MoveReviewVerdict:
-    """評価値差・詰み状況・推奨手一致から決定論的に 4 段階診断を返す.
+    """評価値差・詰み状況・推奨手一致・2 位候補リードから決定論的に 4 段階診断を返す.
 
     - 新規被詰み（`is_mated_after`）は無条件で `BLUNDER`。
-    - 推奨手一致（`matched_recommended`）時は探索揺らぎで `missed_winning_mate` が
-      誤爆しないよう `GOOD` を優先する。
+    - 勝ちの詰み筋発見／継続（`has_winning_mate` かつ被詰みなし）は `GOOD`。
+    - 推奨手一致（`matched_recommended`）時は、2 位候補との差が
+      `thresholds.good_min_lead_cp` 以上の鋭い／唯一最善手のみ `GOOD` とし、
+      それ以外の平凡な最善手・序盤定跡手は `NORMAL`（自然）とする。
+    - 非最善手も、`QUESTION` / `BLUNDER` しきい値を超えない限り `NORMAL`（自然）とする。
     """
     if is_mated_after:
         return MoveReviewVerdict.BLUNDER
-    if matched_recommended:
+    if has_winning_mate:
         return MoveReviewVerdict.GOOD
+    if matched_recommended:
+        if second_best_gap_cp is not None and second_best_gap_cp >= thresholds.good_min_lead_cp:
+            return MoveReviewVerdict.GOOD
+        return MoveReviewVerdict.NORMAL
     if thresholds.blunder_on_mate and missed_winning_mate:
         return MoveReviewVerdict.BLUNDER
     drop = max(0, score_drop_cp)
@@ -45,9 +54,7 @@ def classify_move_verdict(
         return MoveReviewVerdict.BLUNDER
     if drop > thresholds.normal_max_loss_cp:
         return MoveReviewVerdict.QUESTION
-    if drop > thresholds.good_max_loss_cp:
-        return MoveReviewVerdict.NORMAL
-    return MoveReviewVerdict.GOOD
+    return MoveReviewVerdict.NORMAL
 
 
 def select_focus_points(
