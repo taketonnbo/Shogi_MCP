@@ -580,6 +580,7 @@ class ShogiMainWindow(QMainWindow):
         self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
         self.review_view.context_changed.connect(self._service.set_review_context)
         self.review_view.advisor_changed.connect(self._service.set_review_advisor_persona)
+        self.review_view.persona_icon_clicked.connect(self.open_persona_profile_dialog)
         self.chat_panel.font_size_changed.connect(self.review_view.set_chat_font_size)
         self.review_view.font_size_changed.connect(
             lambda value: self.chat_panel.set_font_size(ChatFontSize.from_value(value))
@@ -1479,17 +1480,17 @@ class ShogiMainWindow(QMainWindow):
             return self._persona_profile_dialog
         return None
 
-    def open_persona_profile_dialog(self) -> PersonaProfileDialog:
+    def open_persona_profile_dialog(self, persona: object = None) -> PersonaProfileDialog:
         """閲覧専用キャラクタープロフィールモーダルを開く（非ブロッキングウィンドウモーダル）."""
-        persona = self._service.get_persona()
+        resolved = persona if isinstance(persona, AgentPersona) else self._service.get_persona()
         if self._persona_profile_dialog is None:
             self._persona_profile_dialog = PersonaProfileDialog(
-                persona,
+                resolved,
                 asset_loader=self._persona_asset_loader,
                 parent=self,
             )
         dialog = self._persona_profile_dialog
-        dialog.update_persona(persona)
+        dialog.update_persona(resolved)
         if not dialog.isVisible():
             dialog.open()
         dialog.raise_()

@@ -1312,6 +1312,14 @@ def test_review_plan_a_advisor_picker_and_independence(
         assert rv.advisor_name_label.text() == sebastian.display_name
         assert sebastian.display_name in rv.commentary_label.text()
         assert service.get_persona().persona_id == PERSONA_ID_ALICE
+
+        # キャラアイコンクリックで現在選択中アドバイザー（セバスチャン）の説明ダイアログを開く
+        qtbot.mouseClick(rv.advisor_avatar_label, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        profile_dlg = window.active_persona_profile_dialog
+        assert profile_dlg is not None
+        assert profile_dlg.persona.persona_id == PERSONA_ID_SEBASTIAN
+        profile_dlg.reject()
         assert service.get_review_advisor_persona().persona_id == PERSONA_ID_SEBASTIAN
 
         # 対局側をかなでへ変更しても、振り返り側で明示選択したセバスチャンは上書きされない

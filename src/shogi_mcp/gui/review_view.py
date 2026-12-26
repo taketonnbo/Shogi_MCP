@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QIcon, QKeyEvent
+from PySide6.QtGui import QFont, QIcon, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -256,6 +256,7 @@ class ReviewView(QWidget):
     export_kif_requested = Signal()
     context_changed = Signal(object)
     advisor_changed = Signal(object)
+    persona_icon_clicked = Signal(object)
     font_size_changed = Signal(str)
     _progress_signal = Signal(object)
     _complete_signal = Signal(int, object)
@@ -720,6 +721,10 @@ class ReviewView(QWidget):
         self.advisor_avatar_label = QLabel(advice_page)
         self.advisor_avatar_label.setFixedSize(_ADVISOR_AVATAR_DIAMETER, _ADVISOR_AVATAR_DIAMETER)
         self.advisor_avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.advisor_avatar_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.advisor_avatar_label.setToolTip("クリックしてキャラクター説明を表示")
+        self.advisor_avatar_label.setAccessibleName("キャラクター説明を開く")
+        self.advisor_avatar_label.installEventFilter(self)
         avatar_col.addWidget(self.advisor_avatar_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.advisor_expr_tag = QLabel("", advice_page)
@@ -1918,7 +1923,15 @@ class ReviewView(QWidget):
         super().keyPressEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """盤面リサイズ時に上下持ち駒パネル幅を揃える."""
+        """盤面リサイズ時の持ち駒幅同期とキャラアイコンクリックを処理する."""
+        if (
+            watched is self.advisor_avatar_label
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self.persona_icon_clicked.emit(self._persona)
+            return True
         if watched is self.board_widget and event.type() in (
             QEvent.Type.Resize,
             QEvent.Type.Show,
