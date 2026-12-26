@@ -155,9 +155,18 @@ def test_review_question_wait_payload_and_response_flow() -> None:
                 service.set_review_advisor_persona(sebastian)
                 switched_ctx = _extract_payload(await session.call_tool("get_review_context", {}))
                 assert switched_ctx["agent_persona"]["name"] == sebastian.display_name
+                switched_state = _extract_payload(await session.call_tool("get_game_state", {}))
+                assert switched_state["agent_persona"]["name"] == sebastian.display_name
+                assert sebastian.display_name in switched_state["next_action"]
+                assert "アリス" not in switched_state["next_action"]
                 assert service.get_persona().persona_id == "alice"
                 # 検証後、以降の主張のためリセット
                 service.set_review_advisor_persona(None)
+
+                # ツール一覧の get_review_context 説明に振り返り依頼トリガーが含まれる
+                tools_result = await session.list_tools()
+                review_tool = next(t for t in tools_result.tools if t.name == "get_review_context")
+                assert "試合の振り返り" in (review_tool.description or "")
 
                 state = _extract_payload(await session.call_tool("get_game_state", {}))
                 assert state["is_review_mode"] is True

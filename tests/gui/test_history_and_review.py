@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
@@ -1331,6 +1332,109 @@ def test_review_plan_a_advisor_picker_and_independence(
         assert rv.advisor_persona.persona_id == PERSONA_ID_CUSTOM
         assert rv.advisor_name_label.text() == "自作先生"
         assert service.get_review_advisor_persona().display_name == "自作先生"
+    finally:
+        window.close()
+        service.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_font_size_sync_and_reply_tts_once(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """文字サイズ変更（回答・解析メモ・質問欄）の双方向同期と返信時 1 回読み上げを検証."""
+    from shogi_mcp.application import (
+        PERSONA_ID_SEBASTIAN,
+        AgentPersona,
+        ReviewResponse,
+        get_preset_persona,
+    )
+    from shogi_mcp.gui.chat_panel import ChatFontSize
+
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    connected_info = McpConnectionInfo(
+        running=True,
+        host="127.0.0.1",
+        port=8765,
+        endpoint_url="http://127.0.0.1:8765/mcp",
+        agent_connected=True,
+        connected_client_name="TestCoach",
+        active_session_count=1,
+    )
+    window, service, _store, _engine = _create_window(tmp_path, mcp_info=connected_info)
+    qtbot.addWidget(window)
+    try:
+        rv = window.review_view
+        window.view_stack.setCurrentWidget(rv)
+        window.resize(1080, 780)
+        window.show()
+        QApplication.processEvents()
+
+        # 文字サイズ切替（大 → 回答吹き出し・解析メモ・質問入力欄すべて反映 & ChatPanel 同期）
+        qtbot.mouseClick(rv.font_size_buttons[ChatFontSize.LARGE], Qt.MouseButton.LeftButton)
+        assert rv.chat_font_size is ChatFontSize.LARGE
+        assert window.chat_panel.font_size is ChatFontSize.LARGE
+        assert rv.commentary_label.font().pixelSize() == ChatFontSize.LARGE.body_px
+        assert rv.analysis_note_label.font().pixelSize() == ChatFontSize.LARGE.body_px
+        assert rv.question_input.font().pixelSize() == ChatFontSize.LARGE.body_px
+
+        # ChatPanel 側変更 → ReviewView 側へも同期
+        window.chat_panel.set_font_size(ChatFontSize.SMALL)
+        assert rv.chat_font_size.value == ChatFontSize.SMALL.value
+        assert rv.commentary_label.font().pixelSize() == ChatFontSize.SMALL.body_px
+        assert rv.question_input.font().pixelSize() == ChatFontSize.SMALL.body_px
+
+        # 読み上げ: 有効な MCP 返信時のみ選択中アドバイザーで 1 回だけ呼び出し、重複・遅延は無視
+        spoken: list[tuple[str, str]] = []
+
+        def _fake_speak(text: str, persona: AgentPersona) -> int:
+            spoken.append((text, persona.persona_id))
+            return 1
+
+        monkeypatch.setattr(window, "_speak_review_voice", _fake_speak)
+        sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+        rv.select_advisor(PERSONA_ID_SEBASTIAN)
+        sample = _sample_moves()
+        precomputed = _build_precomputed_review(sample)
+        service.enter_review_mode()
+        rv.load_game(
+            moves=sample,
+            target_turn=Turn.SENTE,
+            return_target=ReviewReturnTarget.HISTORY,
+            match_title="読み上げテスト",
+            precomputed_result=precomputed,
+            auto_analyze=False,
+        )
+        rv.go_to_move(1)
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
+            Qt.MouseButton.LeftButton,
+        )
+        req_id = rv._pending_question_request_id or ""
+        assert req_id
+        resp = ReviewResponse(
+            request_id=req_id,
+            text="良い一手かと存じます。",
+            timestamp=datetime.now(UTC),
+            move_index=1,
+        )
+        window._on_review_response_received(resp)
+        assert spoken == [("良い一手かと存じます。", sebastian.persona_id)]
+
+        # 同一 request_id の重複受信・不一致 ID では読み上げない
+        window._on_review_response_received(resp)
+        window._on_review_response_received(
+            ReviewResponse(
+                request_id="stale-id",
+                text="古い回答",
+                timestamp=datetime.now(UTC),
+                move_index=1,
+            )
+        )
+        assert len(spoken) == 1
     finally:
         window.close()
         service.shutdown()
