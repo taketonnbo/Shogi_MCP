@@ -693,7 +693,23 @@ class GameApplicationService:
     def set_review_advisor_persona(self, persona: AgentPersona | None) -> None:
         """振り返り画面専用のアドバイザーキャラクターを設定する（対局設定とは独立）."""
         with self._lock:
+            prev_effective = (
+                self._review_advisor_persona
+                if self._review_advisor_persona is not None
+                else self._agent_persona
+            )
             self._review_advisor_persona = persona
+            next_effective = (
+                self._review_advisor_persona
+                if self._review_advisor_persona is not None
+                else self._agent_persona
+            )
+            if next_effective.persona_id != prev_effective.persona_id or (
+                next_effective.display_name != prev_effective.display_name
+            ):
+                # 旧アドバイザー宛の未回答・待機中質問を破棄し、旧キャラ口調の混入を防ぐ
+                self._pending_review_questions.clear()
+                self._active_review_questions.clear()
 
     def get_review_advisor_persona(self) -> AgentPersona:
         """振り返り時に有効なアドバイザー（専用設定があれば優先、未設定時は対局設定）を返す."""
@@ -849,9 +865,14 @@ class GameApplicationService:
                 del self._active_review_questions[matched_idx]
         elif self._active_review_questions:
             target_req, move_index = self._active_review_questions.popleft()
+        review_persona = (
+            self._review_advisor_persona
+            if self._review_advisor_persona is not None
+            else self._agent_persona
+        )
         resolved_expr = infer_expression_from_context(
             explicit_expression=expression,
-            persona=self._agent_persona,
+            persona=review_persona,
             result=None,
             human_turn=self._game.human_turn,
             move_number=move_index or 1,
@@ -1442,10 +1463,19 @@ class GameApplicationService:
                         self._active_review_questions.append(
                             (question.request_id, question.move_index)
                         )
+                        snap = self._build_snapshot_locked()
+                        eff = snap.effective_persona
+                        reason = _REVIEW_WAIT_REASON
+                        if eff.has_roleplay_instruction:
+                            reason = (
+                                f"【担当キャラ: {eff.display_name}】"
+                                f"前ターンが別キャラでも必ず「{eff.display_name}」として"
+                                f"名乗り・口調を切り替えてください。{reason}"
+                            )
                         return TurnWaitOutcome(
                             status=TurnWaitStatus.REVIEW_QUESTION,
-                            snapshot=self._build_snapshot_locked(),
-                            reason=_REVIEW_WAIT_REASON,
+                            snapshot=snap,
+                            reason=reason,
                             review_question=question,
                         )
                     if self._game_id == start_game_id:

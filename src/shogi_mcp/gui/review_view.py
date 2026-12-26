@@ -1525,11 +1525,17 @@ class ReviewView(QWidget):
         """
         if not manual and self._has_custom_advisor:
             return
+        persona_changed = persona != self._persona
         if persona.is_custom:
             self._advisor_personas[PERSONA_ID_CUSTOM] = persona
         self._persona = persona
         if manual:
             self._has_custom_advisor = True
+            if persona_changed:
+                # 切替前のキャラ宛の回答待ち・表示済み回答を破棄し、別キャラ混在を防ぐ
+                self._clear_pending_question()
+                if self.commentary_card.property("bubbleState") in ("waiting", "replied"):
+                    self._set_advisor_bubble_placeholder()
             self.advisor_changed.emit(persona)
         self._refresh_advisor_persona_ui()
 

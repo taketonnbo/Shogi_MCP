@@ -1909,6 +1909,8 @@ class ShogiMainWindow(QMainWindow):
     ) -> ReviewQuestion | None:
         if not self._service.is_review_mode_active():
             return None
+        if self.review_view.has_custom_advisor:
+            self._service.set_review_advisor_persona(self.review_view.advisor_persona)
         return self._service.ask_review_question(
             item_or_question,
             sfen=sfen,

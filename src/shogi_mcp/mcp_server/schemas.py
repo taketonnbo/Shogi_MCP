@@ -171,7 +171,10 @@ def _with_persona_directive(snapshot: GameSnapshot, base_action: str) -> str:
             )
         review_prompt = _build_review_mode_roleplay_prefix(persona)
         return (
-            "【キャラクター厳守・振り返りモード】"
+            f"【キャラクター厳守・振り返りモード（現在の担当: {persona.display_name}）】"
+            "直前の会話ターンで別のキャラクターとして発言していた場合でも、"
+            f"今回の回答からは必ず「{persona.display_name}」の口調・一人称・名乗りに"
+            "切り替えてください（別キャラ名での名乗り禁止）。"
             "通常の AI 口調は使わず、`send_chat_message` の本文は必ず次の設定になりきって"
             f"作成してください。{review_prompt} "
             f"{_COACHING_EXPRESSION_DIRECTIVE} "
