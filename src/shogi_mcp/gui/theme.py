@@ -2655,6 +2655,56 @@ def build_app_stylesheet() -> str:
         background-color: {t["expression-frustrated-badge-bg"]};
     }}
 
+    QPushButton[btnRole="reviewAdvisorPicker"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-secondary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewAdvisorPicker"]:hover {{
+        background-color: {t["surface-subtle"]};
+        color: {t["text-primary"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="reviewAdvisorPicker"][active="true"] {{
+        background-color: {t["coaching-chip-bg"]};
+        color: {t["text-primary"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+
+    QFrame[panelRole="reviewAdvisorPopover"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["board-frame-accent"]};
+        border-radius: 10px;
+    }}
+
+    QPushButton[btnRole="reviewAdvisorOption"] {{
+        background-color: {t["surface-elevated"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+        padding: 6px 8px;
+        text-align: left;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewAdvisorOption"]:hover {{
+        background-color: {t["surface-subtle"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="reviewAdvisorOption"][selected="true"] {{
+        background-color: {t["coaching-chip-bg"]};
+        border-color: {t["board-frame-accent"]};
+    }}
+    QPushButton[btnRole="reviewAdvisorOption"]:disabled {{
+        background-color: {t["surface-disabled"]};
+        color: {t["text-disabled"]};
+        border-color: {t["border-default"]};
+    }}
+
     QPushButton[btnRole="reviewQuestionChip"] {{
         background-color: {t["coaching-chip-bg"]};
         color: {t["text-primary"]};

@@ -571,12 +571,14 @@ class ShogiMainWindow(QMainWindow):
             question_sender=self._send_review_question,
             is_agent_connected=self._is_ai_connected,
             initial_persona=service.get_persona(),
+            initial_persona_settings=self._persona_settings,
             asset_loader=self._persona_asset_loader,
             parent=self.view_stack,
         )
         self.review_view.return_requested.connect(self._on_review_return_requested)
         self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
         self.review_view.context_changed.connect(self._service.set_review_context)
+        self.review_view.advisor_changed.connect(self._service.set_review_advisor_persona)
         self.view_stack.addWidget(self.review_view)
 
         self.view_stack.setCurrentWidget(self.home_view)
@@ -1623,6 +1625,7 @@ class ShogiMainWindow(QMainWindow):
             self._service.set_persona(persona)
         if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
+        self.review_view.set_persona_settings(settings)
         # 同一パス画像の上書き差し替え・再トリミング時もチャット／駒台アイコンを確実に再描画する
         self._sync_persona_widgets(persona, force=True)
 
@@ -1653,6 +1656,7 @@ class ShogiMainWindow(QMainWindow):
         self._persona_settings = synced
         if self.home_view.persona_settings != synced:
             self.home_view.set_persona_settings(synced)
+        self.review_view.set_persona_settings(synced)
 
     @property
     def is_home_view_active(self) -> bool:
