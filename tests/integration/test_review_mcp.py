@@ -225,6 +225,9 @@ def test_review_question_wait_payload_and_response_flow() -> None:
                 assert "固定の原因ラベル" in next_action
                 assert "メタ用語" in next_action
                 assert "アリス" in next_action
+                assert "現在の担当: アリス・白鷺" in next_action
+                assert "別キャラ名での名乗り禁止" in next_action
+                assert "アリス・白鷺" in wait_res["reason"]
                 assert "send_chat_message" in next_action
                 assert "wait_for_turn" in next_action
 

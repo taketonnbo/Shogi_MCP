@@ -1435,6 +1435,33 @@ def test_review_font_size_sync_and_reply_tts_once(
             )
         )
         assert len(spoken) == 1
+
+        # 表示済み回答（replied）時に別キャラへ切り替えると新キャラ待機状態へ戻る
+        rv.select_advisor("alice")
+        assert rv.advisor_persona.persona_id == "alice"
+        assert rv.commentary_card.property("bubbleState") == "idle"
+        assert "セバスチャン" not in rv.commentary_label.text()
+
+        # 回答待ち中に別キャラへ切り替えた場合、旧キャラ宛の遅延応答は破棄される
+        qtbot.mouseClick(
+            rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
+            Qt.MouseButton.LeftButton,
+        )
+        alice_req_id = rv._pending_question_request_id or ""
+        assert alice_req_id
+        rv.select_advisor(PERSONA_ID_SEBASTIAN)
+        assert rv._pending_question_request_id is None
+        assert rv.commentary_card.property("bubbleState") == "idle"
+        window._on_review_response_received(
+            ReviewResponse(
+                request_id=alice_req_id,
+                text="遅れて届いたアリスの回答ですわ。",
+                timestamp=datetime.now(UTC),
+                move_index=1,
+            )
+        )
+        assert "遅れて届いたアリス" not in rv.commentary_label.text()
+        assert len(spoken) == 1
     finally:
         window.close()
         service.shutdown()
