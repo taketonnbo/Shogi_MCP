@@ -1409,10 +1409,14 @@ def test_review_font_size_sync_and_reply_tts_once(
             auto_analyze=False,
         )
         rv.go_to_move(1)
+        rv.set_chat_font_size(ChatFontSize.XLARGE)
         qtbot.mouseClick(
             rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
             Qt.MouseButton.LeftButton,
         )
+        # 質問送信直後（waiting 状態）でも選択中文字サイズがリセットされない
+        assert rv.commentary_label.font().pixelSize() == ChatFontSize.XLARGE.body_px
+        assert rv.commentary_caption_label.font().pixelSize() == ChatFontSize.XLARGE.meta_px
         req_id = rv._pending_question_request_id or ""
         assert req_id
         resp = ReviewResponse(
@@ -1423,6 +1427,9 @@ def test_review_font_size_sync_and_reply_tts_once(
         )
         window._on_review_response_received(resp)
         assert spoken == [("良い一手かと存じます。", sebastian.persona_id)]
+        # 返信反映後（replied 状態）でも選択中文字サイズが維持される
+        assert rv.commentary_label.font().pixelSize() == ChatFontSize.XLARGE.body_px
+        assert rv.commentary_caption_label.font().pixelSize() == ChatFontSize.XLARGE.meta_px
 
         # 同一 request_id の重複受信・不一致 ID では読み上げない
         window._on_review_response_received(resp)

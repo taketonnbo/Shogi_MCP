@@ -1443,6 +1443,13 @@ class ReviewView(QWidget):
         self.commentary_card.setProperty("bubbleState", state)
         refresh_widget_style(self.commentary_card)
         refresh_widget_style(self.commentary_label)
+        # polish() が QLabel のピクセルフォント指定を既定サイズへリセットするのを防ぐ
+        body_font = QFont(self.commentary_label.font())
+        body_font.setPixelSize(self._font_size.body_px)
+        self.commentary_label.setFont(body_font)
+        meta_font = QFont(self.commentary_caption_label.font())
+        meta_font.setPixelSize(self._font_size.meta_px)
+        self.commentary_caption_label.setFont(meta_font)
 
     def _set_advisor_bubble_placeholder(self) -> None:
         if self._is_agent_connected():
