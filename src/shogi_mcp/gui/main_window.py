@@ -8,6 +8,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QCursor, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -126,6 +127,7 @@ from shogi_mcp.gui.mcp_status_widget import (
 from shogi_mcp.gui.new_game_dialog import NewGameDialog
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.persona_profile_dialog import PersonaProfileDialog
+from shogi_mcp.gui.review_setup_dialog import ReviewSetupDialog
 from shogi_mcp.gui.review_view import ReviewReturnTarget, ReviewView
 from shogi_mcp.gui.strength_selector_widget import StrengthSelectorWidget
 from shogi_mcp.gui.voice_controller import VoiceController
@@ -302,7 +304,9 @@ class ShogiMainWindow(QMainWindow):
         self.home_view.open_audio_settings_requested.connect(self.open_audio_settings_dialog)
         self.home_view.toggle_mute_requested.connect(self.toggle_quick_mute)
         self.home_view.open_history_requested.connect(lambda: self.show_history_view())
-        self.home_view.review_latest_requested.connect(self.review_latest_history)
+        self.home_view.review_latest_requested.connect(
+            lambda: self.review_latest_history(prompt_setup=True)
+        )
         self.home_view.start_game_config_requested.connect(self._on_home_start_game)
         self.home_view.resume_game_requested.connect(self._on_home_resume_game)
         self.home_view.persona_settings_changed.connect(self._on_persona_settings_changed)
@@ -519,7 +523,9 @@ class ShogiMainWindow(QMainWindow):
         self.game_over_overlay.rematch_requested.connect(self._on_new_game_clicked)
         self.game_over_overlay.dismiss_requested.connect(self._on_overlay_dismissed)
         self.game_over_overlay.home_requested.connect(self.show_home_view)
-        self.game_over_overlay.review_game_requested.connect(self.open_review_for_current_game)
+        self.game_over_overlay.review_game_requested.connect(
+            lambda: self.open_review_for_current_game(prompt_setup=True)
+        )
         self.game_over_overlay.export_kif_requested.connect(self.open_export_kif_for_current_game)
         self.game_over_overlay.replay_voice_requested.connect(
             self._on_review_voice_replay_requested
@@ -557,6 +563,7 @@ class ShogiMainWindow(QMainWindow):
             lambda record_id: self.open_review_for_record(
                 record_id,
                 return_target=ReviewReturnTarget.HISTORY,
+                prompt_setup=True,
             )
         )
         self.history_view.export_kif_requested.connect(self.open_export_kif_for_record)
@@ -571,7 +578,6 @@ class ShogiMainWindow(QMainWindow):
             question_sender=self._send_review_question,
             is_agent_connected=self._is_ai_connected,
             initial_persona=service.get_persona(),
-            initial_persona_settings=self._persona_settings,
             initial_font_size=self.chat_panel.font_size,
             asset_loader=self._persona_asset_loader,
             parent=self.view_stack,
@@ -579,7 +585,6 @@ class ShogiMainWindow(QMainWindow):
         self.review_view.return_requested.connect(self._on_review_return_requested)
         self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
         self.review_view.context_changed.connect(self._service.set_review_context)
-        self.review_view.advisor_changed.connect(self._service.set_review_advisor_persona)
         self.review_view.persona_icon_clicked.connect(self.open_persona_profile_dialog)
         self.chat_panel.font_size_changed.connect(self.review_view.set_chat_font_size)
         self.review_view.font_size_changed.connect(
@@ -1548,7 +1553,8 @@ class ShogiMainWindow(QMainWindow):
             self.chat_panel.set_persona(persona)
             self.review_view.set_persona(persona)
             if (
-                self._persona_profile_dialog is not None
+                not self.is_review_view_active
+                and self._persona_profile_dialog is not None
                 and self._persona_profile_dialog.isVisible()
             ):
                 self._persona_profile_dialog.update_persona(persona)
@@ -1631,7 +1637,6 @@ class ShogiMainWindow(QMainWindow):
             self._service.set_persona(persona)
         if force_refresh or self.home_view.persona_settings != settings:
             self.home_view.set_persona_settings(settings)
-        self.review_view.set_persona_settings(settings)
         # 同一パス画像の上書き差し替え・再トリミング時もチャット／駒台アイコンを確実に再描画する
         self._sync_persona_widgets(persona, force=True)
 
@@ -1662,7 +1667,6 @@ class ShogiMainWindow(QMainWindow):
         self._persona_settings = synced
         if self.home_view.persona_settings != synced:
             self.home_view.set_persona_settings(synced)
-        self.review_view.set_persona_settings(synced)
 
     @property
     def is_home_view_active(self) -> bool:
@@ -1700,6 +1704,8 @@ class ShogiMainWindow(QMainWindow):
         """振り返り画面から離脱する際に解析中断・タイマー停止・モード解除を確実に実行する."""
         self.review_view.stop_auto_play()
         self.review_view.cancel_analysis()
+        self.review_view.unlock_advisor()
+        self._service.set_review_advisor_persona(None)
         if self._service.is_review_mode_active():
             self._service.exit_review_mode()
 
@@ -1774,6 +1780,27 @@ class ShogiMainWindow(QMainWindow):
             self.history_view.restore_scroll_position()
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
 
+    def _prompt_review_setup(
+        self,
+        *,
+        match_title: str,
+        move_count: int,
+        initial_turn: Turn,
+    ) -> tuple[AgentPersona, Turn] | None:
+        """案 B: 振り返り開始前モーダルでアドバイザーと視点を確定する."""
+        dialog = ReviewSetupDialog(
+            match_title=match_title,
+            move_count=move_count,
+            persona_settings=self._persona_settings,
+            initial_persona=self._service.get_persona(),
+            initial_turn=initial_turn,
+            asset_loader=self._persona_asset_loader,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return (dialog.selected_persona, dialog.selected_turn)
+
     def _enter_review_screen(
         self,
         *,
@@ -1786,9 +1813,15 @@ class ShogiMainWindow(QMainWindow):
         game_result: GameResult | None = None,
         is_external_kif: bool = False,
         initial_position: Position | None = None,
+        advisor_persona: AgentPersona | None = None,
     ) -> None:
         self.check_cutin_overlay.dismiss()
         self._voice_controller.cancel()
+        resolved_advisor = (
+            advisor_persona if advisor_persona is not None else self._service.get_persona()
+        )
+        self._service.set_review_advisor_persona(resolved_advisor)
+        self.review_view.set_persona(resolved_advisor, locked=True)
         self._service.enter_review_mode()
         self.review_view.load_game(
             moves=moves,
@@ -1805,7 +1838,7 @@ class ShogiMainWindow(QMainWindow):
         self.review_view.setFocus(Qt.FocusReason.OtherFocusReason)
         self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
 
-    def review_latest_history(self) -> bool:
+    def review_latest_history(self, *, prompt_setup: bool = False) -> bool:
         """ホーム画面案 A から直前の対局／直近の外部 `.kif` を振り返り画面で開く."""
         latest = self._service.get_latest_history_entry()
         if latest is None:
@@ -1813,6 +1846,7 @@ class ShogiMainWindow(QMainWindow):
         return self.open_review_for_record(
             latest.record_id,
             return_target=ReviewReturnTarget.HOME,
+            prompt_setup=prompt_setup,
         )
 
     def open_review_for_record(
@@ -1821,6 +1855,7 @@ class ShogiMainWindow(QMainWindow):
         *,
         return_target: ReviewReturnTarget,
         target_turn_override: Turn | None = None,
+        prompt_setup: bool = False,
     ) -> bool:
         """保存済み履歴レコードを振り返り画面で開く（破損時は通知のみ）."""
         loaded = self._service.load_history_record(record_id)
@@ -1835,25 +1870,35 @@ class ShogiMainWindow(QMainWindow):
 
         entry = loaded.entry
         resolved_turn = target_turn_override or entry.human_turn or Turn.SENTE
+        match_title = format_history_match_title(entry)
+        advisor_persona: AgentPersona | None = None
+        if prompt_setup:
+            chosen = self._prompt_review_setup(
+                match_title=match_title,
+                move_count=len(parsed.moves),
+                initial_turn=resolved_turn,
+            )
+            if chosen is None:
+                return False
+            advisor_persona, resolved_turn = chosen
         self._enter_review_screen(
             moves=parsed.moves,
             target_turn=resolved_turn,
             return_target=return_target,
-            match_title=format_history_match_title(entry),
+            match_title=match_title,
             record_id=entry.record_id,
             kif_header=parsed.header,
             game_result=parsed.result,
             is_external_kif=(entry.source is MatchHistorySource.KIF_IMPORT),
+            advisor_persona=advisor_persona,
         )
         return True
 
-    def open_review_for_current_game(self) -> bool:
+    def open_review_for_current_game(self, *, prompt_setup: bool = False) -> bool:
         """終局オーバーレイから感想状態を保持したまま振り返り画面へ遷移する."""
         snap = self._current_snapshot
         if snap is None or not snap.is_finished:
             return False
-        self.game_over_overlay.hide_for_preview()
-        latest = self._service.get_latest_history_entry()
         opponent_name = (
             f"将棋BOT（{snap.strength_level.short_ja}）"
             if snap.is_coaching_mode
@@ -1863,6 +1908,20 @@ class ShogiMainWindow(QMainWindow):
             sente_name, gote_name = "あなた", opponent_name
         else:
             sente_name, gote_name = opponent_name, "あなた"
+        match_title = f"{sente_name} vs {gote_name}"
+        resolved_turn = snap.human_turn
+        advisor_persona: AgentPersona | None = None
+        if prompt_setup:
+            chosen = self._prompt_review_setup(
+                match_title=match_title,
+                move_count=len(snap.move_history),
+                initial_turn=resolved_turn,
+            )
+            if chosen is None:
+                return False
+            advisor_persona, resolved_turn = chosen
+        self.game_over_overlay.hide_for_preview()
+        latest = self._service.get_latest_history_entry()
         moves_hash = compute_moves_sha256(snap.move_history)
         record_id = (
             latest.record_id
@@ -1873,13 +1932,14 @@ class ShogiMainWindow(QMainWindow):
         )
         self._enter_review_screen(
             moves=snap.move_history,
-            target_turn=snap.human_turn,
+            target_turn=resolved_turn,
             return_target=ReviewReturnTarget.GAME_OVER,
-            match_title=f"{sente_name} vs {gote_name}",
+            match_title=match_title,
             record_id=record_id,
             kif_header=KifHeader(sente_name=sente_name, gote_name=gote_name, handicap="平手"),
             game_result=snap.result,
             is_external_kif=False,
+            advisor_persona=advisor_persona,
         )
         return True
 
@@ -1910,8 +1970,6 @@ class ShogiMainWindow(QMainWindow):
     ) -> ReviewQuestion | None:
         if not self._service.is_review_mode_active():
             return None
-        if self.review_view.has_custom_advisor:
-            self._service.set_review_advisor_persona(self.review_view.advisor_persona)
         return self._service.ask_review_question(
             item_or_question,
             sfen=sfen,
@@ -1987,6 +2045,7 @@ class ShogiMainWindow(QMainWindow):
                 saved.entry.record_id,
                 return_target=ReviewReturnTarget.HISTORY,
                 target_turn_override=payload.advice_target_turn,
+                prompt_setup=True,
             )
 
     def _open_export_dialog(

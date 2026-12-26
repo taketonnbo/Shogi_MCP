@@ -10,11 +10,10 @@ import logging
 from collections.abc import Callable, Sequence
 from enum import StrEnum
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QIcon, QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,28 +30,21 @@ from PySide6.QtWidgets import (
 )
 
 from shogi_mcp.application import (
-    PERSONA_ID_ALICE,
-    PERSONA_ID_CUSTOM,
-    PERSONA_ID_DEFAULT,
-    PERSONA_ID_KANADE,
-    PERSONA_ID_SEBASTIAN,
     AgentPersona,
     BoardArrow,
     GameReviewResult,
     MoveReviewItem,
     MoveReviewVerdict,
     OverlayRole,
-    PersonaSettings,
     ReviewAnalyzer,
     ReviewCacheStore,
     ReviewProgress,
     ReviewQuestion,
     ReviewQuestionKind,
     ReviewResponse,
-    build_custom_persona,
     build_review_question_response,
     compute_moves_sha256,
-    get_preset_persona,
+    get_default_persona,
 )
 from shogi_mcp.domain import (
     GameResult,
@@ -84,43 +76,6 @@ REVIEW_QUESTION_TIMEOUT_MS = 12_000
 _CHIP_FILTER_ALL = "all"
 _CHIP_SCROLL_STEP_PX = 220
 _ADVISOR_AVATAR_DIAMETER = 46
-_ADVISOR_OPTION_ICON_PX = 24
-_ADVISOR_CHOICE_TAGLINES: dict[str, str] = {
-    PERSONA_ID_ALICE: "名門・白鷺家の令嬢",
-    PERSONA_ID_SEBASTIAN: "白鷺家の老執事",
-    PERSONA_ID_KANADE: "アリスのライバル",
-    PERSONA_ID_CUSTOM: "設定中のカスタム",
-    PERSONA_ID_DEFAULT: "キャラ設定なし",
-}
-_ADVISOR_ORDER: tuple[str, ...] = (
-    PERSONA_ID_ALICE,
-    PERSONA_ID_SEBASTIAN,
-    PERSONA_ID_KANADE,
-    PERSONA_ID_CUSTOM,
-    PERSONA_ID_DEFAULT,
-)
-
-
-def _is_custom_persona_configured(settings: PersonaSettings) -> bool:
-    custom = settings.custom
-    return bool(
-        custom.display_name.strip()
-        or custom.profile_text.strip()
-        or custom.standing_image_path
-        or custom.avatar_image_path
-    )
-
-
-def _build_advisor_persona_map(settings: PersonaSettings) -> dict[str, AgentPersona]:
-    personas: dict[str, AgentPersona] = {
-        PERSONA_ID_ALICE: get_preset_persona(PERSONA_ID_ALICE),
-        PERSONA_ID_SEBASTIAN: get_preset_persona(PERSONA_ID_SEBASTIAN),
-        PERSONA_ID_KANADE: get_preset_persona(PERSONA_ID_KANADE),
-        PERSONA_ID_DEFAULT: get_preset_persona(PERSONA_ID_DEFAULT),
-    }
-    if _is_custom_persona_configured(settings):
-        personas[PERSONA_ID_CUSTOM] = build_custom_persona(settings.custom)
-    return personas
 
 
 _VERDICT_EXPRESSION_MAP: dict[MoveReviewVerdict, tuple[PersonaExpression, str]] = {
@@ -255,7 +210,6 @@ class ReviewView(QWidget):
     return_requested = Signal(object)
     export_kif_requested = Signal()
     context_changed = Signal(object)
-    advisor_changed = Signal(object)
     persona_icon_clicked = Signal(object)
     font_size_changed = Signal(str)
     _progress_signal = Signal(object)
@@ -270,7 +224,6 @@ class ReviewView(QWidget):
         question_sender: ReviewQuestionSender | None = None,
         is_agent_connected: Callable[[], bool] | None = None,
         initial_persona: AgentPersona | None = None,
-        initial_persona_settings: PersonaSettings | None = None,
         initial_font_size: ChatFontSize = ChatFontSize.MEDIUM,
         asset_loader: PersonaAssetLoader | None = None,
         parent: QWidget | None = None,
@@ -282,20 +235,10 @@ class ReviewView(QWidget):
         self._question_sender = question_sender
         self._is_agent_connected = is_agent_connected or (lambda: False)
         self._font_size: ChatFontSize = ChatFontSize.from_value(initial_font_size)
-        self._persona_settings: PersonaSettings = (
-            initial_persona_settings if initial_persona_settings is not None else PersonaSettings()
-        )
         self._persona: AgentPersona = (
-            initial_persona
-            if initial_persona is not None
-            else self._persona_settings.resolve_active_persona()
+            initial_persona if initial_persona is not None else get_default_persona()
         )
-        self._has_custom_advisor = False
-        self._advisor_personas: dict[str, AgentPersona] = _build_advisor_persona_map(
-            self._persona_settings
-        )
-        if self._persona.is_custom and PERSONA_ID_CUSTOM not in self._advisor_personas:
-            self._advisor_personas[PERSONA_ID_CUSTOM] = self._persona
+        self._advisor_locked = False
         self._asset_loader: PersonaAssetLoader = (
             asset_loader if asset_loader is not None else PersonaAssetLoader()
         )
@@ -752,16 +695,6 @@ class ReviewView(QWidget):
         self.advisor_mcp_badge.setVisible(False)
         advisor_header_row.addWidget(self.advisor_mcp_badge)
         advisor_header_row.addStretch(1)
-
-        self.advisor_picker_button = QPushButton("変更 ▾", advice_page)
-        self.advisor_picker_button.setProperty("btnRole", "reviewAdvisorPicker")
-        self.advisor_picker_button.setProperty("active", "false")
-        self.advisor_picker_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.advisor_picker_button.setToolTip(
-            "振り返りアドバイザーを切り替える（対局設定とは独立）"
-        )
-        self.advisor_picker_button.clicked.connect(self.toggle_advisor_picker)
-        advisor_header_row.addWidget(self.advisor_picker_button)
         bubble_col.addLayout(advisor_header_row)
 
         self.commentary_card = QFrame(advice_page)
@@ -782,49 +715,6 @@ class ReviewView(QWidget):
 
         advisor_row.addLayout(bubble_col, 1)
         advice_layout.addLayout(advisor_row)
-
-        # 案 A: 画面内その場切替ポップオーバー（対局設定とは独立）
-        self.advisor_picker_popover = QFrame(advice_page)
-        self.advisor_picker_popover.setProperty("panelRole", "reviewAdvisorPopover")
-        popover_layout = QVBoxLayout(self.advisor_picker_popover)
-        popover_layout.setContentsMargins(10, 8, 10, 10)
-        popover_layout.setSpacing(6)
-
-        popover_header = QHBoxLayout()
-        popover_header.setContentsMargins(0, 0, 0, 0)
-        popover_header.setSpacing(6)
-        popover_title = QLabel(
-            "アドバイザーを選ぶ（対局設定とは独立）", self.advisor_picker_popover
-        )
-        popover_title.setProperty("labelRole", "cardCaption")
-        popover_header.addWidget(popover_title, 1)
-        self.advisor_picker_close_button = QPushButton("閉じる", self.advisor_picker_popover)
-        self.advisor_picker_close_button.setProperty("btnRole", "ghost")
-        self.advisor_picker_close_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.advisor_picker_close_button.clicked.connect(
-            lambda: self.set_advisor_picker_open(False)
-        )
-        popover_header.addWidget(self.advisor_picker_close_button)
-        popover_layout.addLayout(popover_header)
-
-        popover_grid = QGridLayout()
-        popover_grid.setContentsMargins(0, 0, 0, 0)
-        popover_grid.setSpacing(6)
-        self.advisor_option_buttons: dict[str, QPushButton] = {}
-        for idx, pid in enumerate(_ADVISOR_ORDER):
-            opt_btn = QPushButton("", self.advisor_picker_popover)
-            opt_btn.setProperty("btnRole", "reviewAdvisorOption")
-            opt_btn.setProperty("selected", "false")
-            opt_btn.setIconSize(QSize(_ADVISOR_OPTION_ICON_PX, _ADVISOR_OPTION_ICON_PX))
-            opt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            opt_btn.clicked.connect(
-                lambda _checked=False, target_id=pid: self.select_advisor(target_id)
-            )
-            popover_grid.addWidget(opt_btn, idx // 2, idx % 2)
-            self.advisor_option_buttons[pid] = opt_btn
-        popover_layout.addLayout(popover_grid)
-        self.advisor_picker_popover.setVisible(False)
-        advice_layout.addWidget(self.advisor_picker_popover)
         self._refresh_advisor_persona_ui()
 
         # 質問チップ 3 種 + 文字サイズ切替（チャット設定と双方向同期）
@@ -1002,7 +892,6 @@ class ReviewView(QWidget):
         self.stop_auto_play()
         self.cancel_analysis()
         self._clear_pending_question()
-        self.set_advisor_picker_open(False)
 
         self.set_return_target(return_target)
         self._record_id = record_id
@@ -1497,68 +1386,27 @@ class ReviewView(QWidget):
         return self._verdict_chip_filter
 
     @property
-    def has_custom_advisor(self) -> bool:
-        """ユーザーが振り返り画面上でアドバイザーを手動選択済みであれば True を返す."""
-        return self._has_custom_advisor
+    def is_advisor_locked(self) -> bool:
+        """振り返りセッション中にアドバイザーが固定されていれば True を返す."""
+        return self._advisor_locked
 
-    def is_advisor_picker_open(self) -> bool:
-        """アドバイザー切替ポップオーバーが開いていれば True を返す."""
-        return not self.advisor_picker_popover.isHidden()
+    def unlock_advisor(self) -> None:
+        """振り返り離脱時にアドバイザー固定を解除する."""
+        self._advisor_locked = False
 
-    def set_advisor_picker_open(self, opened: bool) -> None:
-        """アドバイザー切替ポップオーバーの開閉を切り替える."""
-        self.advisor_picker_popover.setVisible(opened)
-        self.advisor_picker_button.setText("閉じる ▴" if opened else "変更 ▾")
-        self.advisor_picker_button.setProperty("active", "true" if opened else "false")
-        refresh_widget_style(self.advisor_picker_button)
+    def set_persona(self, persona: AgentPersona, *, locked: bool = False) -> None:
+        """振り返りアドバイス欄のキャラクター表示を設定する.
 
-    def toggle_advisor_picker(self) -> None:
-        """アドバイザー切替ポップオーバーをトグルする."""
-        self.set_advisor_picker_open(not self.is_advisor_picker_open())
-
-    def set_persona_settings(self, settings: PersonaSettings) -> None:
-        """ホーム画面側で更新されたカスタムキャラ設定等を選択肢へ同期する."""
-        self._persona_settings = settings
-        self._advisor_personas = _build_advisor_persona_map(settings)
-        if self._persona.is_custom and PERSONA_ID_CUSTOM not in self._advisor_personas:
-            self._advisor_personas[PERSONA_ID_CUSTOM] = self._persona
-        elif self._has_custom_advisor and self._persona.persona_id == PERSONA_ID_CUSTOM:
-            updated_custom = self._advisor_personas.get(PERSONA_ID_CUSTOM)
-            if updated_custom is not None and updated_custom != self._persona:
-                self._persona = updated_custom
-                self.advisor_changed.emit(updated_custom)
-        self._refresh_advisor_persona_ui()
-
-    def set_persona(self, persona: AgentPersona, *, manual: bool = False) -> None:
-        """振り返りアドバイス欄のキャラクター表示を同期する.
-
-        `manual=False`（対局設定からの同期）時は、ユーザーが振り返り画面で
-        アドバイザーを明示選択済みであれば上書きせず独立性を維持する。
+        振り返り開始モーダル（案 B）で確定時は `locked=True` を渡し、
+        セッション中は対局側ペルソナ同期による上書きを防ぐ。
         """
-        if not manual and self._has_custom_advisor:
+        if not locked and self._advisor_locked:
             return
-        persona_changed = persona != self._persona
-        if persona.is_custom:
-            self._advisor_personas[PERSONA_ID_CUSTOM] = persona
         self._persona = persona
-        if manual:
-            self._has_custom_advisor = True
-            if persona_changed:
-                # 切替前のキャラ宛の回答待ち・表示済み回答を破棄し、別キャラ混在を防ぐ
-                self._clear_pending_question()
-                if self.commentary_card.property("bubbleState") in ("waiting", "replied"):
-                    self._set_advisor_bubble_placeholder()
-            self.advisor_changed.emit(persona)
+        if locked:
+            self._advisor_locked = True
+            self._clear_pending_question()
         self._refresh_advisor_persona_ui()
-
-    def select_advisor(self, persona_id: str) -> bool:
-        """ポップオーバーからアドバイザーを選択して即時切替・独立保持する."""
-        target = self._advisor_personas.get(persona_id)
-        if target is None:
-            return False
-        self.set_persona(target, manual=True)
-        self.set_advisor_picker_open(False)
-        return True
 
     def set_verdict_chip_filter(self, filter_key: str) -> None:
         """見直したい手チップの種別フィルタを切り替えて横スクロール一覧を再構築する."""
@@ -1594,41 +1442,9 @@ class ReviewView(QWidget):
         self.advisor_expr_tag.setProperty("expression", self._current_expression.value)
         self.advisor_expr_tag.setVisible(bool(tag_text))
         refresh_widget_style(self.advisor_expr_tag)
-        self._refresh_advisor_option_buttons()
         self._refresh_advisor_mcp_badge()
         if self.commentary_card.property("bubbleState") in ("offline", "idle"):
             self._set_advisor_bubble_placeholder()
-
-    def _refresh_advisor_option_buttons(self) -> None:
-        for pid, btn in self.advisor_option_buttons.items():
-            persona = self._advisor_personas.get(pid)
-            tagline = _ADVISOR_CHOICE_TAGLINES.get(pid, "")
-            if persona is None:
-                btn.setEnabled(False)
-                btn.setIcon(QIcon())
-                btn.setText("カスタム（未設定）")
-                btn.setProperty("selected", "false")
-                btn.setToolTip("ホーム画面でカスタムキャラを作成すると選択できます")
-            else:
-                btn.setEnabled(True)
-                icon_pixmap = self._asset_loader.load_avatar_pixmap(
-                    persona,
-                    diameter=_ADVISOR_OPTION_ICON_PX,
-                    expression=PersonaExpression.NORMAL,
-                )
-                btn.setIcon(QIcon(icon_pixmap))
-                short_name = (
-                    persona.display_name
-                    if len(persona.display_name) <= 10
-                    else f"{persona.display_name[:9]}…"
-                )
-                btn.setText(f"{short_name}\n{tagline}" if tagline else short_name)
-                is_selected = self._persona.persona_id == pid
-                btn.setProperty("selected", "true" if is_selected else "false")
-                btn.setToolTip(
-                    f"{persona.display_name} — {tagline}" if tagline else persona.display_name
-                )
-            refresh_widget_style(btn)
 
     def _set_advisor_expression(self, expression: PersonaExpression) -> None:
         self._current_expression = expression
@@ -1894,7 +1710,6 @@ class ReviewView(QWidget):
         self.stop_auto_play()
         self.cancel_analysis()
         self._clear_pending_question()
-        self.set_advisor_picker_open(False)
         self.return_requested.emit(self._return_target)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
