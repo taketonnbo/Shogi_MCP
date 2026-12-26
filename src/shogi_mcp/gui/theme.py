@@ -2628,6 +2628,18 @@ def build_app_stylesheet() -> str:
         width: 0px;
     }}
 
+    QFrame[panelRole="reviewAnalysisNote"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+    QFrame[panelRole="reviewNoteDivider"] {{
+        background-color: {t["border-subtle"]};
+        border: none;
+        min-height: 1px;
+        max-height: 1px;
+    }}
+
     QFrame[panelRole="reviewSpeechBubble"] {{
         background-color: {t["surface-panel"]};
         border: 1px solid {t["border-default"]};
@@ -2635,6 +2647,21 @@ def build_app_stylesheet() -> str:
         border-top-right-radius: 12px;
         border-bottom-left-radius: 12px;
         border-bottom-right-radius: 12px;
+    }}
+    QFrame[panelRole="reviewSpeechBubble"][bubbleState="offline"],
+    QFrame[panelRole="reviewSpeechBubble"][bubbleState="idle"] {{
+        background-color: {t["surface-elevated"]};
+        border: 1px dashed {t["border-default"]};
+    }}
+    QFrame[panelRole="reviewSpeechBubble"][bubbleState="replied"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["accent-primary"]};
+    }}
+    QFrame[panelRole="reviewSpeechBubble"][bubbleState="offline"]
+    QLabel[labelRole="overlayCommentText"],
+    QFrame[panelRole="reviewSpeechBubble"][bubbleState="idle"]
+    QLabel[labelRole="overlayCommentText"] {{
+        color: {t["text-muted"]};
     }}
 
     QLabel[labelRole="reviewExprTag"] {{

@@ -665,15 +665,38 @@ class ReviewView(QWidget):
         compare_row.addWidget(best_card, 1)
         advice_layout.addLayout(compare_row)
 
-        # 短い読み筋
+        # 案 1: システム「解析メモ」枠（定型解析結果＋読み筋を統合表示し、キャラ吹き出しから分離）
         self.pv_frame = QFrame(advice_page)
-        self.pv_frame.setProperty("panelRole", "card")
+        self.pv_frame.setProperty("panelRole", "reviewAnalysisNote")
         pv_layout = QVBoxLayout(self.pv_frame)
         pv_layout.setContentsMargins(10, 8, 10, 8)
-        pv_layout.setSpacing(4)
-        pv_caption = QLabel("読み筋", self.pv_frame)
-        pv_caption.setProperty("labelRole", "cardCaption")
-        pv_layout.addWidget(pv_caption)
+        pv_layout.setSpacing(6)
+
+        note_header = QHBoxLayout()
+        note_header.setContentsMargins(0, 0, 0, 0)
+        note_header.setSpacing(6)
+        self.analysis_note_caption_label = QLabel("⚙ 解析メモ", self.pv_frame)
+        self.analysis_note_caption_label.setProperty("labelRole", "cardCaption")
+        note_header.addWidget(self.analysis_note_caption_label, 1)
+
+        self.analysis_note_badge = QLabel("", self.pv_frame)
+        self.analysis_note_badge.setProperty("reviewBadge", "natural")
+        self.analysis_note_badge.setVisible(False)
+        note_header.addWidget(self.analysis_note_badge)
+        pv_layout.addLayout(note_header)
+
+        self.analysis_note_label = QLabel("—", self.pv_frame)
+        self.analysis_note_label.setProperty("labelRole", "overlayCommentText")
+        self.analysis_note_label.setWordWrap(True)
+        self.analysis_note_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        pv_layout.addWidget(self.analysis_note_label)
+
+        note_divider = QFrame(self.pv_frame)
+        note_divider.setProperty("panelRole", "reviewNoteDivider")
+        pv_layout.addWidget(note_divider)
+
         self.pv_detail_label = QLabel("—", self.pv_frame)
         self.pv_detail_label.setProperty("labelRole", "muted")
         self.pv_detail_label.setWordWrap(True)
@@ -734,10 +757,11 @@ class ReviewView(QWidget):
 
         self.commentary_card = QFrame(advice_page)
         self.commentary_card.setProperty("panelRole", "reviewSpeechBubble")
+        self.commentary_card.setProperty("bubbleState", "offline")
         comm_layout = QVBoxLayout(self.commentary_card)
         comm_layout.setContentsMargins(12, 9, 12, 9)
         comm_layout.setSpacing(4)
-        self.commentary_caption_label = QLabel("解説・コーチ回答", self.commentary_card)
+        self.commentary_caption_label = QLabel("アドバイザー会話", self.commentary_card)
         self.commentary_caption_label.setProperty("labelRole", "cardCaption")
         comm_layout.addWidget(self.commentary_caption_label)
         self.commentary_label = QLabel("", self.commentary_card)
@@ -1252,12 +1276,16 @@ class ReviewView(QWidget):
             )
             self.actual_move_label.setText("—")
             self.recommended_move_label.setText("—")
-            self.pv_detail_label.setText("—")
-            self.commentary_caption_label.setText("ご案内")
-            self.commentary_label.setText(
-                "見直したい手チップ（? / ?? / !）を選ぶと、実戦手とおすすめ手を比較できます。"
+            self._set_analysis_note(
+                caption="⚙ 解析メモ",
+                badge_text="",
+                note_text=(
+                    "見直したい手チップ（? / ?? / !）を選ぶと、実戦手とおすすめ手を比較できます。"
+                ),
+                pv_text="—",
             )
             self._set_advisor_expression(PersonaExpression.NORMAL)
+            self._set_advisor_bubble_placeholder()
             self._set_question_controls_enabled(False)
             self._emit_review_context(None)
             return
@@ -1274,13 +1302,17 @@ class ReviewView(QWidget):
             move_text = self._move_labels[self._current_index].split(" ", 2)[-1]
             self.actual_move_label.setText(move_text)
             self.recommended_move_label.setText("—")
-            self.pv_detail_label.setText("—")
-            self.commentary_caption_label.setText("解説")
-            self.commentary_label.setText(
-                f"現在の視点は「{self._target_turn.display_ja}」です。"
-                "視点側の手を選ぶと詳細診断と質問チップを利用できます。"
+            self._set_analysis_note(
+                caption="⚙ 解析メモ",
+                badge_text="参考",
+                note_text=(
+                    f"現在の視点は「{self._target_turn.display_ja}」です。"
+                    "視点側の手を選ぶと詳細診断と質問チップを利用できます。"
+                ),
+                pv_text="—",
             )
             self._set_advisor_expression(PersonaExpression.NORMAL)
+            self._set_advisor_bubble_placeholder()
             self._set_question_controls_enabled(False)
             self._emit_review_context(None)
             return
@@ -1296,16 +1328,65 @@ class ReviewView(QWidget):
             pv_lines.append(f"おすすめ筋: {' → '.join(item.recommended_pv_ja)}")
         if item.actual_pv_ja:
             pv_lines.append(f"実戦の続き: {' → '.join(item.actual_pv_ja)}")
-        self.pv_detail_label.setText("\n".join(pv_lines) if pv_lines else "読み筋データなし")
+        pv_text = "\n".join(pv_lines) if pv_lines else "読み筋データなし"
+
+        matched = (
+            item.analysis_available
+            and item.recommended_move_usi is not None
+            and item.played_move_usi == item.recommended_move_usi
+        )
+        note_badge = "推奨手と一致" if matched else (v_label if item.analysis_available else "")
+        note_text = item.summary_ja or item.offline_commentary_ja
+        if not item.analysis_available:
+            note_text = item.offline_commentary_ja or "解析データを取得できませんでした。"
+        self._set_analysis_note(
+            caption="⚙ 解析メモ",
+            badge_text=note_badge,
+            note_text=note_text,
+            pv_text=pv_text,
+        )
 
         expr, _tag = _VERDICT_EXPRESSION_MAP.get(item.verdict, (PersonaExpression.NORMAL, ""))
         if self._pending_question_request_id is None:
-            self.commentary_caption_label.setText("解説")
-            self.commentary_label.setText(item.offline_commentary_ja or item.summary_ja)
             self._set_advisor_expression(expr)
+            self._set_advisor_bubble_placeholder()
         self._refresh_advisor_mcp_badge()
         self._set_question_controls_enabled(True)
         self._emit_review_context(item)
+
+    def _set_analysis_note(
+        self,
+        *,
+        caption: str,
+        badge_text: str,
+        note_text: str,
+        pv_text: str | None = None,
+    ) -> None:
+        self.analysis_note_caption_label.setText(caption)
+        self.analysis_note_badge.setText(badge_text)
+        self.analysis_note_badge.setVisible(bool(badge_text))
+        self.analysis_note_label.setText(note_text)
+        if pv_text is not None:
+            self.pv_detail_label.setText(pv_text)
+
+    def _set_bubble_state(self, state: str) -> None:
+        self.commentary_card.setProperty("bubbleState", state)
+        refresh_widget_style(self.commentary_card)
+        refresh_widget_style(self.commentary_label)
+
+    def _set_advisor_bubble_placeholder(self) -> None:
+        if self._is_agent_connected():
+            self.commentary_caption_label.setText(f"{self._persona.display_name}（待機中）")
+            self.commentary_label.setText(
+                "気になる手があれば、下のボタンや入力欄から気軽に聞いてくださいね。"
+            )
+            self._set_bubble_state("idle")
+        else:
+            self.commentary_caption_label.setText("アドバイザー会話（オフライン）")
+            self.commentary_label.setText(
+                f"MCP 接続すると、この局面について{self._persona.display_name}と直接会話できます。"
+            )
+            self._set_bubble_state("offline")
 
     def _set_verdict_badge(self, text: str, badge_key: str) -> None:
         self.diag_verdict_badge.setText(text)
@@ -1427,6 +1508,8 @@ class ReviewView(QWidget):
         refresh_widget_style(self.advisor_expr_tag)
         self._refresh_advisor_option_buttons()
         self._refresh_advisor_mcp_badge()
+        if self.commentary_card.property("bubbleState") in ("offline", "idle"):
+            self._set_advisor_bubble_placeholder()
 
     def _refresh_advisor_option_buttons(self) -> None:
         for pid, btn in self.advisor_option_buttons.items():
@@ -1601,8 +1684,11 @@ class ReviewView(QWidget):
         item = self._items_by_move_index.get(self._current_index)
         self.question_input.clear()
         if item is None:
-            self.commentary_caption_label.setText("回答（オフライン）")
-            self.commentary_label.setText(_format_offline_free_question_response(None, text))
+            self._set_analysis_note(
+                caption="⚙ 解析メモ（オフライン回答）",
+                badge_text="",
+                note_text=_format_offline_free_question_response(None, text),
+            )
             return
         self._dispatch_question(item=item, question_kind=None, question_text=text)
 
@@ -1632,6 +1718,7 @@ class ReviewView(QWidget):
                 self._pending_question_text = question_text
                 self.commentary_caption_label.setText(f"コーチへ質問中：{question_text}")
                 self.commentary_label.setText("コーチの回答を待っています…")
+                self._set_bubble_state("waiting")
                 self._question_timeout_timer.start()
                 return
 
@@ -1645,12 +1732,13 @@ class ReviewView(QWidget):
     ) -> None:
         if question_kind is not None:
             answer = build_review_question_response(item, question_kind)
-            caption = f"回答（{question_kind.label_ja}）"
+            caption = f"⚙ 解析メモ（{question_kind.label_ja}）"
         else:
             answer = _format_offline_free_question_response(item, question_text)
-            caption = f"回答（{question_text[:18]}）"
-        self.commentary_caption_label.setText(caption)
-        self.commentary_label.setText(answer)
+            caption = f"⚙ 解析メモ（{question_text[:18]}）"
+        self._set_analysis_note(caption=caption, badge_text="オフライン", note_text=answer)
+        if self.commentary_card.property("bubbleState") == "waiting":
+            self._set_advisor_bubble_placeholder()
 
     def _on_question_timeout(self) -> None:
         item = self._pending_question_item
@@ -1671,6 +1759,7 @@ class ReviewView(QWidget):
         self._clear_pending_question()
         self.commentary_caption_label.setText(f"{self._persona.display_name}からの回答")
         self.commentary_label.setText(response.text)
+        self._set_bubble_state("replied")
         if response.expression is not None:
             self._set_advisor_expression(response.expression)
 
