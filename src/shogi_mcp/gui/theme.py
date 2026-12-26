@@ -2466,24 +2466,33 @@ def build_app_stylesheet() -> str:
         border-color: {t["accent-primary"]};
     }}
 
-    QComboBox[inputRole="filterSelect"] {{
-        background-color: {t["surface-panel"]};
-        color: {t["text-primary"]};
+    QFrame[panelRole="filterSegmentGroup"] {{
+        background-color: {t["surface-subtle"]};
         border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+    }}
+    QPushButton[btnRole="filterSegment"] {{
+        background-color: transparent;
+        color: {t["text-secondary"]};
+        border: 1px solid transparent;
         border-radius: 8px;
         padding: 4px 10px;
         font-size: 12px;
-        min-height: 24px;
+        font-weight: bold;
+        min-height: 20px;
     }}
-    QComboBox[inputRole="filterSelect"]:hover {{
-        border-color: {t["board-frame-accent"]};
-    }}
-    QComboBox[inputRole="filterSelect"] QAbstractItemView {{
-        background-color: {t["surface-panel"]};
+    QPushButton[btnRole="filterSegment"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
         color: {t["text-primary"]};
-        border: 1px solid {t["border-default"]};
-        selection-background-color: {t["accent-primary-soft"]};
-        selection-color: {t["status-connected-text"]};
+    }}
+    QPushButton[btnRole="filterSegment"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+        border-color: {t["accent-primary-hover"]};
+    }}
+    QPushButton[btnRole="filterSegment"][selected="true"]:hover {{
+        background-color: {t["accent-primary-hover"]};
+        color: {t["text-on-accent"]};
     }}
 
     QLabel[badgeRole="latestMatch"] {{

@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -38,6 +37,19 @@ FILTER_SOURCE_ALL = "all"
 FILTER_SOURCE_NORMAL = MatchHistorySource.NORMAL.value
 FILTER_SOURCE_COACHING = MatchHistorySource.COACHING.value
 FILTER_SOURCE_KIF_IMPORT = MatchHistorySource.KIF_IMPORT.value
+
+_OUTCOME_FILTER_OPTIONS: tuple[tuple[str, str], ...] = (
+    (FILTER_OUTCOME_ALL, "すべて"),
+    (FILTER_OUTCOME_WIN, "勝ち"),
+    (FILTER_OUTCOME_LOSS, "負け"),
+    (FILTER_OUTCOME_DRAW, "引分"),
+)
+_SOURCE_FILTER_OPTIONS: tuple[tuple[str, str], ...] = (
+    (FILTER_SOURCE_ALL, "すべて"),
+    (FILTER_SOURCE_NORMAL, "通常"),
+    (FILTER_SOURCE_COACHING, "指導"),
+    (FILTER_SOURCE_KIF_IMPORT, "外部 .kif"),
+)
 
 
 def _default_confirm_delete(parent: QWidget, title: str, message: str) -> bool:
@@ -273,6 +285,8 @@ class HistoryView(QWidget):
         self._visible_entries: list[MatchHistoryEntry] = []
         self._row_widgets: list[HistoryRowWidget] = []
         self._saved_scroll_value = 0
+        self._selected_outcome: str = FILTER_OUTCOME_ALL
+        self._selected_source: str = FILTER_SOURCE_ALL
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -310,7 +324,7 @@ class HistoryView(QWidget):
         header_layout.addWidget(self.import_kif_button)
         root.addWidget(header)
 
-        # フィルタ・検索バー
+        # フィルタ・検索バー（案 A: 和モダン・セグメント切替）
         filter_bar = QFrame(self)
         filter_bar.setProperty("panelRole", "reviewToolbar")
         filter_layout = QHBoxLayout(filter_bar)
@@ -321,40 +335,57 @@ class HistoryView(QWidget):
         outcome_caption.setProperty("labelRole", "cardCaption")
         filter_layout.addWidget(outcome_caption)
 
-        self.outcome_combo = QComboBox(filter_bar)
-        self.outcome_combo.setProperty("inputRole", "filterSelect")
-        self.outcome_combo.addItem("すべて", FILTER_OUTCOME_ALL)
-        self.outcome_combo.addItem("勝ち", FILTER_OUTCOME_WIN)
-        self.outcome_combo.addItem("負け", FILTER_OUTCOME_LOSS)
-        self.outcome_combo.addItem("引き分け・その他", FILTER_OUTCOME_DRAW)
-        self.outcome_combo.currentIndexChanged.connect(lambda _idx: self._rebuild_rows())
-        filter_layout.addWidget(self.outcome_combo)
+        self.outcome_segment_group = QFrame(filter_bar)
+        self.outcome_segment_group.setProperty("panelRole", "filterSegmentGroup")
+        outcome_seg_layout = QHBoxLayout(self.outcome_segment_group)
+        outcome_seg_layout.setContentsMargins(2, 2, 2, 2)
+        outcome_seg_layout.setSpacing(2)
+        self.outcome_buttons: dict[str, QPushButton] = {}
+        for key, label in _OUTCOME_FILTER_OPTIONS:
+            btn = QPushButton(label, self.outcome_segment_group)
+            btn.setProperty("btnRole", "filterSegment")
+            btn.setProperty("selected", "true" if key == self._selected_outcome else "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setCheckable(False)
+            btn.clicked.connect(lambda _checked=False, target=key: self.set_outcome_filter(target))
+            outcome_seg_layout.addWidget(btn)
+            self.outcome_buttons[key] = btn
+        filter_layout.addWidget(self.outcome_segment_group)
 
         source_caption = QLabel("種別", filter_bar)
         source_caption.setProperty("labelRole", "cardCaption")
         filter_layout.addWidget(source_caption)
 
-        self.source_combo = QComboBox(filter_bar)
-        self.source_combo.setProperty("inputRole", "filterSelect")
-        self.source_combo.addItem("すべて", FILTER_SOURCE_ALL)
-        self.source_combo.addItem("通常対局", FILTER_SOURCE_NORMAL)
-        self.source_combo.addItem("コーチング", FILTER_SOURCE_COACHING)
-        self.source_combo.addItem("外部 .kif", FILTER_SOURCE_KIF_IMPORT)
-        self.source_combo.currentIndexChanged.connect(lambda _idx: self._rebuild_rows())
-        filter_layout.addWidget(self.source_combo)
+        self.source_segment_group = QFrame(filter_bar)
+        self.source_segment_group.setProperty("panelRole", "filterSegmentGroup")
+        source_seg_layout = QHBoxLayout(self.source_segment_group)
+        source_seg_layout.setContentsMargins(2, 2, 2, 2)
+        source_seg_layout.setSpacing(2)
+        self.source_buttons: dict[str, QPushButton] = {}
+        for key, label in _SOURCE_FILTER_OPTIONS:
+            btn = QPushButton(label, self.source_segment_group)
+            btn.setProperty("btnRole", "filterSegment")
+            btn.setProperty("selected", "true" if key == self._selected_source else "false")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setCheckable(False)
+            btn.clicked.connect(lambda _checked=False, target=key: self.set_source_filter(target))
+            source_seg_layout.addWidget(btn)
+            self.source_buttons[key] = btn
+        filter_layout.addWidget(self.source_segment_group)
 
         self.search_input = QLineEdit(filter_bar)
         self.search_input.setProperty("inputRole", "search")
         self.search_input.setPlaceholderText("対局者名・棋戦・日付で検索…")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(180)
-        self.search_input.textChanged.connect(lambda _text: self._rebuild_rows())
+        self.search_input.setMinimumWidth(140)
+        self.search_input.textChanged.connect(lambda _text: self._on_filter_state_changed())
         filter_layout.addWidget(self.search_input, 1)
 
-        self.reset_filter_button = QPushButton("リセット", filter_bar)
+        self.reset_filter_button = QPushButton("✕ クリア", filter_bar)
         self.reset_filter_button.setProperty("btnRole", "ghost")
         self.reset_filter_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_filter_button.clicked.connect(self.reset_filters)
+        self.reset_filter_button.setVisible(False)
         filter_layout.addWidget(self.reset_filter_button)
         root.addWidget(filter_bar)
 
@@ -441,12 +472,50 @@ class HistoryView(QWidget):
     @property
     def selected_outcome_filter(self) -> str:
         """現在の勝敗フィルタキーを返す."""
-        return str(self.outcome_combo.currentData() or FILTER_OUTCOME_ALL)
+        return self._selected_outcome
 
     @property
     def selected_source_filter(self) -> str:
         """現在の種別フィルタキーを返す."""
-        return str(self.source_combo.currentData() or FILTER_SOURCE_ALL)
+        return self._selected_source
+
+    def set_outcome_filter(self, outcome: str, *, rebuild: bool = True) -> None:
+        """勝敗セグメントフィルタを切り替える."""
+        target = outcome if outcome in self.outcome_buttons else FILTER_OUTCOME_ALL
+        self._selected_outcome = target
+        self._sync_segment_styles(self.outcome_buttons, target)
+        if rebuild:
+            self._on_filter_state_changed()
+        else:
+            self._update_reset_button_visibility()
+
+    def set_source_filter(self, source: str, *, rebuild: bool = True) -> None:
+        """種別セグメントフィルタを切り替える."""
+        target = source if source in self.source_buttons else FILTER_SOURCE_ALL
+        self._selected_source = target
+        self._sync_segment_styles(self.source_buttons, target)
+        if rebuild:
+            self._on_filter_state_changed()
+        else:
+            self._update_reset_button_visibility()
+
+    @staticmethod
+    def _sync_segment_styles(buttons: dict[str, QPushButton], selected_key: str) -> None:
+        for key, btn in buttons.items():
+            btn.setProperty("selected", "true" if key == selected_key else "false")
+            refresh_widget_style(btn)
+
+    def _update_reset_button_visibility(self) -> None:
+        is_filtered = (
+            self._selected_outcome != FILTER_OUTCOME_ALL
+            or self._selected_source != FILTER_SOURCE_ALL
+            or bool(self.search_text.strip())
+        )
+        self.reset_filter_button.setVisible(is_filtered)
+
+    def _on_filter_state_changed(self) -> None:
+        self._update_reset_button_visibility()
+        self._rebuild_rows()
 
     @property
     def search_text(self) -> str:
@@ -488,17 +557,14 @@ class HistoryView(QWidget):
 
     def reset_filters(self, *, rebuild: bool = True) -> None:
         """勝敗・種別フィルタと検索欄を初期状態へ戻す."""
-        self.outcome_combo.blockSignals(True)
-        self.source_combo.blockSignals(True)
         self.search_input.blockSignals(True)
         try:
-            self.outcome_combo.setCurrentIndex(0)
-            self.source_combo.setCurrentIndex(0)
+            self.set_outcome_filter(FILTER_OUTCOME_ALL, rebuild=False)
+            self.set_source_filter(FILTER_SOURCE_ALL, rebuild=False)
             self.search_input.setText("")
         finally:
-            self.outcome_combo.blockSignals(False)
-            self.source_combo.blockSignals(False)
             self.search_input.blockSignals(False)
+        self._update_reset_button_visibility()
         if rebuild:
             self._saved_scroll_value = 0
             self._rebuild_rows(restore_scroll=0)
