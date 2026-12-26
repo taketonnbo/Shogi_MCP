@@ -177,6 +177,7 @@ class GameApplicationService:
         self._chat_messages: list[ChatMessage] = []
         self._agent_seen_chat_index = 0
         self._review_mode_active = False
+        self._current_review_context: dict[str, object] | None = None
         self._pending_review_questions: deque[ReviewQuestion] = deque(
             maxlen=_MAX_PENDING_REVIEW_QUESTIONS
         )
@@ -687,12 +688,28 @@ class GameApplicationService:
         with self._lock:
             return self._review_mode_active
 
+    def set_review_context(self, context: dict[str, object] | None) -> None:
+        """現在表示中の振り返り局面ファクト辞書を読み取り専用参照用に更新する."""
+        with self._lock:
+            self._current_review_context = dict(context) if context is not None else None
+
+    def get_review_context(self) -> tuple[bool, dict[str, object] | None]:
+        """`(振り返りモード中か, 現在表示中の局面ファクト辞書コピー)` を返す."""
+        with self._lock:
+            ctx = (
+                dict(self._current_review_context)
+                if self._review_mode_active and self._current_review_context is not None
+                else None
+            )
+            return self._review_mode_active, ctx
+
     def enter_review_mode(self) -> GameSnapshot:
         """振り返りモードへ遷移する（進行中対局の盤面・手番・履歴・結果へ一切非干渉）."""
         with self._lock:
             if self._review_mode_active:
                 return self._build_snapshot_locked()
             self._review_mode_active = True
+            self._current_review_context = None
             self._pending_review_questions.clear()
             self._active_review_questions.clear()
             self._revision += 1
@@ -711,6 +728,7 @@ class GameApplicationService:
             if not self._review_mode_active:
                 return self._build_snapshot_locked()
             self._review_mode_active = False
+            self._current_review_context = None
             self._pending_review_questions.clear()
             self._active_review_questions.clear()
             self._revision += 1
@@ -942,6 +960,7 @@ class GameApplicationService:
             self._game = Game.new_game(human_turn=human_turn, mode=resolved_mode)
             self._last_human_turn = human_turn
             self._review_mode_active = False
+            self._current_review_context = None
             self._pending_review_questions.clear()
             self._active_review_questions.clear()
             self._coaching.reset()

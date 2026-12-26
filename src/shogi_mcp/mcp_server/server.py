@@ -518,4 +518,48 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "count": len(messages),
         }
 
+    @mcp.tool(
+        name="get_review_context",
+        description=(
+            "棋譜振り返り画面で現在表示中の局面・診断結果・実戦手 vs おすすめ手・"
+            "評価値差・短い読み筋・他候補の検証済み事実データを読み取り専用で取得します。"
+            "振り返り中に人間と自然な会話を行う際に参照し、固定原因ラベルやメタ用語は使わず"
+            "キャラクター口調で `send_chat_message` から回答してください。"
+            "盤面・持ち駒・手番・対局履歴には一切影響しません。"
+        ),
+    )
+    def get_review_context() -> dict[str, Any]:
+        review_mode, context = service.get_review_context()
+        snapshot = service.get_snapshot()
+        if not review_mode:
+            return {
+                "review_mode": False,
+                "context": None,
+                "agent_persona": serialize_agent_persona(
+                    snapshot.agent_persona,
+                    game_mode=snapshot.game_mode,
+                    strength_label_ja=snapshot.strength_level.label_ja,
+                    is_review_mode=False,
+                ),
+                "next_action": (
+                    "現在は振り返りモードではありません。"
+                    "対局中であれば `get_game_state` または `wait_for_turn` を使用してください。"
+                ),
+            }
+        return {
+            "review_mode": True,
+            "context": context,
+            "agent_persona": serialize_agent_persona(
+                snapshot.agent_persona,
+                game_mode=snapshot.game_mode,
+                strength_label_ja=snapshot.strength_level.label_ja,
+                is_review_mode=True,
+            ),
+            "next_action": (
+                "検証済み事実データ（context）のみに基づき、固定原因ラベルやメタ用語を避けて"
+                "キャラクター口調で回答する場合は `send_chat_message` を使用してください。"
+                "`make_move` / `resign` は振り返りモード中は禁止されています。"
+            ),
+        }
+
     return mcp
