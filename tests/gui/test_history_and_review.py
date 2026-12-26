@@ -568,6 +568,10 @@ def test_review_playback_arrows_keys_flip_summary_and_readonly(
         QApplication.processEvents()
 
         rv = window.review_view
+        window.view_stack.setCurrentWidget(rv)
+        window.resize(1080, 780)
+        window.show()
+        QApplication.processEvents()
         assert rv.current_move_index == 0
         assert rv.board_widget.is_preview_mode
 
@@ -819,6 +823,10 @@ def test_review_pre_move_board_matches_comparison_arrows(
             completed=True,
         )
         rv = window.review_view
+        window.view_stack.setCurrentWidget(rv)
+        window.resize(1080, 780)
+        window.show()
+        QApplication.processEvents()
         rv.load_game(
             moves=moves,
             target_turn=Turn.SENTE,
@@ -927,6 +935,10 @@ def test_review_ignores_stale_delayed_mcp_responses(
         sample = _sample_moves()
         precomputed = _build_precomputed_review(sample)
         rv = window.review_view
+        window.view_stack.setCurrentWidget(rv)
+        window.resize(1080, 780)
+        window.show()
+        QApplication.processEvents()
         service.enter_review_mode()
         rv.load_game(
             moves=sample,
@@ -1245,4 +1257,75 @@ def test_review_plan_a_persona_and_scrollable_chips_over_12(
         assert view.advisor_expr_tag.text() == "お見事"
     finally:
         view.shutdown()
+        qapp.setStyleSheet(prev)
+
+
+def test_review_plan_a_advisor_picker_and_independence(
+    qapp: QApplication,
+    qtbot: Any,
+    tmp_path: Path,
+) -> None:
+    """案 A アドバイザー切替ポップオーバー・対局設定からの独立・MCP反映を検証."""
+    from shogi_mcp.application import (
+        PERSONA_ID_ALICE,
+        PERSONA_ID_CUSTOM,
+        PERSONA_ID_KANADE,
+        PERSONA_ID_SEBASTIAN,
+        CustomPersonaConfig,
+        PersonaSettings,
+        get_preset_persona,
+    )
+
+    prev = qapp.styleSheet()
+    qapp.setStyleSheet(build_app_stylesheet())
+    window, service, _store, _engine = _create_window(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        alice = get_preset_persona(PERSONA_ID_ALICE)
+        sebastian = get_preset_persona(PERSONA_ID_SEBASTIAN)
+        kanade = get_preset_persona(PERSONA_ID_KANADE)
+        service.set_persona(alice)
+        window._sync_persona_widgets(alice, force=True)
+        rv = window.review_view
+        window.view_stack.setCurrentWidget(rv)
+        window.resize(1080, 780)
+        window.show()
+        QApplication.processEvents()
+
+        # 初期状態: 対局ペルソナ（アリス）を継承し、ポップオーバーは閉じていてカスタムは未設定無効
+        assert rv.advisor_persona.persona_id == PERSONA_ID_ALICE
+        assert not rv.is_advisor_picker_open()
+        assert not rv.advisor_option_buttons[PERSONA_ID_CUSTOM].isEnabled()
+
+        # ポップオーバーを開いてセバスチャンへ切替 → 対局ペルソナはアリスのまま独立保持
+        qtbot.mouseClick(rv.advisor_picker_button, Qt.MouseButton.LeftButton)
+        assert rv.is_advisor_picker_open()
+        qtbot.mouseClick(rv.advisor_option_buttons[PERSONA_ID_SEBASTIAN], Qt.MouseButton.LeftButton)
+        assert not rv.is_advisor_picker_open()
+        assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
+        assert rv.advisor_name_label.text() == sebastian.display_name
+        assert service.get_persona().persona_id == PERSONA_ID_ALICE
+        assert service.get_review_advisor_persona().persona_id == PERSONA_ID_SEBASTIAN
+
+        # 対局側をかなでへ変更しても、振り返り側で明示選択したセバスチャンは上書きされない
+        service.set_persona(kanade)
+        window._sync_persona_widgets(kanade, force=True)
+        assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
+
+        # ホーム側でカスタムキャラ設定が追加されたら選択肢が有効化される
+        rv.set_persona_settings(
+            PersonaSettings(
+                selected_persona_id=PERSONA_ID_CUSTOM,
+                custom=CustomPersonaConfig(display_name="自作先生", profile_text="丁寧な先生"),
+            )
+        )
+        assert rv.advisor_option_buttons[PERSONA_ID_CUSTOM].isEnabled()
+        qtbot.mouseClick(rv.advisor_picker_button, Qt.MouseButton.LeftButton)
+        qtbot.mouseClick(rv.advisor_option_buttons[PERSONA_ID_CUSTOM], Qt.MouseButton.LeftButton)
+        assert rv.advisor_persona.persona_id == PERSONA_ID_CUSTOM
+        assert rv.advisor_name_label.text() == "自作先生"
+        assert service.get_review_advisor_persona().display_name == "自作先生"
+    finally:
+        window.close()
+        service.shutdown()
         qapp.setStyleSheet(prev)

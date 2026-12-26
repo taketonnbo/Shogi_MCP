@@ -148,6 +148,16 @@ def test_review_question_wait_payload_and_response_flow() -> None:
                 inside_ctx = _extract_payload(await session.call_tool("get_review_context", {}))
                 assert inside_ctx["review_mode"] is True
                 assert inside_ctx["context"] == sample_ctx
+                assert inside_ctx["agent_persona"]["name"] == "アリス・白鷺"
+
+                # 振り返り専用アドバイザーをセバスチャンへ切替 → 対局ペルソナはアリスのまま独立
+                sebastian = get_preset_persona("sebastian")
+                service.set_review_advisor_persona(sebastian)
+                switched_ctx = _extract_payload(await session.call_tool("get_review_context", {}))
+                assert switched_ctx["agent_persona"]["name"] == sebastian.display_name
+                assert service.get_persona().persona_id == "alice"
+                # 検証後、以降の主張のためリセット
+                service.set_review_advisor_persona(None)
 
                 state = _extract_payload(await session.call_tool("get_game_state", {}))
                 assert state["is_review_mode"] is True
