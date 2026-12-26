@@ -570,10 +570,13 @@ class ShogiMainWindow(QMainWindow):
             owns_analyzer=self._owns_review_analyzer,
             question_sender=self._send_review_question,
             is_agent_connected=self._is_ai_connected,
+            initial_persona=service.get_persona(),
+            asset_loader=self._persona_asset_loader,
             parent=self.view_stack,
         )
         self.review_view.return_requested.connect(self._on_review_return_requested)
         self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
+        self.review_view.context_changed.connect(self._service.set_review_context)
         self.view_stack.addWidget(self.review_view)
 
         self.view_stack.setCurrentWidget(self.home_view)
@@ -1535,6 +1538,7 @@ class ShogiMainWindow(QMainWindow):
 
         if persona_changed:
             self.chat_panel.set_persona(persona)
+            self.review_view.set_persona(persona)
             if (
                 self._persona_profile_dialog is not None
                 and self._persona_profile_dialog.isVisible()

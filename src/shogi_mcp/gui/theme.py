@@ -2575,6 +2575,86 @@ def build_app_stylesheet() -> str:
         border: 2px solid {t["accent-primary"]};
     }}
 
+    QPushButton[btnRole="reviewFilterTab"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-secondary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 10px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: bold;
+    }}
+    QPushButton[btnRole="reviewFilterTab"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+    QPushButton[btnRole="reviewFilterTab"][selected="true"] {{
+        background-color: {t["accent-primary"]};
+        color: {t["text-on-accent"]};
+        border-color: {t["accent-primary-hover"]};
+    }}
+
+    QPushButton[btnRole="reviewScrollNav"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-secondary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 12px;
+        font-weight: bold;
+        min-width: 22px;
+    }}
+    QPushButton[btnRole="reviewScrollNav"]:hover {{
+        background-color: {t["accent-secondary-hover"]};
+        color: {t["text-primary"]};
+    }}
+
+    QScrollArea[scrollRole="reviewChipsScroll"] {{
+        background-color: transparent;
+        border: none;
+    }}
+    QScrollArea[scrollRole="reviewChipsScroll"] QScrollBar:horizontal {{
+        height: 5px;
+        background: transparent;
+        margin: 0px;
+    }}
+    QScrollArea[scrollRole="reviewChipsScroll"] QScrollBar::handle:horizontal {{
+        background: {t["border-default"]};
+        border-radius: 2px;
+        min-width: 24px;
+    }}
+    QScrollArea[scrollRole="reviewChipsScroll"] QScrollBar::add-line:horizontal,
+    QScrollArea[scrollRole="reviewChipsScroll"] QScrollBar::sub-line:horizontal {{
+        width: 0px;
+    }}
+
+    QFrame[panelRole="reviewSpeechBubble"] {{
+        background-color: {t["surface-panel"]};
+        border: 1px solid {t["border-default"]};
+        border-top-left-radius: 4px;
+        border-top-right-radius: 12px;
+        border-bottom-left-radius: 12px;
+        border-bottom-right-radius: 12px;
+    }}
+
+    QLabel[labelRole="reviewExprTag"] {{
+        color: {t["expression-badge-fg"]};
+        background-color: {t["text-muted"]};
+        border-radius: 7px;
+        padding: 1px 5px;
+        font-size: 9px;
+        font-weight: bold;
+    }}
+    QLabel[labelRole="reviewExprTag"][expression="smug"] {{
+        background-color: {t["expression-smug-badge-bg"]};
+    }}
+    QLabel[labelRole="reviewExprTag"][expression="surprised"] {{
+        background-color: {t["expression-surprised-badge-bg"]};
+    }}
+    QLabel[labelRole="reviewExprTag"][expression="frustrated"] {{
+        background-color: {t["expression-frustrated-badge-bg"]};
+    }}
+
     QPushButton[btnRole="reviewQuestionChip"] {{
         background-color: {t["coaching-chip-bg"]};
         color: {t["text-primary"]};
