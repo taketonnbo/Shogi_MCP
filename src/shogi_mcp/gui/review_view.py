@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtGui import QFont, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -68,6 +68,7 @@ from shogi_mcp.domain import (
 )
 from shogi_mcp.gui.board_widget import ShogiBoardWidget
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
+from shogi_mcp.gui.chat_panel import ChatFontSize
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.review_summary_dialog import (
@@ -255,6 +256,7 @@ class ReviewView(QWidget):
     export_kif_requested = Signal()
     context_changed = Signal(object)
     advisor_changed = Signal(object)
+    font_size_changed = Signal(str)
     _progress_signal = Signal(object)
     _complete_signal = Signal(int, object)
 
@@ -268,6 +270,7 @@ class ReviewView(QWidget):
         is_agent_connected: Callable[[], bool] | None = None,
         initial_persona: AgentPersona | None = None,
         initial_persona_settings: PersonaSettings | None = None,
+        initial_font_size: ChatFontSize = ChatFontSize.MEDIUM,
         asset_loader: PersonaAssetLoader | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -277,6 +280,7 @@ class ReviewView(QWidget):
         self._owns_analyzer = owns_analyzer
         self._question_sender = question_sender
         self._is_agent_connected = is_agent_connected or (lambda: False)
+        self._font_size: ChatFontSize = ChatFontSize.from_value(initial_font_size)
         self._persona_settings: PersonaSettings = (
             initial_persona_settings if initial_persona_settings is not None else PersonaSettings()
         )
@@ -686,7 +690,7 @@ class ReviewView(QWidget):
         pv_layout.addLayout(note_header)
 
         self.analysis_note_label = QLabel("—", self.pv_frame)
-        self.analysis_note_label.setProperty("labelRole", "overlayCommentText")
+        self.analysis_note_label.setProperty("labelRole", "reviewBubbleBody")
         self.analysis_note_label.setWordWrap(True)
         self.analysis_note_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -765,7 +769,7 @@ class ReviewView(QWidget):
         self.commentary_caption_label.setProperty("labelRole", "cardCaption")
         comm_layout.addWidget(self.commentary_caption_label)
         self.commentary_label = QLabel("", self.commentary_card)
-        self.commentary_label.setProperty("labelRole", "overlayCommentText")
+        self.commentary_label.setProperty("labelRole", "reviewBubbleBody")
         self.commentary_label.setWordWrap(True)
         self.commentary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         comm_layout.addWidget(self.commentary_label)
@@ -818,10 +822,38 @@ class ReviewView(QWidget):
         advice_layout.addWidget(self.advisor_picker_popover)
         self._refresh_advisor_persona_ui()
 
-        # 質問チップ 3 種
+        # 質問チップ 3 種 + 文字サイズ切替（チャット設定と双方向同期）
+        q_header_row = QHBoxLayout()
+        q_header_row.setContentsMargins(0, 0, 0, 0)
+        q_header_row.setSpacing(6)
         q_chips_caption = QLabel("この局面について質問", advice_page)
         q_chips_caption.setProperty("labelRole", "cardCaption")
-        advice_layout.addWidget(q_chips_caption)
+        q_header_row.addWidget(q_chips_caption)
+        q_header_row.addStretch(1)
+
+        font_caption = QLabel("文字", advice_page)
+        font_caption.setProperty("labelRole", "cardCaption")
+        q_header_row.addWidget(font_caption)
+
+        self.font_size_segment = QFrame(advice_page)
+        self.font_size_segment.setProperty("panelRole", "fontSizeSegment")
+        font_seg_layout = QHBoxLayout(self.font_size_segment)
+        font_seg_layout.setContentsMargins(2, 2, 2, 2)
+        font_seg_layout.setSpacing(2)
+        self.font_size_buttons: dict[ChatFontSize, QPushButton] = {}
+        for size_option in ChatFontSize:
+            fbtn = QPushButton(size_option.label, self.font_size_segment)
+            fbtn.setProperty("btnRole", "fontSizeOption")
+            fbtn.setProperty("selected", "true" if size_option is self._font_size else "false")
+            fbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            fbtn.setToolTip(f"文字サイズ: {size_option.label} ({size_option.body_px}px)")
+            fbtn.clicked.connect(
+                lambda _checked=False, target=size_option: self.set_chat_font_size(target)
+            )
+            font_seg_layout.addWidget(fbtn)
+            self.font_size_buttons[size_option] = fbtn
+        q_header_row.addWidget(self.font_size_segment)
+        advice_layout.addLayout(q_header_row)
 
         q_chips_row = QHBoxLayout()
         q_chips_row.setContentsMargins(0, 0, 0, 0)
@@ -857,6 +889,7 @@ class ReviewView(QWidget):
         self.ask_button.clicked.connect(self._on_submit_free_question)
         ask_row.addWidget(self.ask_button)
         advice_layout.addLayout(ask_row)
+        self._apply_chat_font_size_to_widgets()
 
         advice_layout.addStretch(1)
         advice_scroll.setWidget(advice_page)
@@ -1369,6 +1402,43 @@ class ReviewView(QWidget):
         if pv_text is not None:
             self.pv_detail_label.setText(pv_text)
 
+    @property
+    def chat_font_size(self) -> ChatFontSize:
+        """現在の回答・質問欄の文字サイズプリセットを返す."""
+        return self._font_size
+
+    def set_chat_font_size(self, size: ChatFontSize | str) -> None:
+        """回答吹き出し・解析メモ・質問入力欄の文字サイズを切り替える."""
+        resolved = ChatFontSize.from_value(size)
+        changed = resolved is not self._font_size
+        self._font_size = resolved
+        for option, btn in self.font_size_buttons.items():
+            btn.setProperty("selected", "true" if option is resolved else "false")
+            refresh_widget_style(btn)
+        self._apply_chat_font_size_to_widgets()
+        if changed:
+            self.font_size_changed.emit(resolved.value)
+
+    def _apply_chat_font_size_to_widgets(self) -> None:
+        body_px = self._font_size.body_px
+        meta_px = self._font_size.meta_px
+        for widget in (self.commentary_label, self.analysis_note_label, self.question_input):
+            font = QFont(widget.font())
+            font.setPixelSize(body_px)
+            widget.setFont(font)
+            widget.updateGeometry()
+        for meta_widget in (
+            self.commentary_caption_label,
+            self.analysis_note_caption_label,
+            self.pv_detail_label,
+        ):
+            mfont = QFont(meta_widget.font())
+            mfont.setPixelSize(meta_px)
+            meta_widget.setFont(mfont)
+            meta_widget.updateGeometry()
+        self.question_input.setMinimumHeight(max(30, body_px + 16))
+        self.updateGeometry()
+
     def _set_bubble_state(self, state: str) -> None:
         self.commentary_card.setProperty("bubbleState", state)
         refresh_widget_style(self.commentary_card)
@@ -1749,19 +1819,23 @@ class ReviewView(QWidget):
             return
         self._show_offline_answer(item, kind, text)
 
-    def receive_agent_response(self, response: ReviewResponse) -> None:
-        """GUI スレッド上で待機中質問 ID と完全一致する MCP 振り返り応答のみ反映する."""
+    def receive_agent_response(self, response: ReviewResponse) -> bool:
+        """GUI スレッド上で待機中質問 ID と完全一致する MCP 振り返り応答のみ反映する.
+
+        有効な応答として受理・描画した場合のみ True を返す（重複・遅延破棄時は False）。
+        """
         if (
             not self._pending_question_request_id
             or response.request_id != self._pending_question_request_id
         ):
-            return
+            return False
         self._clear_pending_question()
         self.commentary_caption_label.setText(f"{self._persona.display_name}からの回答")
         self.commentary_label.setText(response.text)
         self._set_bubble_state("replied")
         if response.expression is not None:
             self._set_advisor_expression(response.expression)
+        return True
 
     # ===== まとめカルテ =====
     def open_summary_dialog(self) -> ReviewSummaryDialog:

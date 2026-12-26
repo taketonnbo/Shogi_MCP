@@ -91,7 +91,7 @@ from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
-from shogi_mcp.gui.chat_panel import ChatPanel
+from shogi_mcp.gui.chat_panel import ChatFontSize, ChatPanel
 from shogi_mcp.gui.check_cutin_overlay import CheckCutInOverlay
 from shogi_mcp.gui.coaching_controller import (
     CoachingUiController,
@@ -572,6 +572,7 @@ class ShogiMainWindow(QMainWindow):
             is_agent_connected=self._is_ai_connected,
             initial_persona=service.get_persona(),
             initial_persona_settings=self._persona_settings,
+            initial_font_size=self.chat_panel.font_size,
             asset_loader=self._persona_asset_loader,
             parent=self.view_stack,
         )
@@ -579,6 +580,10 @@ class ShogiMainWindow(QMainWindow):
         self.review_view.export_kif_requested.connect(self.open_export_kif_for_review)
         self.review_view.context_changed.connect(self._service.set_review_context)
         self.review_view.advisor_changed.connect(self._service.set_review_advisor_persona)
+        self.chat_panel.font_size_changed.connect(self.review_view.set_chat_font_size)
+        self.review_view.font_size_changed.connect(
+            lambda value: self.chat_panel.set_font_size(ChatFontSize.from_value(value))
+        )
         self.view_stack.addWidget(self.review_view)
 
         self.view_stack.setCurrentWidget(self.home_view)
@@ -1912,8 +1917,12 @@ class ShogiMainWindow(QMainWindow):
         )
 
     def _on_review_response_received(self, response: object) -> None:
-        if isinstance(response, ReviewResponse) and self.is_review_view_active:
-            self.review_view.receive_agent_response(response)
+        if (
+            isinstance(response, ReviewResponse)
+            and self.is_review_view_active
+            and self.review_view.receive_agent_response(response)
+        ):
+            self._speak_review_voice(response.text, self.review_view.advisor_persona)
 
     def _on_history_delete_requested(self, record_id: str) -> None:
         deleted = self._service.delete_history_record(record_id)

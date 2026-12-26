@@ -715,6 +715,11 @@ def build_app_stylesheet() -> str:
         background-color: transparent;
     }}
 
+    QLabel[labelRole="reviewBubbleBody"] {{
+        color: {t["text-primary"]};
+        background-color: transparent;
+    }}
+
     QLabel[labelRole="overlayWaitingText"] {{
         color: {t["text-primary"]};
         font-size: 13px;
@@ -2452,14 +2457,20 @@ def build_app_stylesheet() -> str:
         border: none;
     }}
 
-    QLineEdit[inputRole="search"],
-    QLineEdit[inputRole="reviewQuestion"] {{
+    QLineEdit[inputRole="search"] {{
         background-color: {t["surface-panel"]};
         color: {t["text-primary"]};
         border: 1px solid {t["border-default"]};
         border-radius: 8px;
         padding: 5px 10px;
         font-size: 12px;
+    }}
+    QLineEdit[inputRole="reviewQuestion"] {{
+        background-color: {t["surface-panel"]};
+        color: {t["text-primary"]};
+        border: 1px solid {t["border-default"]};
+        border-radius: 8px;
+        padding: 5px 10px;
     }}
     QLineEdit[inputRole="search"]:focus,
     QLineEdit[inputRole="reviewQuestion"]:focus {{
@@ -2658,9 +2669,9 @@ def build_app_stylesheet() -> str:
         border: 1px solid {t["accent-primary"]};
     }}
     QFrame[panelRole="reviewSpeechBubble"][bubbleState="offline"]
-    QLabel[labelRole="overlayCommentText"],
+    QLabel[labelRole="reviewBubbleBody"],
     QFrame[panelRole="reviewSpeechBubble"][bubbleState="idle"]
-    QLabel[labelRole="overlayCommentText"] {{
+    QLabel[labelRole="reviewBubbleBody"] {{
         color: {t["text-muted"]};
     }}
 
