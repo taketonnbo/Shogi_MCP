@@ -624,13 +624,15 @@ def test_review_playback_arrows_keys_flip_summary_and_readonly(
         qtbot.mouseClick(rv.first_button, Qt.MouseButton.LeftButton)
         assert rv.current_move_index == 0
 
-        # オフライン質問チップ応答
+        # オフライン質問チップ応答（案 1: 解析メモ枠に表示し、キャラ吹き出しとは分離）
         rv.go_to_move(3)
         qtbot.mouseClick(
             rv.question_chip_buttons[ReviewQuestionKind.RECOMMENDED_AIM],
             Qt.MouseButton.LeftButton,
         )
-        assert "８八角成" in rv.commentary_label.text()
+        assert "８八角成" in rv.analysis_note_label.text()
+        assert rv.commentary_card.property("bubbleState") == "offline"
+        assert "８八角成" not in rv.commentary_label.text()
 
         # まとめカルテダイアログ表示・コピー・ジャンプ
         summary_dlg = rv.open_summary_dialog()
@@ -958,7 +960,9 @@ def test_review_ignores_stale_delayed_mcp_responses(
         timed_out_id = rv._pending_question_request_id
         assert timed_out_id
         rv._on_question_timeout()
-        offline_text = rv.commentary_label.text()
+        offline_note = rv.analysis_note_label.text()
+        offline_bubble = rv.commentary_label.text()
+        assert rv.commentary_card.property("bubbleState") == "idle"
         rv.receive_agent_response(
             ReviewResponse(
                 request_id=timed_out_id,
@@ -967,7 +971,8 @@ def test_review_ignores_stale_delayed_mcp_responses(
                 move_index=1,
             )
         )
-        assert rv.commentary_label.text() == offline_text
+        assert rv.analysis_note_label.text() == offline_note
+        assert rv.commentary_label.text() == offline_bubble
         assert "古いタイムアウト後応答" not in rv.commentary_label.text()
 
         # 2. 質問送信 → 手数移動 → 古い ID の遅延応答・空 ID 応答が届いても上書きしない
@@ -1304,6 +1309,7 @@ def test_review_plan_a_advisor_picker_and_independence(
         assert not rv.is_advisor_picker_open()
         assert rv.advisor_persona.persona_id == PERSONA_ID_SEBASTIAN
         assert rv.advisor_name_label.text() == sebastian.display_name
+        assert sebastian.display_name in rv.commentary_label.text()
         assert service.get_persona().persona_id == PERSONA_ID_ALICE
         assert service.get_review_advisor_persona().persona_id == PERSONA_ID_SEBASTIAN
 
