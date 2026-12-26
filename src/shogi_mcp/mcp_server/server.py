@@ -409,7 +409,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 ),
                 "game_mode": snapshot.game_mode.value,
                 "agent_persona": serialize_agent_persona(
-                    snapshot.agent_persona,
+                    snapshot.effective_persona,
                     game_mode=snapshot.game_mode,
                     strength_label_ja=snapshot.strength_level.label_ja,
                     is_review_mode=snapshot.is_review_mode,
@@ -472,7 +472,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                     "request_id": review_resp.request_id,
                     "message": serialize_review_response(review_resp),
                     "agent_persona": serialize_agent_persona(
-                        snapshot.agent_persona,
+                        snapshot.effective_persona,
                         game_mode=snapshot.game_mode,
                         strength_label_ja=snapshot.strength_level.label_ja,
                         is_review_mode=True,
@@ -493,7 +493,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
                 "game_mode": snapshot.game_mode.value,
                 "message": serialize_chat_message(chat_msg),
                 "agent_persona": serialize_agent_persona(
-                    snapshot.agent_persona,
+                    snapshot.effective_persona,
                     game_mode=snapshot.game_mode,
                     strength_label_ja=snapshot.strength_level.label_ja,
                     is_review_mode=snapshot.is_review_mode,
@@ -550,7 +550,7 @@ def create_shogi_mcp_server(service: GameApplicationService) -> MCPServer:
             "review_mode": True,
             "context": context,
             "agent_persona": serialize_agent_persona(
-                snapshot.agent_persona,
+                snapshot.effective_persona,
                 game_mode=snapshot.game_mode,
                 strength_label_ja=snapshot.strength_level.label_ja,
                 is_review_mode=True,

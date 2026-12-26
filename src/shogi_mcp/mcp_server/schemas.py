@@ -784,7 +784,7 @@ def serialize_game_state(
         "match_summary": match_summary,
         "recent_chat": recent_chat,
         "agent_persona": serialize_agent_persona(
-            snapshot.agent_persona,
+            snapshot.effective_persona,
             game_mode=snapshot.game_mode,
             strength_label_ja=snapshot.strength_level.label_ja,
             is_review_mode=snapshot.is_review_mode,
@@ -866,7 +866,7 @@ def serialize_wait_outcome(outcome: TurnWaitOutcome) -> dict[str, Any]:
         "support_frequency": snapshot.support_frequency.value,
         "match_summary": match_summary,
         "agent_persona": serialize_agent_persona(
-            snapshot.agent_persona,
+            snapshot.effective_persona,
             game_mode=snapshot.game_mode,
             strength_label_ja=snapshot.strength_level.label_ja,
             is_review_mode=snapshot.is_review_mode,

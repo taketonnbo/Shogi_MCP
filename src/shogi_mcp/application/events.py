@@ -368,6 +368,14 @@ class GameSnapshot:
     support_frequency: SupportFrequency = DEFAULT_SUPPORT_FREQUENCY
     coaching_state: CoachingState | None = None
     is_review_mode: bool = False
+    review_advisor_persona: AgentPersona | None = None
+
+    @property
+    def effective_persona(self) -> AgentPersona:
+        """振り返りモード中は専用アドバイザー設定、それ以外は対局ペルソナを返す."""
+        if self.is_review_mode and self.review_advisor_persona is not None:
+            return self.review_advisor_persona
+        return self.agent_persona
 
     @property
     def is_finished(self) -> bool:

@@ -178,6 +178,7 @@ class GameApplicationService:
         self._agent_seen_chat_index = 0
         self._review_mode_active = False
         self._current_review_context: dict[str, object] | None = None
+        self._review_advisor_persona: AgentPersona | None = None
         self._pending_review_questions: deque[ReviewQuestion] = deque(
             maxlen=_MAX_PENDING_REVIEW_QUESTIONS
         )
@@ -443,6 +444,7 @@ class GameApplicationService:
             support_frequency=self._support_frequency,
             coaching_state=coaching_state,
             is_review_mode=self._review_mode_active,
+            review_advisor_persona=self._review_advisor_persona,
         )
 
     def _is_generation_valid_locked(
@@ -687,6 +689,20 @@ class GameApplicationService:
         """振り返りモード中であれば True を返す."""
         with self._lock:
             return self._review_mode_active
+
+    def set_review_advisor_persona(self, persona: AgentPersona | None) -> None:
+        """振り返り画面専用のアドバイザーキャラクターを設定する（対局設定とは独立）."""
+        with self._lock:
+            self._review_advisor_persona = persona
+
+    def get_review_advisor_persona(self) -> AgentPersona:
+        """振り返り時に有効なアドバイザー（専用設定があれば優先、未設定時は対局設定）を返す."""
+        with self._lock:
+            return (
+                self._review_advisor_persona
+                if self._review_advisor_persona is not None
+                else self._agent_persona
+            )
 
     def set_review_context(self, context: dict[str, object] | None) -> None:
         """現在表示中の振り返り局面ファクト辞書を読み取り専用参照用に更新する."""
