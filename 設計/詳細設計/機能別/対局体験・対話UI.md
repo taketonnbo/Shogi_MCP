@@ -22,7 +22,11 @@ flowchart TD
     MainWin --> Bridge["GameSignalBridge<br/>(QueuedConnection)"]
     MainWin --> HomeView["HomeView<br/>(3ステップ・ウィザード：モード→相手/コーチ→手番・強さ・確認)"]
     MainWin --> HistoryView["HistoryView<br/>(対局履歴一覧・フィルタ・検索・確認付き削除)"]
+    MainWin --> ReviewSetupDlg["ReviewSetupDialog<br/>(振り返り開始前アドバイザー・視点確定モーダル)"]
     MainWin --> ReviewView["ReviewView<br/>(棋譜振り返り・比較矢印・質問応答)"]
+    ReviewSetupDlg --> PersonaAssets
+    ReviewSetupDlg --> Theme
+    ReviewSetupDlg --> Domain
     ReviewView --> ReviewWidgets["review_widgets.py<br/>(見直しチップツールバー・再生バー)"]
     ReviewView --> ReviewAdvice["review_advice_panel.py<br/>(診断・解析メモ・吹き出し・質問UI)"]
     ReviewView --> SummaryDlg["ReviewSummaryDialog<br/>(最大3局面まとめカルテ)"]
