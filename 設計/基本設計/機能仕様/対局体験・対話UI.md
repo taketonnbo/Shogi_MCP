@@ -85,9 +85,9 @@ PySide6 デスクトップアプリケーション上で、人間が直感的に
 
 ### 2.8 シーン連動 BGM・操作連動効果音・王手カットイン演出・音声設定 UI `[CN-AUD-001]` `[CN-AUD-002]` `[CN-AUD-004]` `[CN-AUD-005]` `[CN-AUD-006]` `[CN-AUD-INV-001]` `[CN-AUD-INV-004]`
 - **シーン連動 BGM 自動切替**:
-  - ホーム画面表示時は `bgm_home.ogg` をループ再生し、通常対局開始時は `bgm_match_normal.ogg`（Refined Festive Salon）、コーチングモード開始時は `bgm_match_coaching.ogg`（Shogi Matchtime）へフェード切替する。
+  - ホーム画面および対局履歴一覧画面表示時は `bgm_home.ogg` をループ再生し、棋譜振り返り・アドバイス画面表示時は `bgm_review.ogg`（Warm Wooden Room）をループ再生する。通常対局開始時は `bgm_match_normal.ogg`（Refined Festive Salon）、コーチングモード開始時は `bgm_match_coaching.ogg`（Shogi Matchtime）へフェード切替する。
   - 60 手以上到達時または王手発生中は終盤・緊迫局面 BGM（`bgm_match_climax.ogg`）へフェード切替する。
-  - 終局時は人間の勝利なら `bgm_result_win.ogg`、敗北／引き分けなら `bgm_result_lose.ogg` をワンショット再生し、ホーム復帰時は `bgm_home.ogg` へ戻す。ウィンドウ終了時は再生を停止してリソースを解放する。
+  - 終局時は人間の勝利なら `bgm_result_win.ogg`、敗北／引き分けなら `bgm_result_lose.ogg` をワンショット再生し、ホーム復帰時は `bgm_home.ogg` へ戻す。振り返り画面からの復帰時は戻り先（ホーム／履歴一覧は `bgm_home.ogg`、終局画面は終局状態に応じた BGM）へフェード切替する。ウィンドウ終了時は再生を停止してリソースを解放する。
 - **操作・イベント連動効果音（SE）**:
   - 盤上駒／持ち駒選択（`se_select.wav`）、不正操作・手番外／終局後クリック・移動不可マス押下（`se_invalid.wav`）、通常手（`se_move_normal.wav`）、駒取り／持ち駒打ち（`se_move_capture.wav`）、成り確定（`se_promote.wav`）、王手発生（`se_check.wav`）、対局開始（`se_game_start.wav`）、終局（`se_game_over.wav`、1 対局 1 回のみ）、AI エージェントからの新規チャット受信（`se_chat_receive.wav`、ボイス再生中は重複回避のためスキップ）を再生する。
   - 終局手（詰み等）は `se_game_over.wav` を優先し、着手音との重複を抑止する。
@@ -99,7 +99,7 @@ PySide6 デスクトップアプリケーション上で、人間が直感的に
   - ホーム画面および対局画面のヘッダーにクイックミュートボタン（一括消音／個別ミュート状態を保持した解除）と「音声設定」ボタンを配置する。
   - 「音声・演出設定」モーダルから BGM・効果音・キャラボイスの個別音量スライダー・ミュート・キャラボイス読み上げ ON/OFF・王手カットイン演出 ON/OFF・既定値リセットを操作でき、変更は即時反映のうえ `AudioSettingsStore`（`audio_settings.json`）へ永続化される。
 - **サイレント継続と非ブロッキング保証**:
-  - 同梱 BGM 6 曲（`bgm_*.ogg`）・効果音 9 音（`se_*.wav`）を `src/shogi_mcp/assets/audio/` に備え、`AudioManager`（BGM/SE/Voice 3 チャンネル・フェード・ダッキング・デバイス不在時サイレント継続）により音声環境異常・ヘッドレス環境でも対局進行・チャット入力・MCP 自動応答を一切ブロック・中断しない。
+  - 同梱 BGM 7 曲（`bgm_*.ogg`）・効果音 9 音（`se_*.wav`）を `src/shogi_mcp/assets/audio/` に備え、`AudioManager`（BGM/SE/Voice 3 チャンネル・フェード・ダッキング・デバイス不在時サイレント継続）により音声環境異常・ヘッドレス環境でも対局進行・チャット入力・MCP 自動応答を一切ブロック・中断しない。
 
 ### 2.9 内蔵 TTS 音声合成バックエンド・将棋読み補正およびペルソナ声色連携 `[CN-AUD-003]` `[CN-AUD-006]` `[CN-AUD-INV-001]` `[CN-AUD-INV-002]` `[CN-AUD-INV-003]`
 - **完全オフライン・非 GPL 推論基盤**: `kokoro-onnx` は GPL-3.0 系の `phonemizer` / `espeakng-loader` へ依存するため不採用とし、MIT / Apache-2.0 / BSD-3-Clause 依存のみ（`onnxruntime` + `numpy` + `pyopenjtalk-plus`）で `kokoro-v1.0.int8.onnx` および `voices-v1.0.bin` を遅延ロード・CPU 推論する `KokoroOnnxTtsBackend`（`TtsBackend` プロトコル準拠）を提供する。`ort.SessionOptions` は `ORT_ENABLE_ALL`・`ORT_SEQUENTIAL`・`inter_op_num_threads=1`・`intra_op_num_threads=0`（自動）・`session.intra_op.allow_spinning="0"` を設定し、レイテンシ改善と GUI/MCP/エンジン共存時の CPU 占有抑制を両立する。合成出力は RMS ベース正規化（目標 `-15.0 dBFS`・無音フロア `-80.0 dBFS`・ゲイン上限 `+12.0 dB`）および `-1.0 dBFS` 上限の `tanh` ソフトリミッタにより BGM／SE と同等の聴感音量へ揃えつつクリッピングを防止する。モデル未配置・ロード失敗・推論失敗時は例外を送出せず安全に TTS 無効へフォールバックする。

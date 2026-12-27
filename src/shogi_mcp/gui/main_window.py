@@ -77,6 +77,7 @@ from shogi_mcp.gui.audio_manager import (
     BGM_TRACK_MATCH_NORMAL,
     BGM_TRACK_RESULT_LOSE,
     BGM_TRACK_RESULT_WIN,
+    BGM_TRACK_REVIEW,
     SE_CHAT_RECEIVE,
     SE_CHECK,
     SE_GAME_OVER,
@@ -830,7 +831,9 @@ class ShogiMainWindow(QMainWindow):
 
     def _resolve_scene_bgm(self, snapshot: GameSnapshot | None = None) -> tuple[str, bool]:
         """現在の画面・対局状態から再生すべき `(track_id, loop)` を決定する (CN-AUD-001)."""
-        if self.is_home_view_active or self.is_history_view_active or self.is_review_view_active:
+        if self.is_review_view_active:
+            return (BGM_TRACK_REVIEW, True)
+        if self.is_home_view_active or self.is_history_view_active:
             return (BGM_TRACK_HOME, True)
         snap = snapshot if snapshot is not None else self._current_snapshot
         if snap is None:
@@ -1836,7 +1839,7 @@ class ShogiMainWindow(QMainWindow):
         )
         self.view_stack.setCurrentWidget(self.review_view)
         self.review_view.setFocus(Qt.FocusReason.OtherFocusReason)
-        self._audio_manager.play_bgm(BGM_TRACK_HOME, loop=True, fade_ms=_BGM_FADE_MS)
+        self._audio_manager.play_bgm(BGM_TRACK_REVIEW, loop=True, fade_ms=_BGM_FADE_MS)
 
     def review_latest_history(self, *, prompt_setup: bool = False) -> bool:
         """ホーム画面案 A から直前の対局／直近の外部 `.kif` を振り返り画面で開く."""
