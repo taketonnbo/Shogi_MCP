@@ -15,12 +15,12 @@ flowchart LR
     Home -->|"「📜 直前を振り返る」"| ReviewSetup["振り返り準備モーダル<br/>(ReviewSetupDialog)"]
     History -->|"「← ホーム」"| Home
     History -->|"「振り返る」"| ReviewSetup
-    History -->|"「追加してすぐ振り返る →」"| Review["棋譜振り返り画面<br/>(ReviewView)"]
     History -->|"「📥 .kif を読み込む…」"| KifModal["`.kif` 読込/書出モーダル<br/>(KifIoDialog)"]
     History -->|"「.kif」"| KifModal
+    KifModal -->|"「追加してすぐ振り返る →」"| ReviewSetup
     Overlay -->|"「📜 この対局を振り返る」"| ReviewSetup
     Overlay -->|"「📤 .kif 書き出し」"| KifModal
-    ReviewSetup -->|"確定（アドバイザー・視点固定）"| Review
+    ReviewSetup -->|"確定（アドバイザー・視点固定）"| Review["棋譜振り返り画面<br/>(ReviewView)"]
     Review -->|"「← ホームへ戻る」"| Home
     Review -->|"「← 対局履歴へ戻る」"| History
     Review -->|"「← 終局画面へ戻る」"| Overlay
@@ -206,8 +206,8 @@ flowchart LR
   - **読込モード（`mode="import"`）**: `KifDropZone`（`panelRole="kifDropZone"`, `dragActive="true" / "false"`）によるドラッグ＆ドロップおよびファイル選択ボタン、`panelRole="kifPreviewCard"`（ファイル名・文字コードバッジ `badgeRole="kifEncoding"`・手合割／手数／終局・対局者・合法手検証合格ラベル `labelRole="kifSuccessText"`）、異常時の `panelRole="kifErrorCard"` / `labelRole="kifErrorText"`、アドバイス対象（先手／後手）ラジオ選択、「キャンセル」「履歴に追加のみ」「追加してすぐ振り返る →」を配置。
   - **書出モード（`mode="export"`）**: 文字コード（UTF-8 推奨 / Shift-JIS）ラジオ選択・振り返りコメント行（`*`）出力チェックボックス・内容抜粋プレビュー（読み取り専用 `QPlainTextEdit`）・エラーカード（`panelRole="kifErrorCard"`）・「キャンセル」「保存先を選んで書き出す…」を配置。
 - **振り返り準備モーダル（`ReviewSetupDialog`）**:
-  - ホーム画面「📜 直前を振り返る」・対局履歴一覧「振り返る」・終局オーバーレイ「📜 この対局を振り返る」押下時にモーダル表示（タイトル「振り返りの準備」、対象対局名・手数サマリー表示）。
-  - アドバイザー選択ボタン群（同梱 3 種・設定済みカスタム・標準：`btnRole="reviewAdvisorOption"`, 丸形アイコン＋短縮名＋一言肩書き）および視点（診断対象手番：先手／後手）選択ボタン群（`btnRole="turnCard"`）を配置し、フッターに「キャンセル」および選択キャラ連動の開始ボタン（例: `「アリスと振り返る」`／標準時は `「振り返りを開始」`）を配置する。キャンセル時は振り返り画面へ遷移せず元画面を維持し、確定時はセッション中アドバイザーと視点を固定する。
+  - ホーム画面「📜 直前を振り返る」・対局履歴一覧「振り返る」・`.kif` 読込モーダル「追加してすぐ振り返る →」・終局オーバーレイ「📜 この対局を振り返る」押下時にモーダル表示（タイトル「振り返りの準備」、対象対局名・手数サマリー表示）。
+  - アドバイザー選択ボタン群（同梱 3 種・設定済みカスタム・標準：`btnRole="reviewAdvisorOption"`, 丸形アイコン＋短縮名＋一言肩書き）および視点（診断対象手番：先手視点／後手視点）セグメント群（`panelRole="filterSegmentGroup"`, `btnRole="filterSegment"`, `selected="true" / "false"`）を配置し、フッターに「キャンセル」および選択キャラ連動の開始ボタン（例: `「アリスと振り返る」`／標準時は `「振り返りを開始」`）を配置する。キャンセル時は振り返り画面へ遷移せず元画面を維持し、確定時はセッション中アドバイザーと視点を固定する。
 - **確認ダイアログ（`QMessageBox.question`）**:
   - 対局途中での新規対局破棄確認（ホーム画面・対局画面共通）および投了確認に使用（既定フォーカスは `No`）。
 
