@@ -15,7 +15,7 @@ description: Shogi_MCP 固有の開発規約（ビルド・テスト・コーデ
 - **MCP サーバ**: 公式 Python MCP SDK（`mcp` / FastMCP, MIT）
   - GUI 内蔵の **Streamable HTTP**（`http://127.0.0.1:<port>/mcp`）と、CLI 起動の **薄い `stdio` ブリッジ** の両対応
 - **将棋ルールエンジン（アプリ本体）**: 純粋 Python 自前実装（外部 GPL ライブラリ非依存）
-- **自作将棋探索エンジン（`engine/`・Phase 0〜段階導入）**: Rust stable（`x86_64-pc-windows-msvc` / MIT ライセンス / USI 準拠単体バイナリ `shogi-mcp-engine.exe`）
+- **自作将棋探索エンジン（`engine/`・導入済み）**: Rust stable（`x86_64-pc-windows-msvc` / edition 2024 / MIT ライセンス / USI 準拠単体バイナリ `shogi-mcp-engine.exe`）
 - **品質・テストツール**:
   - Python: `ruff`（Lint / Format）、`mypy`（型チェック）、`pytest`（`pytest-qt`, `pytest-asyncio`）
   - Rust（`engine/`）: `cargo fmt`（Format）、`cargo clippy`（Lint）、`cargo test`（単体／結合テスト）
@@ -26,8 +26,12 @@ description: Shogi_MCP 固有の開発規約（ビルド・テスト・コーデ
 src/shogi_mcp/
   domain/        # 純粋 Python 将棋ルール・盤面・合法手・終局判定・SFEN/USI 変換
   application/   # 対局進行・対話履歴・スレッド安全な状態管理（ユースケース）
+  engine/        # 自作 Rust 将棋エンジン連携（USI クライアント・強さレベルモデル）
+  audio/         # オフライン音声合成（内蔵 TTS）および将棋読み補正
+  assets/        # 音声（BGM / SE）・キャラクター画像等の静的アセット
   mcp_server/    # FastMCP (Streamable HTTP) サーバおよび stdio ブリッジ
   gui/           # PySide6 デスクトップ UI（将棋盤・持ち駒・対話パネル等）
+engine/          # 自作 Rust 将棋探索エンジン（shogi-mcp-engine: Cargo.toml / src / tests / examples）
 tests/
   unit/          # domain / application の単体テスト
   integration/   # MCP サーバ・stdio ブリッジの結合テスト
@@ -36,13 +40,13 @@ tests/
 
 ## 2. ビルド・テスト・Lint コマンド
 
-- 本プロジェクトのビルド／テスト／静的解析コマンドは [cldd.yml](../../cldd.yml) の `gates.custom` に登録してください（`pyproject.toml` 作成・初期環境構築時に有効化する）。
+- 本プロジェクトのビルド／テスト／静的解析コマンドは [cldd.yml](../../cldd.yml) の `gates.custom` に登録・有効化済みです。
 - **環境構築**: `uv sync`
 - **Lint / Format**:
   - `uv run ruff check .`
   - `uv run ruff format --check .`
 - **静的型チェック**:
-  - `uv run mypy src tests`
+  - `uv run mypy src tests scripts`
 - **テスト（ヘッドレス実行）**:
   - 環境変数 `QT_QPA_PLATFORM=offscreen` を設定して `uv run pytest` を実行する（CI・自動検証ループでも GUI テストをウィンドウ表示なしで完走させるため）。
 - **Rust エンジン（`engine/`）向け標準コマンド方針**（前提: `rustup` stable `x86_64-pc-windows-msvc` + MSVC ビルドツール導入済み）:
