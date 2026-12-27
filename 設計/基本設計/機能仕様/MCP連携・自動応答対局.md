@@ -39,7 +39,7 @@
 - **非合法手・手番違反・終局後のガイド付き拒否**:
   - エージェントが非合法手・不正 USI・手番外の着手・終局後の着手を送信した場合、局面・手番・手数・対話履歴を一切変更せず、具体的な拒否理由・エラーコード・現在局面の合法手一覧・`next_action` を返却し、エージェントが合法手を選び直して再試行できるようにする。
 - **ルール厳守と排他制御**:
-  - 盤面や持ち駒の直接改ざん・手番スキップ・強制勝利宣言・進行中対局の無断リセットを行うツールは一切公開しない（公開ツールは全 8 ツール固定）。
+  - 盤面や持ち駒の直接改ざん・手番スキップ・強制勝利宣言・進行中対局の無断リセットを行うツールは一切公開しない（公開ツールは `get_review_context` を含む全 9 ツール固定）。
   - 同時または連続して複数の着手リクエストが到達した場合でも排他制御により 1 件のみが検証・適用され、二重着手や状態不整合を起こさない。
 
 ### 2.4 話しかけ不要の自動手番引き継ぎ・コーチング構造化イベント配信・対話と安全解除 `[CN-MCP-005]` `[CN-MCP-006]` `[CN-MCP-008]` `[CN-MCP-INV-004]` `[CN-APP-003]` `[CN-APP-INV-001]` `[CN-PLAY-INV-006]` `[CN-COACH-003]` `[CN-COACH-009]` `[CN-COACH-011]` `[CN-COACH-INV-008]` `[CN-COACH-INV-009]`
@@ -53,7 +53,8 @@
 - **振り返り質問の検証済み事実配信と応答分離（`review_question`）**:
   - 振り返りモード中（`enter_review_mode`〜`exit_review_mode`）に質問が送信されると、`wait_for_turn` は `status: "review_question"` および `review_mode: true`・ホワイトリスト準拠の検証済み事実ペイロード `review_question`（`request_id`・対象手数 `move_index`・`sfen`・質問文 `question_text`・任意 `question_kind` / `question_label_ja`・実戦手・推奨手・評価値差 `score_drop_cp`・詰み有無 `is_mated_after` / `mate_in_plies` / `missed_winning_mate`・短い読み筋 `actual_pv` / `recommended_pv`・他候補・`offline_response_ja`）を返却する（`MoveReviewItem.to_mcp_fact_payload()` 連携。断定できない固定原因ラベルは一切含めない）。
   - 振り返りモード中は、終局済みであっても進行中対局のエージェント手番であっても `review_question` を優先し、質問キュー空時は `game_finished` / `turn_arrived` / `coaching_event` / `chat_received` へフォールスルーしない（`exit_review_mode` で通常／コーチング待機判定へ即座に復帰する）。
-  - 公開ツール 8 件固定契約を維持したまま、振り返りモード中に `send_chat_message` が呼ばれた場合は通常対局のチャット履歴へ誤混入させず、専用の振り返り応答（`ReviewResponse` / `GameEventKind.REVIEW_RESPONSE_RECEIVED`）として GUI 側へ分離配信する（応答には `review_mode: true` と `request_id` を付与）。`next_action` ではキャラ口調厳守・固定原因ラベル非捏造・メタ用語厳禁・`make_move` / `resign` 禁止・`send_chat_message` 送信後の `wait_for_turn` 復帰を明示する。
+  - 振り返りモード中（`enter_review_mode`〜`exit_review_mode`）に現在表示中の局面・診断・実戦手と推奨手の比較・評価値差・短い読み筋・振り返り用アドバイザー情報をエージェントが能動取得できるよう、読み取り専用の `get_review_context` を公開する（振り返りモード中は `review_mode: true`・検証済み事実データ `context`・振り返り用 `agent_persona` を返却し、非振り返り時は `review_mode: false`・`context: null` を返却する。盤面・持ち駒・手番・対局履歴・保存済み棋譜には一切干渉しない）。
+  - 公開ツール 9 件固定契約（`get_review_context` 含む）を維持したまま、振り返りモード中に `send_chat_message` が呼ばれた場合は通常対局のチャット履歴へ誤混入させず、専用の振り返り応答（`ReviewResponse` / `GameEventKind.REVIEW_RESPONSE_RECEIVED`）として GUI 側へ分離配信する（応答には `review_mode: true` と `request_id` を付与）。`next_action` ではキャラ口調厳守・固定原因ラベル非捏造・メタ用語厳禁・`make_move` / `resign` 禁止・`send_chat_message` 送信後の `wait_for_turn` 復帰を明示する。
 - **対話メッセージ送受信・人間手番中のチャット即時通知と非ブロッキング動作**:
   - エージェントは対局中いつでも対話メッセージを送信でき、人間の対話メッセージも取得できる（対話送受信は局面・持ち駒・手番・手数・結果を一切変更しない）。
   - 人間の手番中またはコーチングモード中に人間が対話メッセージを送信すると、待機が即座に `chat_received` ステータスおよび未読の人間メッセージ一覧とともに返却される。エージェントは `make_move` / `resign` を呼ばずに `send_chat_message` で返答したあと、再び手番待機ツールを呼び出して待機を継続できる（既読カーソル管理によりエージェント自身の返信や既読メッセージでの誤起床・無限ループを防止し、返答中に人間が連続送信した場合も取りこぼさない）。
