@@ -17,7 +17,7 @@ GUI メインスレッドを一切ブロックしない専用バックグラウ�
 flowchart LR
     Bridge["stdio_bridge (CLI 透過プロキシ)"] --> HttpRunner["EmbeddedMcpServer (uvicorn スレッド)"]
     HttpRunner --> Tracker["activity_tracker (ASGI 接続追跡 / _McpSessionTracker)"]
-    Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 8ツール)"]
+    Tracker --> McpSrv["create_shogi_mcp_server (MCPServer 9ツール)"]
     McpSrv --> Schemas["schemas (JSON シリアライザ)"]
     McpSrv --> AppSvc["GameApplicationService (Application)"]
     AppSvc --> Domain["domain (将棋ルールエンジン)"]
@@ -30,7 +30,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `EmbeddedMcpServer` | MCP Server | ループバック検証・事前排他ソケットバインド・専用バックグラウンドスレッド上での Streamable HTTP 稼働・安全な終了回収に加え、`get_connection_state()` / `subscribe_connection_state()` で接続状態スナップショット取得・購読を提供する |
 | `activity_tracker`（`McpClientActivity` / `_McpSessionTracker` / `_McpActivityTrackingMiddleware`） | MCP Server | Streamable HTTP ASGI アプリをラップし、`initialize` の `clientInfo.name`・`Mcp-Session-Id`・in-flight リクエスト・`DELETE /mcp`・無通信タイムアウトをスレッド安全に追跡し、状態変化をロック外直列ドレインで購読者へ通知する |
-| `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 8 公開ツール（読み取り専用 `analyze_position` 含む）を登録し、通常対局・コーチングモード双方の行動指針（`_SERVER_INSTRUCTIONS`）とコーチ専任時の `make_move` / `resign` 安全拒否を備えつつ `GameApplicationService` へ委譲する |
+| `create_shogi_mcp_server` | MCP Server | `MCPServer` へ全 9 公開ツール（読み取り専用 `analyze_position`・`get_review_context` 含む）を登録し、通常対局・コーチングモード・振り返りモードの行動指針（`_SERVER_INSTRUCTIONS`）とコーチ／振り返り専任時の `make_move` / `resign` 安全拒否を備えつつ `GameApplicationService` へ委譲する |
 | `schemas` | MCP Server | 対局スナップショット（`game_mode`・`support_frequency`・コーチング時限定の `coaching_context`・モード別 `agent_persona`・`strength_level`）・合法手一覧・局面解析結果（`serialize_analysis_result`）・着手／投了拒否（`serialize_move_rejection` / `serialize_resign_rejection`）・待機結果（`coaching_event` および段階ヒントの防御的マスク `_sanitize_hint_dict` を含む）を構造化 JSON 辞書へ変換する |
 | `stdio_bridge` | MCP Server | `stdio_server` と `streamable_http_client` の双方向 `SessionMessage` ストリームを `anyio` タスクグループで透過中継する |
 
