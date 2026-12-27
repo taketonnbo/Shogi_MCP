@@ -19,6 +19,19 @@ from shogi_mcp.application import GameApplicationService
 from shogi_mcp.domain import Participant, Turn
 from shogi_mcp.mcp_server import EmbeddedMcpServer, stdio_bridge, validate_bridge_url
 
+# Windows 環境での実測値（無負荷 5 回計測）:
+#   - サブプロセス起動（Python + MCP SDK）: 1.63〜1.99s（平均 1.80s、高負荷時 2.2〜3.7s）
+#   - 未起動ポートへの接続プローブ: 2.01〜2.02s（_CONNECT_PROBE_TIMEOUT_SEC = 2.0 を消費）
+#   - オフライン fail-fast 全体: 3.37〜3.48s（平均 3.43s）
+#   - 上流サーバ停止後の終了検知: 2.26〜2.32s（平均 2.29s）
+# 無応答ハング検知の実効性を保ちつつ、高負荷・連続実行時の誤タイムアウトを防ぐ上限を設定する。
+_ESTIMATED_MAX_STARTUP_SEC = 5.0
+_WAIT_TIMEOUT_MARGIN_SEC = 5.0
+_OFFLINE_FAIL_FAST_TIMEOUT_SEC = (
+    _ESTIMATED_MAX_STARTUP_SEC + stdio_bridge._CONNECT_PROBE_TIMEOUT_SEC + _WAIT_TIMEOUT_MARGIN_SEC
+)
+_UPSTREAM_STOP_EXIT_TIMEOUT_SEC = 10.0
+
 
 def _extract_payload(call_result: Any) -> dict[str, Any]:
     structured = getattr(call_result, "structured_content", None)
@@ -99,8 +112,8 @@ def test_stdio_bridge_module_execution_emits_no_runtime_warning_and_fails_fast_w
         encoding="utf-8",
     )
     try:
-        # stdin を閉じずに待機してもハングせず終了コード 1 で即終了することを検証
-        rc = proc.wait(timeout=5)
+        # stdin を閉じずに待機してもハングせず終了コード 1 で終了することを検証
+        rc = proc.wait(timeout=_OFFLINE_FAIL_FAST_TIMEOUT_SEC)
         assert rc == 1
         assert proc.stdout is not None and proc.stderr is not None
         stdout_data = proc.stdout.read()
@@ -221,7 +234,7 @@ def test_stdio_bridge_exits_without_hang_when_upstream_server_stops() -> None:
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
         )
         proc.stdin.flush()
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=_UPSTREAM_STOP_EXIT_TIMEOUT_SEC)
         assert rc == 1
         assert proc.stderr is not None
         stderr_data = proc.stderr.read()
