@@ -21,6 +21,7 @@ jobs:
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
+      QT_MEDIA_BACKEND: windows
       PYTHONUTF8: "1"
     steps:
       - name: Checkout repository
