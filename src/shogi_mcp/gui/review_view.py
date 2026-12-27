@@ -1,5 +1,10 @@
 """棋譜振り返り・アドバイス画面（再生バー・比較矢印・見直しチップ・質問応答・まとめカルテ）.
 
+上部ツールバー（`review_widgets.ReviewToolbarWidget`）、
+再生バー（`review_widgets.ReviewPlaybackBar`）、
+アドバイス＆質問パネル（`review_advice_panel.ReviewAdvicePanel`）を統合し、
+非同期解析ライフサイクル・画面状態同期・MCP 質問調停を担う。
+
 対応原典: CN-PLAY-009, CN-PLAY-010, CN-COACH-010, CN-COACH-011,
 CN-COACH-INV-007, CN-COACH-INV-008
 """
@@ -11,7 +16,7 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QKeyEvent, QMouseEvent
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -19,11 +24,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QProgressBar,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
-    QSlider,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -42,9 +44,7 @@ from shogi_mcp.application import (
     ReviewQuestion,
     ReviewQuestionKind,
     ReviewResponse,
-    build_review_question_response,
     compute_moves_sha256,
-    get_default_persona,
 )
 from shogi_mcp.domain import (
     GameResult,
@@ -63,33 +63,17 @@ from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatFontSize
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
+from shogi_mcp.gui.review_advice_panel import ReviewAdvicePanel
 from shogi_mcp.gui.review_summary_dialog import (
     ReviewSummaryDialog,
-    format_score_diff_ja,
     verdict_badge_info,
 )
+from shogi_mcp.gui.review_widgets import ReviewPlaybackBar, ReviewToolbarWidget
 
 logger = logging.getLogger(__name__)
 
 AUTO_PLAY_INTERVAL_MS = 1200
 REVIEW_QUESTION_TIMEOUT_MS = 12_000
-_CHIP_FILTER_ALL = "all"
-_CHIP_SCROLL_STEP_PX = 220
-_ADVISOR_AVATAR_DIAMETER = 46
-
-
-_VERDICT_EXPRESSION_MAP: dict[MoveReviewVerdict, tuple[PersonaExpression, str]] = {
-    MoveReviewVerdict.GOOD: (PersonaExpression.SMUG, "お見事"),
-    MoveReviewVerdict.NORMAL: (PersonaExpression.NORMAL, ""),
-    MoveReviewVerdict.QUESTION: (PersonaExpression.SURPRISED, "むむっ"),
-    MoveReviewVerdict.BLUNDER: (PersonaExpression.FRUSTRATED, "惜しい"),
-}
-_EXPRESSION_TAG_LABELS: dict[PersonaExpression, str] = {
-    PersonaExpression.NORMAL: "",
-    PersonaExpression.SMUG: "お見事",
-    PersonaExpression.SURPRISED: "むむっ",
-    PersonaExpression.FRUSTRATED: "惜しい",
-}
 
 
 class ReviewReturnTarget(StrEnum):
@@ -135,35 +119,6 @@ def _build_positions_and_labels(
         positions.append(nxt)
         cur = nxt
     return (positions, labels)
-
-
-def _format_offline_free_question_response(
-    item: MoveReviewItem | None,
-    question_text: str,
-) -> str:
-    """自由質問時のオフライン検証済み事実フォールバック応答を返す."""
-    if item is None:
-        return (
-            "この手数は診断対象外か、解析データ待ちです。"
-            "見直したい手チップ（? / ?? / !）や解析済みの手を選んで質問できます。"
-        )
-    if not item.analysis_available:
-        return "この局面はエンジン解析データを取得できなかったため、詳細を案内できません。"
-    lowered = question_text.strip()
-    if any(kw in lowered for kw in ("続き", "その後", "実戦")):
-        return build_review_question_response(item, ReviewQuestionKind.ACTUAL_CONTINUATION)
-    if any(kw in lowered for kw in ("代案", "おすすめ", "推奨", "最善", "狙い")):
-        return build_review_question_response(item, ReviewQuestionKind.RECOMMENDED_AIM)
-    if any(kw in lowered for kw in ("他", "候補", "別")):
-        return build_review_question_response(item, ReviewQuestionKind.OTHER_CANDIDATES)
-    rec = item.recommended_move_ja or "記録なし"
-    diff = format_score_diff_ja(item)
-    return (
-        f"{item.move_index}手目 {item.played_move_ja}（{item.verdict.display_ja} / {diff}）。"
-        f"推奨手は「{rec}」です。"
-        + (f" 読み筋: {' → '.join(item.recommended_pv_ja)}。" if item.recommended_pv_ja else "")
-        + "（オフライン定型応答）"
-    )
 
 
 def _resolve_comparison_arrows(
@@ -234,15 +189,9 @@ class ReviewView(QWidget):
         self._owns_analyzer = owns_analyzer
         self._question_sender = question_sender
         self._is_agent_connected = is_agent_connected or (lambda: False)
-        self._font_size: ChatFontSize = ChatFontSize.from_value(initial_font_size)
-        self._persona: AgentPersona = (
-            initial_persona if initial_persona is not None else get_default_persona()
-        )
-        self._advisor_locked = False
-        self._asset_loader: PersonaAssetLoader = (
-            asset_loader if asset_loader is not None else PersonaAssetLoader()
-        )
-        self._current_expression: PersonaExpression = PersonaExpression.NORMAL
+        self._initial_persona = initial_persona
+        self._initial_font_size = initial_font_size
+        self._asset_loader = asset_loader
 
         # 状態
         self._return_target = ReviewReturnTarget.HOME
@@ -262,8 +211,6 @@ class ReviewView(QWidget):
         self._review_result: GameReviewResult | None = None
         self._items_by_move_index: dict[int, MoveReviewItem] = {}
         self._active_generation: int | None = None
-        self._verdict_chip_filter: str = _CHIP_FILTER_ALL
-        self._verdict_chip_buttons: list[tuple[int, QPushButton]] = []
         self._active_summary_dialog: ReviewSummaryDialog | None = None
         self._pending_question_request_id: str | None = None
         self._pending_question_item: MoveReviewItem | None = None
@@ -352,98 +299,20 @@ class ReviewView(QWidget):
         root.addWidget(header)
 
         # ===== 上部ツールバー（見直したい手チップ + 解析進捗バー） =====
-        self.toolbar = QFrame(self)
-        self.toolbar.setProperty("panelRole", "reviewToolbar")
-        toolbar_layout = QVBoxLayout(self.toolbar)
-        toolbar_layout.setContentsMargins(14, 6, 14, 6)
-        toolbar_layout.setSpacing(5)
-
-        chips_row = QHBoxLayout()
-        chips_row.setContentsMargins(0, 0, 0, 0)
-        chips_row.setSpacing(6)
-
-        chips_caption = QLabel("見直したい手", self.toolbar)
-        chips_caption.setProperty("labelRole", "cardCaption")
-        chips_row.addWidget(chips_caption)
-
-        self.verdict_filter_buttons: dict[str, QPushButton] = {}
-        for fkey, flabel in (
-            (_CHIP_FILTER_ALL, "すべて (0)"),
-            (MoveReviewVerdict.BLUNDER.value, "?? (0)"),
-            (MoveReviewVerdict.QUESTION.value, "? (0)"),
-            (MoveReviewVerdict.GOOD.value, "! (0)"),
-        ):
-            fbtn = QPushButton(flabel, self.toolbar)
-            fbtn.setProperty("btnRole", "reviewFilterTab")
-            fbtn.setProperty("selected", "true" if fkey == _CHIP_FILTER_ALL else "false")
-            fbtn.setCursor(Qt.CursorShape.PointingHandCursor)
-            fbtn.clicked.connect(
-                lambda _checked=False, target=fkey: self.set_verdict_chip_filter(target)
-            )
-            chips_row.addWidget(fbtn)
-            self.verdict_filter_buttons[fkey] = fbtn
-
-        self.chips_scroll_left_button = QPushButton("‹", self.toolbar)
-        self.chips_scroll_left_button.setProperty("btnRole", "reviewScrollNav")
-        self.chips_scroll_left_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chips_scroll_left_button.setToolTip("左へスクロール")
-        self.chips_scroll_left_button.clicked.connect(
-            lambda: self._scroll_chips_by(-_CHIP_SCROLL_STEP_PX)
-        )
-        chips_row.addWidget(self.chips_scroll_left_button)
-
-        self.chips_scroll_area = QScrollArea(self.toolbar)
-        self.chips_scroll_area.setProperty("scrollRole", "reviewChipsScroll")
-        self.chips_scroll_area.setWidgetResizable(True)
-        self.chips_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.chips_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.chips_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.chips_scroll_area.setFixedHeight(32)
-
-        self._chips_strip = QWidget(self.chips_scroll_area)
-        self._chips_container = QHBoxLayout(self._chips_strip)
-        self._chips_container.setContentsMargins(0, 1, 0, 1)
-        self._chips_container.setSpacing(5)
-
-        self.chips_empty_label = QLabel(
-            "解析完了後に ? / ?? / ! の局面を表示します", self._chips_strip
-        )
-        self.chips_empty_label.setProperty("labelRole", "muted")
-        self._chips_container.addWidget(self.chips_empty_label)
-        self._chips_container.addStretch(1)
-
-        self.chips_scroll_area.setWidget(self._chips_strip)
-        chips_row.addWidget(self.chips_scroll_area, 1)
-
-        self.chips_scroll_right_button = QPushButton("›", self.toolbar)
-        self.chips_scroll_right_button.setProperty("btnRole", "reviewScrollNav")
-        self.chips_scroll_right_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chips_scroll_right_button.setToolTip("右へスクロール")
-        self.chips_scroll_right_button.clicked.connect(
-            lambda: self._scroll_chips_by(_CHIP_SCROLL_STEP_PX)
-        )
-        chips_row.addWidget(self.chips_scroll_right_button)
-
-        self.analysis_status_label = QLabel("", self.toolbar)
-        self.analysis_status_label.setProperty("labelRole", "muted")
-        chips_row.addWidget(self.analysis_status_label)
-
-        self.analysis_action_button = QPushButton("再解析", self.toolbar)
-        self.analysis_action_button.setProperty("btnRole", "ghost")
-        self.analysis_action_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.analysis_action_button.setVisible(False)
-        self.analysis_action_button.clicked.connect(self._on_analysis_action_clicked)
-        chips_row.addWidget(self.analysis_action_button)
-        toolbar_layout.addLayout(chips_row)
-
-        self.analysis_progress_bar = QProgressBar(self.toolbar)
-        self.analysis_progress_bar.setProperty("progressRole", "reviewAnalysis")
-        self.analysis_progress_bar.setRange(0, 1)
-        self.analysis_progress_bar.setValue(0)
-        self.analysis_progress_bar.setTextVisible(False)
-        self.analysis_progress_bar.setVisible(False)
-        toolbar_layout.addWidget(self.analysis_progress_bar)
-        root.addWidget(self.toolbar)
+        self._toolbar = ReviewToolbarWidget(self)
+        self._toolbar.chip_clicked.connect(self.go_to_move)
+        self._toolbar.filter_changed.connect(self._on_chip_filter_changed)
+        self._toolbar.analysis_action_clicked.connect(self._on_analysis_action_clicked)
+        self.toolbar = self._toolbar
+        self.verdict_filter_buttons = self._toolbar.verdict_filter_buttons
+        self.chips_scroll_left_button = self._toolbar.chips_scroll_left_button
+        self.chips_scroll_area = self._toolbar.chips_scroll_area
+        self.chips_empty_label = self._toolbar.chips_empty_label
+        self.chips_scroll_right_button = self._toolbar.chips_scroll_right_button
+        self.analysis_status_label = self._toolbar.analysis_status_label
+        self.analysis_action_button = self._toolbar.analysis_action_button
+        self.analysis_progress_bar = self._toolbar.analysis_progress_bar
+        root.addWidget(self._toolbar)
 
         # ===== 本体 2 カラム（左: 盤面＋持ち駒＋再生バー / 右: アドバイス＆棋譜タブ） =====
         body = QWidget(self)
@@ -471,78 +340,23 @@ class ReviewView(QWidget):
         left_col.addWidget(self.bottom_captured_widget)
 
         # 再生バー
-        playback_bar = QFrame(self.board_column)
-        playback_bar.setProperty("panelRole", "reviewPlaybackBar")
-        pb_root = QVBoxLayout(playback_bar)
-        pb_root.setContentsMargins(10, 7, 10, 7)
-        pb_root.setSpacing(5)
-
-        slider_row = QHBoxLayout()
-        slider_row.setContentsMargins(0, 0, 0, 0)
-        slider_row.setSpacing(8)
-        self.move_slider = QSlider(Qt.Orientation.Horizontal, playback_bar)
-        self.move_slider.setRange(0, 0)
-        self.move_slider.valueChanged.connect(self._on_slider_value_changed)
-        slider_row.addWidget(self.move_slider, 1)
-
-        self.move_counter_label = QLabel("0 / 0 手目", playback_bar)
-        self.move_counter_label.setProperty("labelRole", "moveCount")
-        self.move_counter_label.setMinimumWidth(78)
-        self.move_counter_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        slider_row.addWidget(self.move_counter_label)
-        pb_root.addLayout(slider_row)
-
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setContentsMargins(0, 0, 0, 0)
-        ctrl_row.setSpacing(5)
-
-        self.first_button = QPushButton("|<", playback_bar)
-        self.first_button.setProperty("btnRole", "playbackControl")
-        self.first_button.setToolTip("初手（開始局面）へ [Home]")
-        self.first_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.first_button.clicked.connect(lambda: self.go_to_move(0))
-        ctrl_row.addWidget(self.first_button)
-
-        self.prev_button = QPushButton("< 戻る", playback_bar)
-        self.prev_button.setProperty("btnRole", "playbackControl")
-        self.prev_button.setToolTip("1 手戻る [←]")
-        self.prev_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.prev_button.clicked.connect(self.step_backward)
-        ctrl_row.addWidget(self.prev_button)
-
-        self.play_button = QPushButton("▶ 自動再生", playback_bar)
-        self.play_button.setProperty("btnRole", "playbackControl")
-        self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.play_button.clicked.connect(self.toggle_auto_play)
-        ctrl_row.addWidget(self.play_button)
-
-        self.next_button = QPushButton("進む >", playback_bar)
-        self.next_button.setProperty("btnRole", "playbackControl")
-        self.next_button.setToolTip("1 手進む [→]")
-        self.next_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.next_button.clicked.connect(self.step_forward)
-        ctrl_row.addWidget(self.next_button)
-
-        self.last_button = QPushButton(">|", playback_bar)
-        self.last_button.setProperty("btnRole", "playbackControl")
-        self.last_button.setToolTip("最終手へ [End]")
-        self.last_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.last_button.clicked.connect(lambda: self.go_to_move(len(self._moves)))
-        ctrl_row.addWidget(self.last_button)
-
-        ctrl_row.addStretch(1)
-
-        self.flip_button = QPushButton("⇅ 盤面反転", playback_bar)
-        self.flip_button.setProperty("btnRole", "reviewToggle")
-        self.flip_button.setProperty("active", "false")
-        self.flip_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.flip_button.clicked.connect(self.toggle_board_flip)
-        ctrl_row.addWidget(self.flip_button)
-
-        pb_root.addLayout(ctrl_row)
-        left_col.addWidget(playback_bar)
+        self._playback_bar = ReviewPlaybackBar(self.board_column)
+        self._playback_bar.slider_value_changed.connect(self._on_slider_value_changed)
+        self._playback_bar.first_clicked.connect(lambda: self.go_to_move(0))
+        self._playback_bar.prev_clicked.connect(self.step_backward)
+        self._playback_bar.play_toggle_clicked.connect(self.toggle_auto_play)
+        self._playback_bar.next_clicked.connect(self.step_forward)
+        self._playback_bar.last_clicked.connect(lambda: self.go_to_move(len(self._moves)))
+        self._playback_bar.flip_clicked.connect(self.toggle_board_flip)
+        self.move_slider = self._playback_bar.move_slider
+        self.move_counter_label = self._playback_bar.move_counter_label
+        self.first_button = self._playback_bar.first_button
+        self.prev_button = self._playback_bar.prev_button
+        self.play_button = self._playback_bar.play_button
+        self.next_button = self._playback_bar.next_button
+        self.last_button = self._playback_bar.last_button
+        self.flip_button = self._playback_bar.flip_button
+        left_col.addWidget(self._playback_bar)
 
         body_layout.addWidget(self.board_column, 56)
 
@@ -552,243 +366,40 @@ class ReviewView(QWidget):
         self.right_tabs.setMinimumWidth(300)
 
         # --- タブ 1: 💡 アドバイス ---
-        advice_scroll = QScrollArea(self.right_tabs)
-        advice_scroll.setProperty("scrollRole", "reviewSummaryScroll")
-        advice_scroll.setWidgetResizable(True)
-        advice_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        advice_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
-        advice_page = QWidget(advice_scroll)
-        advice_layout = QVBoxLayout(advice_page)
-        advice_layout.setContentsMargins(10, 10, 10, 10)
-        advice_layout.setSpacing(10)
-
-        # 診断カードヘッダー
-        diag_header = QHBoxLayout()
-        diag_header.setSpacing(8)
-        self.diag_move_label = QLabel("開始局面", advice_page)
-        self.diag_move_label.setProperty("labelRole", "sectionTitle")
-        diag_header.addWidget(self.diag_move_label, 1)
-
-        self.diag_verdict_badge = QLabel("待機", advice_page)
-        self.diag_verdict_badge.setProperty("reviewBadge", "natural")
-        diag_header.addWidget(self.diag_verdict_badge)
-        advice_layout.addLayout(diag_header)
-
-        self.diag_diff_label = QLabel("", advice_page)
-        self.diag_diff_label.setProperty("labelRole", "muted")
-        self.diag_diff_label.setWordWrap(True)
-        advice_layout.addWidget(self.diag_diff_label)
-
-        # 実戦手（赤点線） vs おすすめ手（青実線）比較カード
-        compare_row = QHBoxLayout()
-        compare_row.setSpacing(8)
-
-        actual_card = QFrame(advice_page)
-        actual_card.setProperty("panelRole", "reviewCompareActual")
-        actual_layout = QVBoxLayout(actual_card)
-        actual_layout.setContentsMargins(10, 8, 10, 8)
-        actual_layout.setSpacing(3)
-        actual_title = QLabel("実戦手（赤点線）", actual_card)
-        actual_title.setProperty("labelRole", "reviewCompareActualTitle")
-        actual_layout.addWidget(actual_title)
-        self.actual_move_label = QLabel("—", actual_card)
-        self.actual_move_label.setProperty("labelRole", "sectionTitle")
-        self.actual_move_label.setWordWrap(True)
-        actual_layout.addWidget(self.actual_move_label)
-        compare_row.addWidget(actual_card, 1)
-
-        best_card = QFrame(advice_page)
-        best_card.setProperty("panelRole", "reviewCompareBest")
-        best_layout = QVBoxLayout(best_card)
-        best_layout.setContentsMargins(10, 8, 10, 8)
-        best_layout.setSpacing(3)
-        best_title = QLabel("おすすめ手（青実線）", best_card)
-        best_title.setProperty("labelRole", "reviewCompareBestTitle")
-        best_layout.addWidget(best_title)
-        self.recommended_move_label = QLabel("—", best_card)
-        self.recommended_move_label.setProperty("labelRole", "sectionTitle")
-        self.recommended_move_label.setWordWrap(True)
-        best_layout.addWidget(self.recommended_move_label)
-        compare_row.addWidget(best_card, 1)
-        advice_layout.addLayout(compare_row)
-
-        # 案 1: システム「解析メモ」枠（定型解析結果＋読み筋を統合表示し、キャラ吹き出しから分離）
-        self.pv_frame = QFrame(advice_page)
-        self.pv_frame.setProperty("panelRole", "reviewAnalysisNote")
-        pv_layout = QVBoxLayout(self.pv_frame)
-        pv_layout.setContentsMargins(10, 8, 10, 8)
-        pv_layout.setSpacing(6)
-
-        note_header = QHBoxLayout()
-        note_header.setContentsMargins(0, 0, 0, 0)
-        note_header.setSpacing(6)
-        self.analysis_note_caption_label = QLabel("⚙ 解析メモ", self.pv_frame)
-        self.analysis_note_caption_label.setProperty("labelRole", "cardCaption")
-        note_header.addWidget(self.analysis_note_caption_label, 1)
-
-        self.analysis_note_badge = QLabel("", self.pv_frame)
-        self.analysis_note_badge.setProperty("reviewBadge", "natural")
-        self.analysis_note_badge.setVisible(False)
-        note_header.addWidget(self.analysis_note_badge)
-        pv_layout.addLayout(note_header)
-
-        self.analysis_note_label = QLabel("—", self.pv_frame)
-        self.analysis_note_label.setProperty("labelRole", "reviewBubbleBody")
-        self.analysis_note_label.setWordWrap(True)
-        self.analysis_note_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
+        self._advice_panel = ReviewAdvicePanel(
+            is_agent_connected=self._is_agent_connected,
+            initial_persona=self._initial_persona,
+            initial_font_size=self._initial_font_size,
+            asset_loader=self._asset_loader,
+            parent=self.right_tabs,
         )
-        pv_layout.addWidget(self.analysis_note_label)
-
-        note_divider = QFrame(self.pv_frame)
-        note_divider.setProperty("panelRole", "reviewNoteDivider")
-        pv_layout.addWidget(note_divider)
-
-        self.pv_detail_label = QLabel("—", self.pv_frame)
-        self.pv_detail_label.setProperty("labelRole", "muted")
-        self.pv_detail_label.setWordWrap(True)
-        pv_layout.addWidget(self.pv_detail_label)
-        advice_layout.addWidget(self.pv_frame)
-
-        # キャラアバター＋表情連動吹き出し（案 A・読み上げなし）
-        advisor_row = QHBoxLayout()
-        advisor_row.setContentsMargins(0, 0, 0, 0)
-        advisor_row.setSpacing(10)
-
-        avatar_col = QVBoxLayout()
-        avatar_col.setContentsMargins(0, 2, 0, 0)
-        avatar_col.setSpacing(3)
-        avatar_col.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-
-        self.advisor_avatar_label = QLabel(advice_page)
-        self.advisor_avatar_label.setFixedSize(_ADVISOR_AVATAR_DIAMETER, _ADVISOR_AVATAR_DIAMETER)
-        self.advisor_avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.advisor_avatar_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.advisor_avatar_label.setToolTip("クリックしてキャラクター説明を表示")
-        self.advisor_avatar_label.setAccessibleName("キャラクター説明を開く")
-        self.advisor_avatar_label.installEventFilter(self)
-        avatar_col.addWidget(self.advisor_avatar_label, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self.advisor_expr_tag = QLabel("", advice_page)
-        self.advisor_expr_tag.setProperty("labelRole", "reviewExprTag")
-        self.advisor_expr_tag.setProperty("expression", PersonaExpression.NORMAL.value)
-        self.advisor_expr_tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.advisor_expr_tag.setVisible(False)
-        avatar_col.addWidget(self.advisor_expr_tag, 0, Qt.AlignmentFlag.AlignHCenter)
-        advisor_row.addLayout(avatar_col, 0)
-
-        bubble_col = QVBoxLayout()
-        bubble_col.setContentsMargins(0, 0, 0, 0)
-        bubble_col.setSpacing(4)
-
-        advisor_header_row = QHBoxLayout()
-        advisor_header_row.setContentsMargins(0, 0, 0, 0)
-        advisor_header_row.setSpacing(6)
-        self.advisor_name_label = QLabel(self._persona.display_name, advice_page)
-        self.advisor_name_label.setProperty("labelRole", "sectionTitle")
-        self.advisor_name_label.setTextFormat(Qt.TextFormat.PlainText)
-        advisor_header_row.addWidget(self.advisor_name_label)
-
-        self.advisor_mcp_badge = QLabel("MCP 会話可", advice_page)
-        self.advisor_mcp_badge.setProperty("badgeRole", "latestMatch")
-        self.advisor_mcp_badge.setVisible(False)
-        advisor_header_row.addWidget(self.advisor_mcp_badge)
-        advisor_header_row.addStretch(1)
-        bubble_col.addLayout(advisor_header_row)
-
-        self.commentary_card = QFrame(advice_page)
-        self.commentary_card.setProperty("panelRole", "reviewSpeechBubble")
-        self.commentary_card.setProperty("bubbleState", "offline")
-        comm_layout = QVBoxLayout(self.commentary_card)
-        comm_layout.setContentsMargins(12, 9, 12, 9)
-        comm_layout.setSpacing(4)
-        self.commentary_caption_label = QLabel("アドバイザー会話", self.commentary_card)
-        self.commentary_caption_label.setProperty("labelRole", "cardCaption")
-        comm_layout.addWidget(self.commentary_caption_label)
-        self.commentary_label = QLabel("", self.commentary_card)
-        self.commentary_label.setProperty("labelRole", "reviewBubbleBody")
-        self.commentary_label.setWordWrap(True)
-        self.commentary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        comm_layout.addWidget(self.commentary_label)
-        bubble_col.addWidget(self.commentary_card)
-
-        advisor_row.addLayout(bubble_col, 1)
-        advice_layout.addLayout(advisor_row)
-        self._refresh_advisor_persona_ui()
-
-        # 質問チップ 3 種 + 文字サイズ切替（チャット設定と双方向同期）
-        q_header_row = QHBoxLayout()
-        q_header_row.setContentsMargins(0, 0, 0, 0)
-        q_header_row.setSpacing(6)
-        q_chips_caption = QLabel("この局面について質問", advice_page)
-        q_chips_caption.setProperty("labelRole", "cardCaption")
-        q_header_row.addWidget(q_chips_caption)
-        q_header_row.addStretch(1)
-
-        font_caption = QLabel("文字", advice_page)
-        font_caption.setProperty("labelRole", "cardCaption")
-        q_header_row.addWidget(font_caption)
-
-        self.font_size_segment = QFrame(advice_page)
-        self.font_size_segment.setProperty("panelRole", "fontSizeSegment")
-        font_seg_layout = QHBoxLayout(self.font_size_segment)
-        font_seg_layout.setContentsMargins(2, 2, 2, 2)
-        font_seg_layout.setSpacing(2)
-        self.font_size_buttons: dict[ChatFontSize, QPushButton] = {}
-        for size_option in ChatFontSize:
-            fbtn = QPushButton(size_option.label, self.font_size_segment)
-            fbtn.setProperty("btnRole", "fontSizeOption")
-            fbtn.setProperty("selected", "true" if size_option is self._font_size else "false")
-            fbtn.setCursor(Qt.CursorShape.PointingHandCursor)
-            fbtn.setToolTip(f"文字サイズ: {size_option.label} ({size_option.body_px}px)")
-            fbtn.clicked.connect(
-                lambda _checked=False, target=size_option: self.set_chat_font_size(target)
-            )
-            font_seg_layout.addWidget(fbtn)
-            self.font_size_buttons[size_option] = fbtn
-        q_header_row.addWidget(self.font_size_segment)
-        advice_layout.addLayout(q_header_row)
-
-        q_chips_row = QHBoxLayout()
-        q_chips_row.setContentsMargins(0, 0, 0, 0)
-        q_chips_row.setSpacing(6)
-        self.question_chip_buttons: dict[ReviewQuestionKind, QPushButton] = {}
-        for kind in (
-            ReviewQuestionKind.ACTUAL_CONTINUATION,
-            ReviewQuestionKind.RECOMMENDED_AIM,
-            ReviewQuestionKind.OTHER_CANDIDATES,
-        ):
-            btn = QPushButton(kind.label_ja, advice_page)
-            btn.setProperty("btnRole", "reviewQuestionChip")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, k=kind: self.ask_question_chip(k))
-            q_chips_row.addWidget(btn)
-            self.question_chip_buttons[kind] = btn
-        q_chips_row.addStretch(1)
-        advice_layout.addLayout(q_chips_row)
-
-        # 自由質問欄
-        ask_row = QHBoxLayout()
-        ask_row.setContentsMargins(0, 0, 0, 0)
-        ask_row.setSpacing(6)
-        self.question_input = QLineEdit(advice_page)
-        self.question_input.setProperty("inputRole", "reviewQuestion")
-        self.question_input.setPlaceholderText("この手について自由に質問…")
-        self.question_input.returnPressed.connect(self._on_submit_free_question)
-        ask_row.addWidget(self.question_input, 1)
-
-        self.ask_button = QPushButton("質問する", advice_page)
-        self.ask_button.setProperty("btnRole", "primary")
-        self.ask_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ask_button.clicked.connect(self._on_submit_free_question)
-        ask_row.addWidget(self.ask_button)
-        advice_layout.addLayout(ask_row)
-        self._apply_chat_font_size_to_widgets()
-
-        advice_layout.addStretch(1)
-        advice_scroll.setWidget(advice_page)
-        self.right_tabs.addTab(advice_scroll, "💡 アドバイス")
+        self._advice_panel.persona_icon_clicked.connect(self.persona_icon_clicked.emit)
+        self._advice_panel.font_size_changed.connect(self.font_size_changed.emit)
+        self._advice_panel.question_chip_clicked.connect(self.ask_question_chip)
+        self._advice_panel.free_question_submitted.connect(self._on_submit_free_question)
+        self.diag_move_label = self._advice_panel.diag_move_label
+        self.diag_verdict_badge = self._advice_panel.diag_verdict_badge
+        self.diag_diff_label = self._advice_panel.diag_diff_label
+        self.actual_move_label = self._advice_panel.actual_move_label
+        self.recommended_move_label = self._advice_panel.recommended_move_label
+        self.pv_frame = self._advice_panel.pv_frame
+        self.analysis_note_caption_label = self._advice_panel.analysis_note_caption_label
+        self.analysis_note_badge = self._advice_panel.analysis_note_badge
+        self.analysis_note_label = self._advice_panel.analysis_note_label
+        self.pv_detail_label = self._advice_panel.pv_detail_label
+        self.advisor_avatar_label = self._advice_panel.advisor_avatar_label
+        self.advisor_expr_tag = self._advice_panel.advisor_expr_tag
+        self.advisor_name_label = self._advice_panel.advisor_name_label
+        self.advisor_mcp_badge = self._advice_panel.advisor_mcp_badge
+        self.commentary_card = self._advice_panel.commentary_card
+        self.commentary_caption_label = self._advice_panel.commentary_caption_label
+        self.commentary_label = self._advice_panel.commentary_label
+        self.font_size_segment = self._advice_panel.font_size_segment
+        self.font_size_buttons = self._advice_panel.font_size_buttons
+        self.question_chip_buttons = self._advice_panel.question_chip_buttons
+        self.question_input = self._advice_panel.question_input
+        self.ask_button = self._advice_panel.ask_button
+        self.right_tabs.addTab(self._advice_panel, "💡 アドバイス")
 
         # --- タブ 2: 📋 棋譜 ---
         self.move_list_widget = QListWidget(self.right_tabs)
@@ -858,7 +469,12 @@ class ReviewView(QWidget):
     @property
     def verdict_chip_buttons(self) -> tuple[tuple[int, QPushButton], ...]:
         """現在表示中の見直したい手チップ一覧 `(move_index, button)` を返す."""
-        return tuple(self._verdict_chip_buttons)
+        return self._toolbar.verdict_chip_buttons
+
+    @property
+    def verdict_chip_filter(self) -> str:
+        """現在の見直したい手チップ種別フィルタを返す."""
+        return self._toolbar.verdict_chip_filter
 
     @property
     def active_summary_dialog(self) -> ReviewSummaryDialog | None:
@@ -866,6 +482,26 @@ class ReviewView(QWidget):
         if self._active_summary_dialog is not None and self._active_summary_dialog.isVisible():
             return self._active_summary_dialog
         return None
+
+    @property
+    def chat_font_size(self) -> ChatFontSize:
+        """現在の回答・質問欄の文字サイズプリセットを返す."""
+        return self._advice_panel.chat_font_size
+
+    @property
+    def advisor_persona(self) -> AgentPersona:
+        """現在アドバイス欄に表示中のキャラクターを返す."""
+        return self._advice_panel.advisor_persona
+
+    @property
+    def advisor_expression(self) -> PersonaExpression:
+        """現在のアドバイスキャラ表情を返す."""
+        return self._advice_panel.advisor_expression
+
+    @property
+    def is_advisor_locked(self) -> bool:
+        """振り返りセッション中にアドバイザーが固定されていれば True を返す."""
+        return self._advice_panel.is_advisor_locked
 
     # ===== 読み込み・解析連携 =====
     def set_return_target(self, target: ReviewReturnTarget) -> None:
@@ -913,13 +549,8 @@ class ReviewView(QWidget):
         self.title_label.setText(self._match_title)
         self.source_badge.setVisible(self._is_external_kif)
         self.perspective_label.setText(f"視点: {target_turn.display_ja}")
-        self.flip_button.setProperty("active", "true" if self._flipped else "false")
-        refresh_widget_style(self.flip_button)
-
-        self.move_slider.blockSignals(True)
-        self.move_slider.setRange(0, len(self._moves))
-        self.move_slider.setValue(0)
-        self.move_slider.blockSignals(False)
+        self._playback_bar.set_flipped(self._flipped)
+        self._playback_bar.set_range(len(self._moves))
 
         self._rebuild_move_list()
         self._rebuild_verdict_chips()
@@ -953,12 +584,10 @@ class ReviewView(QWidget):
         if auto_analyze and self._review_analyzer is not None and self._moves:
             self._start_async_analysis()
         else:
-            self.analysis_progress_bar.setVisible(False)
-            self.analysis_status_label.setText("解析データなし" if not self._moves else "")
-            self.analysis_action_button.setVisible(
-                bool(self._review_analyzer is not None and self._moves)
+            self._toolbar.set_analysis_idle(
+                has_moves=bool(self._moves),
+                can_analyze=bool(self._review_analyzer is not None and self._moves),
             )
-            self.analysis_action_button.setText("解析する")
 
     def _start_async_analysis(self) -> None:
         if self._review_analyzer is None or not self._moves:
@@ -966,14 +595,7 @@ class ReviewView(QWidget):
         total_target_steps = sum(
             1 for idx in range(len(self._moves)) if self._positions[idx].turn is self._target_turn
         )
-        self.analysis_progress_bar.setRange(0, max(1, total_target_steps))
-        self.analysis_progress_bar.setValue(0)
-        self.analysis_progress_bar.setVisible(True)
-        self.analysis_status_label.setText(
-            f"解析中 0 / {total_target_steps} 手…（途中閲覧できます）"
-        )
-        self.analysis_action_button.setText("中断")
-        self.analysis_action_button.setVisible(True)
+        self._toolbar.set_analysis_running(total_target_steps)
 
         gen = self._review_analyzer.start_analysis(
             self._moves,
@@ -989,11 +611,7 @@ class ReviewView(QWidget):
             return
         if self._active_generation is None or payload.generation != self._active_generation:
             return
-        self.analysis_progress_bar.setRange(0, max(1, payload.total_steps))
-        self.analysis_progress_bar.setValue(payload.completed_steps)
-        self.analysis_status_label.setText(
-            f"解析中 {payload.completed_steps} / {payload.total_steps} 手…（途中閲覧できます）"
-        )
+        self._toolbar.update_analysis_progress(payload)
         self._review_result = payload.partial_result
         self._items_by_move_index = {it.move_index: it for it in payload.partial_result.items}
         self._rebuild_move_list()
@@ -1028,18 +646,10 @@ class ReviewView(QWidget):
         """解析結果（キャッシュ／完了／テスト注入）を画面全体へ即時反映する."""
         self._review_result = result
         self._items_by_move_index = {item.move_index: item for item in result.items}
-        self.analysis_progress_bar.setVisible(False)
-        if result.cancelled:
-            self.analysis_status_label.setText("解析を中断しました")
-        elif from_cache:
-            self.analysis_status_label.setText("解析済み（キャッシュ読込）")
-        elif result.error_count > 0:
-            self.analysis_status_label.setText(f"解析完了（一部未取得 {result.error_count} 件）")
-        else:
-            self.analysis_status_label.setText("解析完了")
-        self.analysis_action_button.setText("再解析")
-        self.analysis_action_button.setVisible(
-            bool(self._review_analyzer is not None and self._moves)
+        self._toolbar.set_analysis_complete(
+            result,
+            from_cache=from_cache,
+            can_reanalyze=bool(self._review_analyzer is not None and self._moves),
         )
         self._rebuild_move_list()
         self._rebuild_verdict_chips()
@@ -1048,9 +658,7 @@ class ReviewView(QWidget):
     def _on_analysis_action_clicked(self) -> None:
         if self._active_generation is not None:
             self.cancel_analysis()
-            self.analysis_progress_bar.setVisible(False)
-            self.analysis_status_label.setText("解析を中断しました")
-            self.analysis_action_button.setText("再解析")
+            self._toolbar.set_analysis_cancelled()
             return
         self._start_async_analysis()
 
@@ -1088,13 +696,13 @@ class ReviewView(QWidget):
         if not self._moves:
             return
         self._auto_play_timer.start()
-        self.play_button.setText("⏸ 停止")
+        self._playback_bar.set_auto_playing(True)
 
     def stop_auto_play(self) -> None:
         """自動再生タイマーを停止する."""
         if self._auto_play_timer.isActive():
             self._auto_play_timer.stop()
-        self.play_button.setText("▶ 自動再生")
+        self._playback_bar.set_auto_playing(False)
 
     def _on_auto_play_tick(self) -> None:
         if self._current_index >= len(self._moves):
@@ -1107,8 +715,7 @@ class ReviewView(QWidget):
     def toggle_board_flip(self) -> None:
         """盤面および上下持ち駒の視点反転を切り替える."""
         self._flipped = not self._flipped
-        self.flip_button.setProperty("active", "true" if self._flipped else "false")
-        refresh_widget_style(self.flip_button)
+        self._playback_bar.set_flipped(self._flipped)
         self._sync_board_and_captured()
 
     def toggle_compare_arrows(self) -> None:
@@ -1152,17 +759,7 @@ class ReviewView(QWidget):
         )
 
     def _sync_ui_for_current_index(self) -> None:
-        total = len(self._moves)
-        self.move_counter_label.setText(f"{self._current_index} / {total} 手目")
-        self.first_button.setEnabled(self._current_index > 0)
-        self.prev_button.setEnabled(self._current_index > 0)
-        self.next_button.setEnabled(self._current_index < total)
-        self.last_button.setEnabled(self._current_index < total)
-        self.play_button.setEnabled(total > 0)
-
-        self.move_slider.blockSignals(True)
-        self.move_slider.setValue(self._current_index)
-        self.move_slider.blockSignals(False)
+        self._playback_bar.sync_index(self._current_index, len(self._moves))
 
         if 0 <= self._current_index < self.move_list_widget.count():
             self.move_list_widget.blockSignals(True)
@@ -1171,7 +768,7 @@ class ReviewView(QWidget):
 
         self._sync_board_and_captured()
         self._sync_advice_and_arrows()
-        self._highlight_active_verdict_chip()
+        self._toolbar.highlight_active_chip(self._current_index)
 
     def _sync_advice_and_arrows(self) -> None:
         item = self._items_by_move_index.get(self._current_index)
@@ -1196,203 +793,34 @@ class ReviewView(QWidget):
             )
 
         if self._current_index == 0:
-            self.diag_move_label.setText("開始局面（平手）")
-            self._set_verdict_badge("・ 開始", "natural")
-            self.diag_diff_label.setText(
-                "再生バー・←/→ キー・棋譜タブ・見直したい手チップで局面を移動できます。"
-            )
-            self.actual_move_label.setText("—")
-            self.recommended_move_label.setText("—")
-            self._set_analysis_note(
-                caption="⚙ 解析メモ",
-                badge_text="",
-                note_text=(
-                    "見直したい手チップ（? / ?? / !）を選ぶと、実戦手とおすすめ手を比較できます。"
-                ),
-                pv_text="—",
-            )
-            self._set_advisor_expression(PersonaExpression.NORMAL)
-            self._set_advisor_bubble_placeholder()
-            self._set_question_controls_enabled(False)
+            self._advice_panel.show_initial_position()
             self._emit_review_context(None)
             return
 
         label = self._move_labels[self._current_index]
-        self.diag_move_label.setText(label)
         if item is None:
-            self._set_verdict_badge("・ 参考", "natural")
-            self.diag_diff_label.setText(
-                "解析対象外の手番、または解析待ちの局面です。"
-                if self._moves
-                else "手数がありません。"
+            self._advice_panel.show_unanalyzed_move(
+                move_label=label,
+                target_turn=self._target_turn,
+                has_moves=bool(self._moves),
             )
-            move_text = self._move_labels[self._current_index].split(" ", 2)[-1]
-            self.actual_move_label.setText(move_text)
-            self.recommended_move_label.setText("—")
-            self._set_analysis_note(
-                caption="⚙ 解析メモ",
-                badge_text="参考",
-                note_text=(
-                    f"現在の視点は「{self._target_turn.display_ja}」です。"
-                    "視点側の手を選ぶと詳細診断と質問チップを利用できます。"
-                ),
-                pv_text="—",
-            )
-            self._set_advisor_expression(PersonaExpression.NORMAL)
-            self._set_advisor_bubble_placeholder()
-            self._set_question_controls_enabled(False)
             self._emit_review_context(None)
             return
 
-        mark, v_label, badge_key = verdict_badge_info(item.verdict)
-        self._set_verdict_badge(f"{mark} {v_label}", badge_key)
-        self.diag_diff_label.setText(format_score_diff_ja(item))
-        self.actual_move_label.setText(item.played_move_ja)
-        self.recommended_move_label.setText(item.recommended_move_ja or "—")
-
-        pv_lines: list[str] = []
-        if item.recommended_pv_ja:
-            pv_lines.append(f"おすすめ筋: {' → '.join(item.recommended_pv_ja)}")
-        if item.actual_pv_ja:
-            pv_lines.append(f"実戦の続き: {' → '.join(item.actual_pv_ja)}")
-        pv_text = "\n".join(pv_lines) if pv_lines else "読み筋データなし"
-
-        matched = (
-            item.analysis_available
-            and item.recommended_move_usi is not None
-            and item.played_move_usi == item.recommended_move_usi
+        self._advice_panel.show_review_item(
+            move_label=label,
+            item=item,
+            preserve_waiting_bubble=self._pending_question_request_id is not None,
         )
-        note_badge = "推奨手と一致" if matched else (v_label if item.analysis_available else "")
-        note_text = item.summary_ja or item.offline_commentary_ja
-        if not item.analysis_available:
-            note_text = item.offline_commentary_ja or "解析データを取得できませんでした。"
-        self._set_analysis_note(
-            caption="⚙ 解析メモ",
-            badge_text=note_badge,
-            note_text=note_text,
-            pv_text=pv_text,
-        )
-
-        expr, _tag = _VERDICT_EXPRESSION_MAP.get(item.verdict, (PersonaExpression.NORMAL, ""))
-        if self._pending_question_request_id is None:
-            self._set_advisor_expression(expr)
-            self._set_advisor_bubble_placeholder()
-        self._refresh_advisor_mcp_badge()
-        self._set_question_controls_enabled(True)
         self._emit_review_context(item)
-
-    def _set_analysis_note(
-        self,
-        *,
-        caption: str,
-        badge_text: str,
-        note_text: str,
-        pv_text: str | None = None,
-    ) -> None:
-        self.analysis_note_caption_label.setText(caption)
-        self.analysis_note_badge.setText(badge_text)
-        self.analysis_note_badge.setVisible(bool(badge_text))
-        self.analysis_note_label.setText(note_text)
-        if pv_text is not None:
-            self.pv_detail_label.setText(pv_text)
-
-    @property
-    def chat_font_size(self) -> ChatFontSize:
-        """現在の回答・質問欄の文字サイズプリセットを返す."""
-        return self._font_size
 
     def set_chat_font_size(self, size: ChatFontSize | str) -> None:
         """回答吹き出し・解析メモ・質問入力欄の文字サイズを切り替える."""
-        resolved = ChatFontSize.from_value(size)
-        changed = resolved is not self._font_size
-        self._font_size = resolved
-        for option, btn in self.font_size_buttons.items():
-            btn.setProperty("selected", "true" if option is resolved else "false")
-            refresh_widget_style(btn)
-        self._apply_chat_font_size_to_widgets()
-        if changed:
-            self.font_size_changed.emit(resolved.value)
-
-    def _apply_chat_font_size_to_widgets(self) -> None:
-        body_px = self._font_size.body_px
-        meta_px = self._font_size.meta_px
-        for widget in (self.commentary_label, self.analysis_note_label, self.question_input):
-            font = QFont(widget.font())
-            font.setPixelSize(body_px)
-            widget.setFont(font)
-            widget.updateGeometry()
-        for meta_widget in (
-            self.commentary_caption_label,
-            self.analysis_note_caption_label,
-            self.pv_detail_label,
-        ):
-            mfont = QFont(meta_widget.font())
-            mfont.setPixelSize(meta_px)
-            meta_widget.setFont(mfont)
-            meta_widget.updateGeometry()
-        self.question_input.setMinimumHeight(max(30, body_px + 16))
-        self.updateGeometry()
-
-    def _set_bubble_state(self, state: str) -> None:
-        self.commentary_card.setProperty("bubbleState", state)
-        refresh_widget_style(self.commentary_card)
-        refresh_widget_style(self.commentary_label)
-        # polish() が QLabel のピクセルフォント指定を既定サイズへリセットするのを防ぐ
-        body_font = QFont(self.commentary_label.font())
-        body_font.setPixelSize(self._font_size.body_px)
-        self.commentary_label.setFont(body_font)
-        meta_font = QFont(self.commentary_caption_label.font())
-        meta_font.setPixelSize(self._font_size.meta_px)
-        self.commentary_caption_label.setFont(meta_font)
-
-    def _set_advisor_bubble_placeholder(self) -> None:
-        if self._is_agent_connected():
-            self.commentary_caption_label.setText(f"{self._persona.display_name}（待機中）")
-            self.commentary_label.setText(
-                "気になる手があれば、下のボタンや入力欄から気軽に聞いてくださいね。"
-            )
-            self._set_bubble_state("idle")
-        else:
-            self.commentary_caption_label.setText("アドバイザー会話（オフライン）")
-            self.commentary_label.setText(
-                f"MCP 接続すると、この局面について{self._persona.display_name}と直接会話できます。"
-            )
-            self._set_bubble_state("offline")
-
-    def _set_verdict_badge(self, text: str, badge_key: str) -> None:
-        self.diag_verdict_badge.setText(text)
-        self.diag_verdict_badge.setProperty("reviewBadge", badge_key)
-        refresh_widget_style(self.diag_verdict_badge)
-
-    def _set_question_controls_enabled(self, enabled: bool) -> None:
-        for btn in self.question_chip_buttons.values():
-            btn.setEnabled(enabled)
-        self.question_input.setEnabled(enabled)
-        self.ask_button.setEnabled(enabled)
-
-    @property
-    def advisor_persona(self) -> AgentPersona:
-        """現在アドバイス欄に表示中のキャラクターを返す."""
-        return self._persona
-
-    @property
-    def advisor_expression(self) -> PersonaExpression:
-        """現在のアドバイスキャラ表情を返す."""
-        return self._current_expression
-
-    @property
-    def verdict_chip_filter(self) -> str:
-        """現在の見直したい手チップ種別フィルタを返す."""
-        return self._verdict_chip_filter
-
-    @property
-    def is_advisor_locked(self) -> bool:
-        """振り返りセッション中にアドバイザーが固定されていれば True を返す."""
-        return self._advisor_locked
+        self._advice_panel.set_chat_font_size(size)
 
     def unlock_advisor(self) -> None:
         """振り返り離脱時にアドバイザー固定を解除する."""
-        self._advisor_locked = False
+        self._advice_panel.unlock_advisor()
 
     def set_persona(self, persona: AgentPersona, *, locked: bool = False) -> None:
         """振り返りアドバイス欄のキャラクター表示を設定する.
@@ -1400,55 +828,24 @@ class ReviewView(QWidget):
         振り返り開始モーダル（案 B）で確定時は `locked=True` を渡し、
         セッション中は対局側ペルソナ同期による上書きを防ぐ。
         """
-        if not locked and self._advisor_locked:
-            return
-        self._persona = persona
-        if locked:
-            self._advisor_locked = True
+        updated = self._advice_panel.set_persona(persona, locked=locked)
+        if updated and locked:
             self._clear_pending_question()
-        self._refresh_advisor_persona_ui()
 
     def set_verdict_chip_filter(self, filter_key: str) -> None:
         """見直したい手チップの種別フィルタを切り替えて横スクロール一覧を再構築する."""
-        valid = {
-            _CHIP_FILTER_ALL,
-            MoveReviewVerdict.BLUNDER.value,
-            MoveReviewVerdict.QUESTION.value,
-            MoveReviewVerdict.GOOD.value,
-        }
-        self._verdict_chip_filter = filter_key if filter_key in valid else _CHIP_FILTER_ALL
-        for key, btn in self.verdict_filter_buttons.items():
-            btn.setProperty("selected", "true" if key == self._verdict_chip_filter else "false")
-            refresh_widget_style(btn)
+        self._toolbar.set_filter(filter_key)
         self._rebuild_verdict_chips()
 
-    def _scroll_chips_by(self, delta_px: int) -> None:
-        sb = self.chips_scroll_area.horizontalScrollBar()
-        sb.setValue(max(0, min(sb.maximum(), sb.value() + delta_px)))
+    def _on_chip_filter_changed(self, _filter_key: str) -> None:
+        self._rebuild_verdict_chips()
 
-    def _refresh_advisor_mcp_badge(self) -> None:
-        self.advisor_mcp_badge.setVisible(bool(self._is_agent_connected()))
-
-    def _refresh_advisor_persona_ui(self) -> None:
-        self.advisor_name_label.setText(self._persona.display_name)
-        pixmap = self._asset_loader.load_avatar_pixmap(
-            self._persona,
-            diameter=_ADVISOR_AVATAR_DIAMETER,
-            expression=self._current_expression,
+    def _rebuild_verdict_chips(self) -> None:
+        self._toolbar.rebuild_chips(
+            self._items_by_move_index,
+            review_result=self._review_result,
+            current_index=self._current_index,
         )
-        self.advisor_avatar_label.setPixmap(pixmap)
-        tag_text = _EXPRESSION_TAG_LABELS.get(self._current_expression, "")
-        self.advisor_expr_tag.setText(tag_text)
-        self.advisor_expr_tag.setProperty("expression", self._current_expression.value)
-        self.advisor_expr_tag.setVisible(bool(tag_text))
-        refresh_widget_style(self.advisor_expr_tag)
-        self._refresh_advisor_mcp_badge()
-        if self.commentary_card.property("bubbleState") in ("offline", "idle"):
-            self._set_advisor_bubble_placeholder()
-
-    def _set_advisor_expression(self, expression: PersonaExpression) -> None:
-        self._current_expression = expression
-        self._refresh_advisor_persona_ui()
 
     def _emit_review_context(self, item: MoveReviewItem | None) -> None:
         if self._current_index == 0:
@@ -1472,78 +869,6 @@ class ReviewView(QWidget):
                 "fact": item.to_mcp_fact_payload() if item is not None else None,
             }
         self.context_changed.emit(payload)
-
-    def _clear_verdict_chips(self) -> None:
-        for _idx, btn in self._verdict_chip_buttons:
-            self._chips_container.removeWidget(btn)
-            btn.setParent(None)
-            btn.deleteLater()
-        self._verdict_chip_buttons.clear()
-
-    def _rebuild_verdict_chips(self) -> None:
-        self._clear_verdict_chips()
-        all_important = [
-            it
-            for it in sorted(self._items_by_move_index.values(), key=lambda x: x.move_index)
-            if it.analysis_available
-            and it.verdict
-            in (MoveReviewVerdict.BLUNDER, MoveReviewVerdict.QUESTION, MoveReviewVerdict.GOOD)
-        ]
-        blunder_count = sum(1 for it in all_important if it.verdict is MoveReviewVerdict.BLUNDER)
-        question_count = sum(1 for it in all_important if it.verdict is MoveReviewVerdict.QUESTION)
-        good_count = sum(1 for it in all_important if it.verdict is MoveReviewVerdict.GOOD)
-
-        self.verdict_filter_buttons[_CHIP_FILTER_ALL].setText(f"すべて ({len(all_important)})")
-        self.verdict_filter_buttons[MoveReviewVerdict.BLUNDER.value].setText(
-            f"?? ({blunder_count})"
-        )
-        self.verdict_filter_buttons[MoveReviewVerdict.QUESTION.value].setText(
-            f"? ({question_count})"
-        )
-        self.verdict_filter_buttons[MoveReviewVerdict.GOOD.value].setText(f"! ({good_count})")
-
-        if self._verdict_chip_filter == _CHIP_FILTER_ALL:
-            visible_items = all_important
-        else:
-            visible_items = [
-                it for it in all_important if it.verdict.value == self._verdict_chip_filter
-            ]
-
-        if not visible_items:
-            if not all_important:
-                self.chips_empty_label.setText(
-                    "見直したい手はまだありません"
-                    if self._review_result is not None and self._review_result.completed
-                    else "解析完了後に ? / ?? / ! の局面を表示します"
-                )
-            else:
-                self.chips_empty_label.setText("選択した種別の手はありません")
-            self.chips_empty_label.setVisible(True)
-            return
-
-        self.chips_empty_label.setVisible(False)
-        for insert_idx, item in enumerate(visible_items):
-            mark, _label, _badge_key = verdict_badge_info(item.verdict)
-            btn = QPushButton(f"{mark} {item.move_index}手", self._chips_strip)
-            btn.setProperty("btnRole", "reviewChip")
-            btn.setProperty("verdict", item.verdict.value)
-            btn.setProperty("selected", "false")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"{item.move_index}手目 {item.played_move_ja}（{item.summary_ja}）")
-            btn.clicked.connect(
-                lambda _checked=False, move_idx=item.move_index: self.go_to_move(move_idx)
-            )
-            self._chips_container.insertWidget(insert_idx, btn)
-            self._verdict_chip_buttons.append((item.move_index, btn))
-        self._highlight_active_verdict_chip()
-
-    def _highlight_active_verdict_chip(self) -> None:
-        for move_idx, btn in self._verdict_chip_buttons:
-            is_selected = move_idx == self._current_index
-            btn.setProperty("selected", "true" if is_selected else "false")
-            refresh_widget_style(btn)
-            if is_selected:
-                self.chips_scroll_area.ensureWidgetVisible(btn, 24, 0)
 
     def _rebuild_move_list(self) -> None:
         self.move_list_widget.blockSignals(True)
@@ -1581,20 +906,15 @@ class ReviewView(QWidget):
             return
         self._dispatch_question(item=item, question_kind=kind, question_text=kind.label_ja)
 
-    def _on_submit_free_question(self) -> None:
-        text = self.question_input.text().strip()
-        if not text:
+    def _on_submit_free_question(self, text: str) -> None:
+        cleaned = text.strip()
+        if not cleaned:
             return
         item = self._items_by_move_index.get(self._current_index)
-        self.question_input.clear()
         if item is None:
-            self._set_analysis_note(
-                caption="⚙ 解析メモ（オフライン回答）",
-                badge_text="",
-                note_text=_format_offline_free_question_response(None, text),
-            )
+            self._advice_panel.show_offline_answer(None, None, cleaned)
             return
-        self._dispatch_question(item=item, question_kind=None, question_text=text)
+        self._dispatch_question(item=item, question_kind=None, question_text=cleaned)
 
     def _dispatch_question(
         self,
@@ -1620,29 +940,11 @@ class ReviewView(QWidget):
                 self._pending_question_item = item
                 self._pending_question_kind = question_kind
                 self._pending_question_text = question_text
-                self.commentary_caption_label.setText(f"コーチへ質問中：{question_text}")
-                self.commentary_label.setText("コーチの回答を待っています…")
-                self._set_bubble_state("waiting")
+                self._advice_panel.show_question_waiting(question_text)
                 self._question_timeout_timer.start()
                 return
 
-        self._show_offline_answer(item, question_kind, question_text)
-
-    def _show_offline_answer(
-        self,
-        item: MoveReviewItem,
-        question_kind: ReviewQuestionKind | None,
-        question_text: str,
-    ) -> None:
-        if question_kind is not None:
-            answer = build_review_question_response(item, question_kind)
-            caption = f"⚙ 解析メモ（{question_kind.label_ja}）"
-        else:
-            answer = _format_offline_free_question_response(item, question_text)
-            caption = f"⚙ 解析メモ（{question_text[:18]}）"
-        self._set_analysis_note(caption=caption, badge_text="オフライン", note_text=answer)
-        if self.commentary_card.property("bubbleState") == "waiting":
-            self._set_advisor_bubble_placeholder()
+        self._advice_panel.show_offline_answer(item, question_kind, question_text)
 
     def _on_question_timeout(self) -> None:
         item = self._pending_question_item
@@ -1651,7 +953,7 @@ class ReviewView(QWidget):
         self._clear_pending_question()
         if item is None:
             return
-        self._show_offline_answer(item, kind, text)
+        self._advice_panel.show_offline_answer(item, kind, text)
 
     def receive_agent_response(self, response: ReviewResponse) -> bool:
         """GUI スレッド上で待機中質問 ID と完全一致する MCP 振り返り応答のみ反映する.
@@ -1664,11 +966,7 @@ class ReviewView(QWidget):
         ):
             return False
         self._clear_pending_question()
-        self.commentary_caption_label.setText(f"{self._persona.display_name}からの回答")
-        self.commentary_label.setText(response.text)
-        self._set_bubble_state("replied")
-        if response.expression is not None:
-            self._set_advisor_expression(response.expression)
+        self._advice_panel.show_agent_reply(response.text, response.expression)
         return True
 
     # ===== まとめカルテ =====
@@ -1738,15 +1036,7 @@ class ReviewView(QWidget):
         super().keyPressEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """盤面リサイズ時の持ち駒幅同期とキャラアイコンクリックを処理する."""
-        if (
-            watched is self.advisor_avatar_label
-            and event.type() == QEvent.Type.MouseButtonRelease
-            and isinstance(event, QMouseEvent)
-            and event.button() == Qt.MouseButton.LeftButton
-        ):
-            self.persona_icon_clicked.emit(self._persona)
-            return True
+        """盤面リサイズ時の持ち駒幅同期を処理する."""
         if watched is self.board_widget and event.type() in (
             QEvent.Type.Resize,
             QEvent.Type.Show,
