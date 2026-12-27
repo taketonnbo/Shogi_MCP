@@ -1225,3 +1225,31 @@ async def test_mcp_coaching_mode_expression_directive_and_tag_fallback() -> None
             )
             assert chat_lose["accepted"] is True
             assert chat_lose["message"]["expression"] == "frustrated"
+
+
+async def test_embedded_mcp_server_stop_drains_pending_tasks_without_error_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """SSE/HTTP 接続後の server.stop() で pending task 破棄エラーが出ないこと."""
+    import gc
+    import logging
+
+    svc = GameApplicationService(initial_human_turn=Turn.SENTE)
+    with caplog.at_level(logging.ERROR, logger="asyncio"):
+        with EmbeddedMcpServer(svc, host="127.0.0.1", port=0) as server:
+            async with (
+                streamable_http_client(
+                    server.endpoint_url,
+                    terminate_on_close=True,
+                ) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                state = _extract_payload(await session.call_tool("get_game_state", {}))
+                assert state["status"] == "human_turn"
+        gc.collect()
+
+    assert not any(
+        "Task was destroyed but it is pending" in record.getMessage() for record in caplog.records
+    )
+    assert not server.is_running
