@@ -1,6 +1,6 @@
 # 対局メイン画面 UI 仕様書
 
-- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/history_view.py`, `src/shogi_mcp/gui/review_view.py`, `src/shogi_mcp/gui/review_widgets.py`, `src/shogi_mcp/gui/review_advice_panel.py`, `src/shogi_mcp/gui/review_summary_dialog.py`, `src/shogi_mcp/gui/kif_io_dialog.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
+- **実装ファイル**: `src/shogi_mcp/gui/main_window.py`, `src/shogi_mcp/gui/home_view.py`, `src/shogi_mcp/gui/history_view.py`, `src/shogi_mcp/gui/review_setup_dialog.py`, `src/shogi_mcp/gui/review_view.py`, `src/shogi_mcp/gui/review_widgets.py`, `src/shogi_mcp/gui/review_advice_panel.py`, `src/shogi_mcp/gui/review_summary_dialog.py`, `src/shogi_mcp/gui/kif_io_dialog.py`, `src/shogi_mcp/gui/coaching_widgets.py`, `src/shogi_mcp/gui/coaching_controller.py`, `src/shogi_mcp/gui/strength_selector_widget.py`, `src/shogi_mcp/gui/persona_selector_widget.py`, `src/shogi_mcp/gui/custom_persona_dialog.py`, `src/shogi_mcp/gui/persona_profile_dialog.py`, `src/shogi_mcp/gui/avatar_crop_dialog.py`, `src/shogi_mcp/gui/persona_assets.py`, `src/shogi_mcp/gui/mcp_connection_dialog.py`, `src/shogi_mcp/gui/mcp_status_widget.py`, `src/shogi_mcp/gui/board_widget.py`, `src/shogi_mcp/gui/piece_renderer.py`, `src/shogi_mcp/gui/captured_widget.py`, `src/shogi_mcp/gui/chat_panel.py`, `src/shogi_mcp/gui/check_cutin_overlay.py`, `src/shogi_mcp/gui/game_over_overlay.py`, `src/shogi_mcp/gui/new_game_dialog.py`, `src/shogi_mcp/gui/promotion_dialog.py`, `src/shogi_mcp/gui/audio_manager.py`, `src/shogi_mcp/gui/audio_settings_dialog.py`, `src/shogi_mcp/gui/voice_controller.py`
 - **対応する原典（Canon）**: [対局体験・対話 UI 原典](../../../原典/機能要件/03_対局体験・対話UI.md)（`CN-PLAY-001`〜`CN-PLAY-011`, `CN-PLAY-INV-001`〜`006`） / [音声・演出 原典](../../../原典/機能要件/05_音声・演出.md)（`CN-AUD-001`〜`CN-AUD-006`, `CN-AUD-INV-001`〜`CN-AUD-INV-004`） / [コーチングモード 原典](../../../原典/機能要件/06_コーチングモード.md)（`CN-COACH-001`, `CN-COACH-004`〜`CN-COACH-011`, `CN-COACH-INV-001`, `CN-COACH-INV-004`, `CN-COACH-INV-005`, `CN-COACH-INV-007`〜`009`）
 
 ## 1. 画面概要・画面遷移
@@ -12,13 +12,15 @@ Shogi_MCP のメインウィンドウ（`ShogiMainWindow`）は、中央ウィ�
 flowchart LR
     Home["ホーム / スタート画面<br/>(HomeView: 3ステップ・ウィザード / 初期表示)"] -->|"Step 3「対局を開始する」／「コーチング対局を開始する」 / Step 1「同じ設定ですぐ開始」 / 「進行中の対局に戻る」"| Game["対局画面<br/>(game_view)"]
     Home -->|"「📜 対局履歴」 / 「対局履歴一覧を見る →」"| History["対局履歴一覧画面<br/>(HistoryView)"]
-    Home -->|"「📜 直前を振り返る」"| Review["棋譜振り返り画面<br/>(ReviewView)"]
+    Home -->|"「📜 直前を振り返る」"| ReviewSetup["振り返り準備モーダル<br/>(ReviewSetupDialog)"]
     History -->|"「← ホーム」"| Home
-    History -->|"「振り返る」 / 「追加してすぐ振り返る →」"| Review
+    History -->|"「振り返る」"| ReviewSetup
     History -->|"「📥 .kif を読み込む…」"| KifModal["`.kif` 読込/書出モーダル<br/>(KifIoDialog)"]
     History -->|"「.kif」"| KifModal
-    Overlay -->|"「📜 この対局を振り返る」"| Review
+    KifModal -->|"「追加してすぐ振り返る →」"| ReviewSetup
+    Overlay -->|"「📜 この対局を振り返る」"| ReviewSetup
     Overlay -->|"「📤 .kif 書き出し」"| KifModal
+    ReviewSetup -->|"確定（アドバイザー・視点固定）"| Review["棋譜振り返り画面<br/>(ReviewView)"]
     Review -->|"「← ホームへ戻る」"| Home
     Review -->|"「← 対局履歴へ戻る」"| History
     Review -->|"「← 終局画面へ戻る」"| Overlay
@@ -203,6 +205,9 @@ flowchart LR
 - **`.kif` 読込／書出共通モーダル（`KifIoDialog`, `dialogRole="modal"`）**:
   - **読込モード（`mode="import"`）**: `KifDropZone`（`panelRole="kifDropZone"`, `dragActive="true" / "false"`）によるドラッグ＆ドロップおよびファイル選択ボタン、`panelRole="kifPreviewCard"`（ファイル名・文字コードバッジ `badgeRole="kifEncoding"`・手合割／手数／終局・対局者・合法手検証合格ラベル `labelRole="kifSuccessText"`）、異常時の `panelRole="kifErrorCard"` / `labelRole="kifErrorText"`、アドバイス対象（先手／後手）ラジオ選択、「キャンセル」「履歴に追加のみ」「追加してすぐ振り返る →」を配置。
   - **書出モード（`mode="export"`）**: 文字コード（UTF-8 推奨 / Shift-JIS）ラジオ選択・振り返りコメント行（`*`）出力チェックボックス・内容抜粋プレビュー（読み取り専用 `QPlainTextEdit`）・エラーカード（`panelRole="kifErrorCard"`）・「キャンセル」「保存先を選んで書き出す…」を配置。
+- **振り返り準備モーダル（`ReviewSetupDialog`）**:
+  - ホーム画面「📜 直前を振り返る」・対局履歴一覧「振り返る」・`.kif` 読込モーダル「追加してすぐ振り返る →」・終局オーバーレイ「📜 この対局を振り返る」押下時にモーダル表示（タイトル「振り返りの準備」、対象対局名・手数サマリー表示）。
+  - アドバイザー選択ボタン群（同梱 3 種・設定済みカスタム・標準：`btnRole="reviewAdvisorOption"`, 丸形アイコン＋短縮名＋一言肩書き）および視点（診断対象手番：先手視点／後手視点）セグメント群（`panelRole="filterSegmentGroup"`, `btnRole="filterSegment"`, `selected="true" / "false"`）を配置し、フッターに「キャンセル」および選択キャラ連動の開始ボタン（例: `「アリスと振り返る」`／標準時は `「振り返りを開始」`）を配置する。キャンセル時は振り返り画面へ遷移せず元画面を維持し、確定時はセッション中アドバイザーと視点を固定する。
 - **確認ダイアログ（`QMessageBox.question`）**:
   - 対局途中での新規対局破棄確認（ホーム画面・対局画面共通）および投了確認に使用（既定フォーカスは `No`）。
 
