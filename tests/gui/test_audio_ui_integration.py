@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 from shogi_mcp.application import (
     AudioSettings,
     AudioSettingsStore,
+    FileMatchHistoryStore,
     GameApplicationService,
     GameSnapshot,
 )
@@ -37,6 +38,8 @@ from shogi_mcp.gui import (
     BGM_TRACK_MATCH_NORMAL,
     BGM_TRACK_RESULT_LOSE,
     BGM_TRACK_RESULT_WIN,
+    BGM_TRACK_REVIEW,
+    DEFAULT_DUCK_RATIO,
     SE_CHAT_RECEIVE,
     SE_CHECK,
     SE_GAME_OVER,
@@ -48,6 +51,7 @@ from shogi_mcp.gui import (
     SE_SELECT,
     AudioManager,
     AudioSettingsDialog,
+    ReviewReturnTarget,
     ShogiMainWindow,
 )
 
@@ -252,6 +256,87 @@ def test_bgm_transitions_coaching_mode_uses_coaching_track(qtbot: Any, tmp_path:
     )
     window._apply_snapshot(win_snap)
     assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_WIN, False)
+
+
+def test_bgm_transitions_review_view_and_return_targets(qtbot: Any, tmp_path: Path) -> None:
+    history_store = FileMatchHistoryStore(tmp_path / "history")
+    svc = GameApplicationService(history_repository=history_store)
+    window, svc, audio, _store = _make_window(qtbot, tmp_path, service=svc)
+
+    # 1 局対局して履歴レコードを作成する（敗北終局）
+    _start_game_from_home(qtbot, window)
+    snap = svc.resign(Participant.HUMAN)
+    window._apply_snapshot(snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_LOSE, False)
+    latest = svc.get_latest_history_entry()
+    assert latest is not None
+
+    # 終局オーバーレイ → 振り返り画面 → review BGM（ループ）
+    audio.bgm_calls.clear()
+    assert window.open_review_for_current_game() is True
+    assert window.is_review_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_REVIEW, True)
+    assert window._resolve_scene_bgm() == (BGM_TRACK_REVIEW, True)
+
+    # 振り返り画面の review BGM 再生中にも既存ダッキング比率（0.30）が効くこと
+    base_vol = audio.settings.effective_bgm_volume
+    audio.set_ducking(True)
+    assert audio.current_bgm_output_volume == pytest.approx(base_vol * DEFAULT_DUCK_RATIO)
+    audio.set_ducking(False)
+    assert audio.current_bgm_output_volume == pytest.approx(base_vol)
+
+    # 終局画面へ戻る → 敗北終局 BGM（ワンショット）へ復帰
+    audio.bgm_calls.clear()
+    window._on_review_return_requested(ReviewReturnTarget.GAME_OVER)
+    assert window.is_game_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_LOSE, False)
+
+    # 勝利終局 → 振り返り画面 → 終局画面へ戻る → 勝利終局 BGM（ワンショット）
+    _start_game_from_home(qtbot, window)
+    win_snap = svc.resign(Participant.AGENT)
+    window._apply_snapshot(win_snap)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_WIN, False)
+    audio.bgm_calls.clear()
+    assert window.open_review_for_current_game() is True
+    assert audio.bgm_calls[-1] == (BGM_TRACK_REVIEW, True)
+    audio.bgm_calls.clear()
+    window._on_review_return_requested(ReviewReturnTarget.GAME_OVER)
+    assert audio.bgm_calls[-1] == (BGM_TRACK_RESULT_WIN, False)
+
+    # ホーム画面 → home BGM → 直前振り返り → review BGM → ホームへ戻る → home BGM
+    audio.bgm_calls.clear()
+    window.show_home_view()
+    assert window.is_home_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
+    audio.bgm_calls.clear()
+    assert window.review_latest_history() is True
+    assert window.is_review_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_REVIEW, True)
+    audio.bgm_calls.clear()
+    window._on_review_return_requested(ReviewReturnTarget.HOME)
+    assert window.is_home_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
+
+    # 履歴一覧画面 → home BGM → 振り返り画面 → review BGM → 履歴一覧へ戻る → home BGM
+    audio.bgm_calls.clear()
+    window.show_history_view()
+    assert window.is_history_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
+    assert window._resolve_scene_bgm() == (BGM_TRACK_HOME, True)
+    audio.bgm_calls.clear()
+    assert (
+        window.open_review_for_record(
+            latest.record_id,
+            return_target=ReviewReturnTarget.HISTORY,
+        )
+        is True
+    )
+    assert window.is_review_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_REVIEW, True)
+    audio.bgm_calls.clear()
+    window._on_review_return_requested(ReviewReturnTarget.HISTORY)
+    assert window.is_history_view_active
+    assert audio.bgm_calls[-1] == (BGM_TRACK_HOME, True)
 
 
 def test_board_selection_normal_move_and_invalid_se(qtbot: Any, tmp_path: Path) -> None:

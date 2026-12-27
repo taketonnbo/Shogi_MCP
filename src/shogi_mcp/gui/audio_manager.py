@@ -27,6 +27,7 @@ BGM_TRACK_MATCH_COACHING = "match_coaching"
 BGM_TRACK_MATCH_CLIMAX = "match_climax"
 BGM_TRACK_RESULT_WIN = "result_win"
 BGM_TRACK_RESULT_LOSE = "result_lose"
+BGM_TRACK_REVIEW = "review"
 
 BGM_FILES: dict[str, str] = {
     BGM_TRACK_HOME: "bgm_home.ogg",
@@ -35,6 +36,7 @@ BGM_FILES: dict[str, str] = {
     BGM_TRACK_MATCH_CLIMAX: "bgm_match_climax.ogg",
     BGM_TRACK_RESULT_WIN: "bgm_result_win.ogg",
     BGM_TRACK_RESULT_LOSE: "bgm_result_lose.ogg",
+    BGM_TRACK_REVIEW: "bgm_review.ogg",
 }
 
 SE_MOVE_NORMAL = "move_normal"
