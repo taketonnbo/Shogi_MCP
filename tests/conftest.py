@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+def _configure_qt_env_defaults() -> None:
+    """ヘッドレス GUI テスト用の Qt 環境変数を既定化する（明示指定は尊重する）."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if sys.platform == "win32":
+        # Windows + PySide6 6.12 で FFmpeg バックエンドがハングする事象を回避する
+        os.environ.setdefault("QT_MEDIA_BACKEND", "windows")
+
+
+# Qt / PySide6 インポートより前に既定環境変数を設定する
+_configure_qt_env_defaults()
 
 
 @pytest.fixture(autouse=True)

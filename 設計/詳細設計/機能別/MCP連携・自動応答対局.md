@@ -93,7 +93,7 @@ sequenceDiagram
   - `validate_bind_host` および `validate_bridge_url` はホスト名を小文字正規化したうえで、明示許可なしではループバック（`127.0.0.1`, `localhost`, `::1`）以外を拒否する（小文字正規化により MCP SDK の DNS Rebinding 保護を有効維持する）。
   - Windows 環境では `SO_EXCLUSIVEADDRUSE` を設定して同一ポートへの重複バインドを確実に拒否する。
 - **アクティブ接続中の安全シャットダウン**:
-  - `EmbeddedMcpServer.stop()` は `service.shutdown()` で待機中ツール呼び出しを即解除したうえで `uvicorn.Server.should_exit = True` と有限の `timeout_graceful_shutdown`（1 秒）で終了を待ち、長寿命 SSE ストリームが残存する場合は `force_exit = True` フォールバックによりスレッドおよびソケットを確実に回収する。
+  - `EmbeddedMcpServer.stop()` は `service.shutdown()` で待機中ツール呼び出しを即解除したうえで `uvicorn.Server.should_exit = True` と有限の `timeout_graceful_shutdown`（1 秒）で終了を待ち、長寿命 SSE ストリームが残存する場合は `force_exit = True` フォールバックによりスレッドおよびソケットを確実に回収する。また、バックグラウンドスレッドの `loop.close()` 前にイベントループ上の残存タスク（`sse_starlette` の `_shutdown_watcher()` 等）を有限タイムアウト（1 秒）付きでキャンセル・回収し、`shutdown_asyncgens()` を実行してからループを閉じることで、`Task was destroyed but it is pending!` の未解放タスク警告を抑止する。
 - **Windows GUI 非コンソール環境（`console=False`）対応**:
   - `uvicorn.Config` に `log_config=None` および `use_colors=False` を明示指定し、`sys.stdout` / `sys.stderr` が `None` となる Windows GUI サブシステム起動時にも `uvicorn` 既定 `ColourizedFormatter` の `sys.stdout.isatty()` 呼び出しによる起動クラッシュを防止する。
 - **AI エージェント接続状態・セッション追跡ライフサイクル**:

@@ -32,6 +32,7 @@ DEFAULT_MCP_PORT = 8765
 DEFAULT_MCP_PATH = "/mcp"
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _GRACEFUL_SHUTDOWN_TIMEOUT_SEC = 1.0
+_PENDING_TASK_DRAIN_TIMEOUT_SEC = 1.0
 
 
 def validate_bind_host(host: str, *, allow_external: bool = False) -> str:
@@ -218,6 +219,27 @@ class EmbeddedMcpServer:
                                 self._tracker.mark_stopped()
                                 self._started_event.set()
 
+                        async def _drain_pending_tasks() -> None:
+                            current = asyncio.current_task()
+                            pending = [
+                                task
+                                for task in asyncio.all_tasks()
+                                if task is not current and not task.done()
+                            ]
+                            if not pending:
+                                return
+                            for task in pending:
+                                task.cancel()
+                            # キャンセル非応答タスクによる無期限ブロックを防ぐため有限待機する
+                            done, _remaining = await asyncio.wait(
+                                pending,
+                                timeout=_PENDING_TASK_DRAIN_TIMEOUT_SEC,
+                            )
+                            for task in done:
+                                if not task.cancelled():
+                                    with contextlib.suppress(BaseException):
+                                        task.exception()
+
                         try:
                             loop.run_until_complete(_serve_and_signal())
                         except BaseException as exc:
@@ -226,10 +248,22 @@ class EmbeddedMcpServer:
                             logger.exception("内蔵 MCP サーバ実行中に例外が発生しました")
                         finally:
                             try:
-                                loop.close()
+                                if not loop.is_closed():
+                                    # sse_starlette の _shutdown_watcher 等が pending で
+                                    # 破棄される警告を防ぐため、close 前に残存タスクを回収する
+                                    loop.run_until_complete(_drain_pending_tasks())
+                                    loop.run_until_complete(loop.shutdown_asyncgens())
+                            except Exception:
+                                logger.debug(
+                                    "内蔵 MCP サーバ終了時の残存タスク回収エラーを無視しました",
+                                    exc_info=True,
+                                )
                             finally:
-                                with contextlib.suppress(OSError):
-                                    sock.close()
+                                try:
+                                    loop.close()
+                                finally:
+                                    with contextlib.suppress(OSError):
+                                        sock.close()
 
                     thread = threading.Thread(
                         target=_run,

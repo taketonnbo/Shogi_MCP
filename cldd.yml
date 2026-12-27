@@ -121,7 +121,7 @@ gates:
 github:
   merge_strategy: "merge"
   labels:
-    epic: "epic"
+    epic: "Epic"
     enhancement: "enhancement"
     bug: "bug"
     documentation: "documentation"
