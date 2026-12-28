@@ -381,7 +381,9 @@ function Get-RunningShogiProcesses {
             if ([string]::IsNullOrWhiteSpace($cmdLine)) {
                 continue
             }
-            if ($cmdLine -match '(?i)(-m\s+shogi_mcp(\.main)?\b|shogi-mcp(\.exe)?\b|shogi_mcp\.mcp_server\.stdio_bridge\b)') {
+            if ($cmdLine -match '(?i)(?:^|\s)-m\s+shogi_mcp(?:\.(?:main|mcp_server\.stdio_bridge))?(?:\s|$)' -or
+                $cmdLine -match '(?i)(?:^|\s)[^\s"''-]*[\\/](?:shogi-mcp|shogi-mcp-bridge)(?:\.exe)?(?:\s|$)' -or
+                $cmdLine -match '(?i)(?:^|\s)"[^"]*[\\/](?:shogi-mcp|shogi-mcp-bridge)(?:\.exe)?"(?:\s|$)') {
                 if ($seenPids.Add($wpPid)) {
                     $results.Add([ordered]@{
                             pid  = $wpPid
@@ -451,16 +453,37 @@ function Stop-ShogiProcessesSafely {
     )
 
     $stoppedPids = New-Object System.Collections.Generic.List[int]
-    $targetPids = New-Object 'System.Collections.Generic.HashSet[int]'
+    $parentPids = New-Object System.Collections.Generic.List[int]
+    $childPids = New-Object System.Collections.Generic.List[int]
+    $seenPids = New-Object 'System.Collections.Generic.HashSet[int]'
 
     if ($PreferredPid -gt 0 -and $PreferredPid -ne $PID) {
-        [void]$targetPids.Add($PreferredPid)
-    }
-    foreach ($entry in (Get-RunningShogiProcesses)) {
-        [void]$targetPids.Add([int]$entry.pid)
+        if ($seenPids.Add($PreferredPid)) {
+            $parentPids.Add($PreferredPid)
+        }
     }
 
-    foreach ($procId in ($targetPids | Sort-Object)) {
+    foreach ($entry in (Get-RunningShogiProcesses)) {
+        $entryPid = [int]$entry.pid
+        if ($entryPid -eq $PID -or -not $seenPids.Add($entryPid)) {
+            continue
+        }
+        $entryName = [string]$entry.name
+        if ($entryName -match '(?i)^(shogi-mcp-engine|shogi-mcp-bridge)(\.exe)?$') {
+            $childPids.Add($entryPid)
+        }
+        else {
+            $parentPids.Add($entryPid)
+        }
+    }
+
+    # 第 1 段階: GUI 親プロセス（PreferredPid / shogi-mcp）を先に Graceful 終了
+    # 第 2 段階: 残存する子プロセス（shogi-mcp-engine / shogi-mcp-bridge）を回収
+    $orderedPids = New-Object System.Collections.Generic.List[int]
+    foreach ($p in $parentPids) { $orderedPids.Add($p) }
+    foreach ($c in $childPids) { $orderedPids.Add($c) }
+
+    foreach ($procId in $orderedPids) {
         $proc = $null
         try {
             $proc = Get-Process -Id $procId -ErrorAction Stop
@@ -629,17 +652,36 @@ function Export-QSettingsSnapshotRecursive {
     $values = New-Object System.Collections.Generic.List[object]
     foreach ($valName in ($Key.GetValueNames() | Sort-Object)) {
         $kind = $Key.GetValueKind($valName)
+        $kindStr = $kind.ToString()
         $rawValue = $Key.GetValue($valName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $serialized = switch ($kind.ToString()) {
-            "Binary"      { [Convert]::ToBase64String([byte[]]$rawValue) }
-            "MultiString" { @([string[]]$rawValue) }
-            default       { $rawValue }
+        # switch 式代入は配列をアンロールするため if / elseif で型・配列性を保持する
+        $entry = [ordered]@{
+            name  = [string]$valName
+            kind  = $kindStr
+            value = $null
         }
-        $values.Add([ordered]@{
-                name  = [string]$valName
-                kind  = $kind.ToString()
-                value = $serialized
-            })
+        if ($kindStr -eq "Binary") {
+            if ($null -eq $rawValue) {
+                $entry["value"] = ""
+            }
+            else {
+                $byteArr = [byte[]]$rawValue
+                $entry["value"] = [Convert]::ToBase64String($byteArr)
+            }
+        }
+        elseif ($kindStr -eq "MultiString") {
+            $strList = New-Object System.Collections.Generic.List[string]
+            if ($null -ne $rawValue) {
+                foreach ($item in $rawValue) {
+                    $strList.Add([string]$item)
+                }
+            }
+            $entry["value"] = @($strList.ToArray())
+        }
+        else {
+            $entry["value"] = $rawValue
+        }
+        $values.Add($entry)
     }
 
     $subkeys = New-Object System.Collections.Generic.List[object]
@@ -660,6 +702,49 @@ function Export-QSettingsSnapshotRecursive {
         relative_path = $RelativeKeyPath
         values        = @($values.ToArray())
         subkeys       = @($subkeys.ToArray())
+    }
+}
+
+function Convert-MultiStringValueToArray {
+    param(
+        [object]$RawValue
+    )
+    $strList = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $RawValue) {
+        if ($RawValue -is [string]) {
+            $strList.Add($RawValue)
+        }
+        else {
+            foreach ($item in $RawValue) {
+                $strList.Add([string]$item)
+            }
+        }
+    }
+    return [string[]]$strList.ToArray()
+}
+
+function Assert-QSettingsSnapshotValid {
+    param(
+        [Parameter(Mandatory = $true)][object]$Node
+    )
+    foreach ($val in @($Node.values)) {
+        $kindStr = [string]$val.kind
+        [void][System.Enum]::Parse([Microsoft.Win32.RegistryValueKind], $kindStr)
+        if ($kindStr -eq "Binary") {
+            [void][Convert]::FromBase64String([string]$val.value)
+        }
+        elseif ($kindStr -eq "MultiString") {
+            [void](Convert-MultiStringValueToArray -RawValue $val.value)
+        }
+        elseif ($kindStr -eq "DWord") {
+            [void][int]$val.value
+        }
+        elseif ($kindStr -eq "QWord") {
+            [void][long]$val.value
+        }
+    }
+    foreach ($sub in @($Node.subkeys)) {
+        Assert-QSettingsSnapshotValid -Node $sub
     }
 }
 
@@ -705,14 +790,43 @@ function Import-QSettingsSnapshotRecursive {
         $valName = [string]$val.name
         $kindStr = [string]$val.kind
         $kind = [System.Enum]::Parse([Microsoft.Win32.RegistryValueKind], $kindStr)
-        $rawValue = switch ($kindStr) {
-            "Binary"      { [Convert]::FromBase64String([string]$val.value) }
-            "MultiString" { [string[]]@($val.value) }
-            "DWord"       { [int]$val.value }
-            "QWord"       { [long]$val.value }
-            default       { [string]$val.value }
+        # PowerShell パイプラインによる [byte[]] / [string[]] アンロール防止のため SetValue を直接呼ぶ
+        if ($kindStr -eq "Binary") {
+            [byte[]]$bytesVal = if ([string]::IsNullOrEmpty([string]$val.value)) {
+                [byte[]]@()
+            }
+            else {
+                [Convert]::FromBase64String([string]$val.value)
+            }
+            $TargetKey.SetValue($valName, $bytesVal, $kind)
         }
-        $TargetKey.SetValue($valName, $rawValue, $kind)
+        elseif ($kindStr -eq "MultiString") {
+            $strList = New-Object System.Collections.Generic.List[string]
+            if ($null -ne $val.value) {
+                if ($val.value -is [string]) {
+                    $strList.Add($val.value)
+                }
+                else {
+                    foreach ($item in $val.value) {
+                        $strList.Add([string]$item)
+                    }
+                }
+            }
+            $multiVal = [string[]]$strList.ToArray()
+            if ($null -eq $multiVal) {
+                $multiVal = [string[]]([System.Array]::CreateInstance([string], 0))
+            }
+            $TargetKey.SetValue($valName, $multiVal, $kind)
+        }
+        elseif ($kindStr -eq "DWord") {
+            $TargetKey.SetValue($valName, [int]$val.value, $kind)
+        }
+        elseif ($kindStr -eq "QWord") {
+            $TargetKey.SetValue($valName, [long]$val.value, $kind)
+        }
+        else {
+            $TargetKey.SetValue($valName, [string]$val.value, $kind)
+        }
     }
     foreach ($sub in @($Node.subkeys)) {
         $subRel = [string]$sub.relative_path
@@ -738,6 +852,7 @@ function Restore-QSettingsFromManifest {
     $parsed = Convert-RegistryKeyPathToDotNet -RegistryPath $regPath
     $existed = [bool]$QSettingsEntry.existed
 
+    $snapshot = $null
     if ($existed) {
         $backupFile = [string]$QSettingsEntry.backup_file
         $expectedSha = [string]$QSettingsEntry.sha256
@@ -748,12 +863,23 @@ function Restore-QSettingsFromManifest {
         if ($actualSha -ne $expectedSha) {
             throw "QSettings バックアップの SHA-256 検証に失敗しました: $backupFile"
         }
+        $snapshot = Read-JsonFile -Path $backupFile
+        # 既存キー削除前に全値の型・エンコード妥当性を事前検証
+        Assert-QSettingsSnapshotValid -Node $snapshot
     }
 
-    # 既存キーをクリーン削除
+    # 万一の復元失敗時に既存キーへロールバックできるようインメモリ退避
+    $rollbackExisted = $false
+    $rollbackSnapshot = $null
     $existingKey = $parsed.hive.OpenSubKey($parsed.subkey, $false)
     if ($null -ne $existingKey) {
-        $existingKey.Dispose()
+        try {
+            $rollbackSnapshot = Export-QSettingsSnapshotRecursive -Key $existingKey -RelativeKeyPath ""
+            $rollbackExisted = $true
+        }
+        finally {
+            $existingKey.Dispose()
+        }
         $parsed.hive.DeleteSubKeyTree($parsed.subkey, $false)
     }
 
@@ -772,13 +898,37 @@ function Restore-QSettingsFromManifest {
         }
     }
 
-    $snapshot = Read-JsonFile -Path ([string]$QSettingsEntry.backup_file)
-    $newKey = $parsed.hive.CreateSubKey($parsed.subkey, $true)
     try {
-        Import-QSettingsSnapshotRecursive -TargetKey $newKey -Node $snapshot
+        $newKey = $parsed.hive.CreateSubKey($parsed.subkey, $true)
+        try {
+            Import-QSettingsSnapshotRecursive -TargetKey $newKey -Node $snapshot
+        }
+        finally {
+            $newKey.Dispose()
+        }
     }
-    finally {
-        $newKey.Dispose()
+    catch {
+        # 途中失敗時は削除前の状態へベストエフォートでロールバックしてから再例外
+        try {
+            $partialKey = $parsed.hive.OpenSubKey($parsed.subkey, $false)
+            if ($null -ne $partialKey) {
+                $partialKey.Dispose()
+                $parsed.hive.DeleteSubKeyTree($parsed.subkey, $false)
+            }
+            if ($rollbackExisted -and $null -ne $rollbackSnapshot) {
+                $rbKey = $parsed.hive.CreateSubKey($parsed.subkey, $true)
+                try {
+                    Import-QSettingsSnapshotRecursive -TargetKey $rbKey -Node $rollbackSnapshot
+                }
+                finally {
+                    $rbKey.Dispose()
+                }
+            }
+        }
+        catch {
+            # ロールバック副次例外は元例外の報告を優先して抑止
+        }
+        throw
     }
 
     # 復元後スナップショットと元 JSON を再比較して完全一致を検証
@@ -818,6 +968,14 @@ function Restore-FromManifest {
     }
 
     $manifest = Read-JsonFile -Path $ManifestPath
+    $manifestAppDataRoot = [string](Get-OptionalPropertyValue -InputObject $manifest -PropertyName "app_data_root" -DefaultValue "")
+    if (-not [string]::IsNullOrWhiteSpace($OverrideAppDataRoot) -and -not [string]::IsNullOrWhiteSpace($manifestAppDataRoot)) {
+        $normOverride = (Resolve-FullPath -Path $OverrideAppDataRoot).TrimEnd('\', '/')
+        $normManifest = (Resolve-FullPath -Path $manifestAppDataRoot).TrimEnd('\', '/')
+        if (-not [string]::Equals($normOverride, $normManifest, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "APPDATA_ROOT_MISMATCH: 指定された -AppDataRoot ('$normOverride') がバックアップ元 ('$normManifest') と一致しません。誤上書き防止のため中止しました。"
+        }
+    }
     $targets = @($manifest.targets)
     if ($targets.Count -eq 0) {
         throw "復元マニフェストに対象ディレクトリ定義がありません: $ManifestPath"
@@ -1567,12 +1725,25 @@ try {
                 $lockTestLogDir
             }
 
+            $hasExplicitAppDataRoot = $PSBoundParameters.ContainsKey("AppDataRoot") -and -not [string]::IsNullOrWhiteSpace($AppDataRoot)
+            $overrideAppDataRoot = if ($hasExplicitAppDataRoot) { $resolvedAppDataRoot } else { "" }
+            $lockAppDataRoot = [string](Get-OptionalPropertyValue -InputObject $lockData -PropertyName "app_data_root" -DefaultValue "")
+            $effectiveLogAppDataRoot = if ($hasExplicitAppDataRoot) {
+                $resolvedAppDataRoot
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($lockAppDataRoot)) {
+                $lockAppDataRoot
+            }
+            else {
+                $resolvedAppDataRoot
+            }
+
             $additionalLogDirs = New-Object System.Collections.Generic.List[string]
             if (-not [string]::IsNullOrWhiteSpace($lockTestLogDir)) {
                 $additionalLogDirs.Add($lockTestLogDir)
             }
             foreach ($folderName in $script:TargetFolderNames) {
-                $additionalLogDirs.Add((Join-Path (Join-Path $resolvedAppDataRoot $folderName) "logs"))
+                $additionalLogDirs.Add((Join-Path (Join-Path $effectiveLogAppDataRoot $folderName) "logs"))
             }
 
             $logSummary = Collect-TestLogsAndSummarize `
@@ -1581,12 +1752,47 @@ try {
 
             # 3. %APPDATA%\Shogi_MCP および QSettings 完全復元・SHA-256 検証
             $manifestPath = [string](Get-OptionalPropertyValue -InputObject $lockData -PropertyName "manifest_path" -DefaultValue "")
-            $restoredTargets = @(Restore-FromManifest -ManifestPath $manifestPath -OverrideAppDataRoot $resolvedAppDataRoot)
+            $restoredTargets = @(Restore-FromManifest -ManifestPath $manifestPath -OverrideAppDataRoot $overrideAppDataRoot)
 
-            # 4. ロック解放
+            # 4. 復元検証・孤立プロセス 0 件を確認できた場合のみロック解放
+            $restoredVerified = (@($restoredTargets | Where-Object { -not [bool]$_.verified }).Count -eq 0)
+            $orphanCount = [int]$cleanupSummary["orphan_count"]
+            $cleanupSummary["restored_verified"] = $restoredVerified
+
+            if (-not $restoredVerified) {
+                $cleanupSummary["lock_released"] = $false
+                $payload = [ordered]@{
+                    action           = "Teardown"
+                    ok               = $false
+                    error_code       = "RESTORE_VERIFICATION_FAILED"
+                    message          = "復元検証に失敗したため排他ロックを保持しました。"
+                    run_id           = $effectiveRunId
+                    cleanup_summary  = $cleanupSummary
+                    log_summary      = $logSummary
+                    restored_targets = $restoredTargets
+                    lock_released    = $false
+                }
+                Write-ResultAndExit -Payload $payload -ExitCode 1
+            }
+
+            if ($orphanCount -gt 0) {
+                $cleanupSummary["lock_released"] = $false
+                $payload = [ordered]@{
+                    action           = "Teardown"
+                    ok               = $false
+                    error_code       = "TEARDOWN_INCOMPLETE"
+                    message          = "孤立プロセスが残存しています ($orphanCount 件)。排他ロックを保持しました。"
+                    run_id           = $effectiveRunId
+                    cleanup_summary  = $cleanupSummary
+                    log_summary      = $logSummary
+                    restored_targets = $restoredTargets
+                    lock_released    = $false
+                }
+                Write-ResultAndExit -Payload $payload -ExitCode 1
+            }
+
             Remove-Item -LiteralPath $lockFilePath -Force -ErrorAction Stop
             $lockReleased = (-not (Test-Path -LiteralPath $lockFilePath))
-            $cleanupSummary["restored_verified"] = (@($restoredTargets | Where-Object { -not [bool]$_.verified }).Count -eq 0)
             $cleanupSummary["lock_released"] = $lockReleased
 
             $payload = [ordered]@{
@@ -1645,13 +1851,48 @@ try {
                 Write-ResultAndExit -Payload $payload -ExitCode 1
             }
 
-            $restoredTargets = @(Restore-FromManifest -ManifestPath $manifestPath -OverrideAppDataRoot $resolvedAppDataRoot)
+            $hasExplicitAppDataRoot = $PSBoundParameters.ContainsKey("AppDataRoot") -and -not [string]::IsNullOrWhiteSpace($AppDataRoot)
+            $overrideAppDataRoot = if ($hasExplicitAppDataRoot) { $resolvedAppDataRoot } else { "" }
+            $restoredTargets = @(Restore-FromManifest -ManifestPath $manifestPath -OverrideAppDataRoot $overrideAppDataRoot)
+
+            $restoredVerified = (@($restoredTargets | Where-Object { -not [bool]$_.verified }).Count -eq 0)
+            $orphanCount = [int]$cleanupSummary["orphan_count"]
+            $cleanupSummary["restored_verified"] = $restoredVerified
+
+            if (-not $restoredVerified) {
+                $cleanupSummary["lock_released"] = $false
+                $payload = [ordered]@{
+                    action           = "Restore"
+                    ok               = $false
+                    error_code       = "RESTORE_VERIFICATION_FAILED"
+                    message          = "復元検証に失敗したため排他ロックを保持しました。"
+                    manifest_path    = $manifestPath
+                    cleanup_summary  = $cleanupSummary
+                    restored_targets = $restoredTargets
+                    lock_released    = $false
+                }
+                Write-ResultAndExit -Payload $payload -ExitCode 1
+            }
+
+            if ($orphanCount -gt 0) {
+                $cleanupSummary["lock_released"] = $false
+                $payload = [ordered]@{
+                    action           = "Restore"
+                    ok               = $false
+                    error_code       = "TEARDOWN_INCOMPLETE"
+                    message          = "孤立プロセスが残存しています ($orphanCount 件)。排他ロックを保持しました。"
+                    manifest_path    = $manifestPath
+                    cleanup_summary  = $cleanupSummary
+                    restored_targets = $restoredTargets
+                    lock_released    = $false
+                }
+                Write-ResultAndExit -Payload $payload -ExitCode 1
+            }
 
             if (Test-Path -LiteralPath $lockFilePath -PathType Leaf) {
                 Remove-Item -LiteralPath $lockFilePath -Force -ErrorAction Stop
             }
             $lockReleased = (-not (Test-Path -LiteralPath $lockFilePath))
-            $cleanupSummary["restored_verified"] = (@($restoredTargets | Where-Object { -not [bool]$_.verified }).Count -eq 0)
             $cleanupSummary["lock_released"] = $lockReleased
 
             $payload = [ordered]@{
