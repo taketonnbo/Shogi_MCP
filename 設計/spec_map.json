@@ -161,6 +161,17 @@
         "設計/基本設計/ユースケース/対局進行・対話管理.md",
         "設計/基本設計/機能仕様/MCP連携・自動応答対局.md"
       ]
+    },
+    {
+      "name": "system-test-tooling",
+      "code_patterns": [
+        "scripts/system_test_env.ps1",
+        "scripts/generate_system_test_report.py"
+      ],
+      "primary_specs": [
+        "設計/テスト/index.md"
+      ],
+      "related_specs": []
     }
   ]
 }
