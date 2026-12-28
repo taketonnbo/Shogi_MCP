@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -52,7 +53,7 @@ def _sample_results() -> dict[str, Any]:
                         "evidence_file": "evidence/ST-PLAY-001_01_init.png",
                     }
                 ],
-                "notes": ["余白がやや広い", "初回表示は問題なし"],
+                "notes": ["余白がやや広い", "初回表示は問題なし", "初回表示は問題なし"],
             },
             {
                 "scenario_id": "ST-MCP-002",
@@ -178,6 +179,30 @@ def test_render_report_includes_all_sections_and_log_excerpt(tmp_path: Path) -> 
     assert "ENV-DEV-WIN 手動確認" in md
     assert "| **退避データ復元（SHA-256 検証）** | はい |" in md
     assert "| **排他ロック解放** | はい |" in md
+    assert "通過率の算出定義: `PASS / 総数`（`SKIP` を含む）" in md
+
+
+def test_render_report_blocks_path_traversal_and_expands_fence(tmp_path: Path) -> None:
+    """errors_summary_file のパストラバーサル / 絶対パス拒否とバッククォート入り抜粋."""
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("TOP_SECRET_VALUE", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    for bad_path in ("../secret.txt", str(secret_file)):
+        data = _sample_results()
+        data["log_summary"]["errors_summary_file"] = bad_path
+        md = report_mod.render_report(data, base_dir=run_dir)
+        assert "TOP_SECRET_VALUE" not in md
+
+    logs_dir = run_dir / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "errors_summary.txt").write_text(
+        "before\n```\ninside\n```\nafter", encoding="utf-8"
+    )
+    data_fence = _sample_results()
+    md_fence = report_mod.render_report(data_fence, base_dir=run_dir)
+    assert "````text\nbefore\n```\ninside\n```\nafter\n````" in md_fence
 
 
 def test_render_report_escapes_markdown_and_handles_empty_payload() -> None:
@@ -399,3 +424,113 @@ def test_system_test_env_backup_lock_and_restore_cycle(tmp_path: Path) -> None:
     assert rc_rst == 0
     assert rst_res["lock_released"] is True
     assert (shogi_dir / "engine_settings.json").read_text(encoding="utf-8") == orig_settings
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1 専用スクリプト")
+def test_system_test_env_qsettings_all_types_and_appdata_guard(tmp_path: Path) -> None:
+    """QSettings 全型（Binary / MultiString 0・1・2件含む）復元と AppDataRoot 誤上書き防止."""
+    import uuid
+    import winreg
+
+    appdata_root = tmp_path / "appdata"
+    other_appdata = tmp_path / "other_appdata"
+    state_root = tmp_path / "state"
+    (appdata_root / "Shogi_MCP").mkdir(parents=True)
+    (other_appdata / "Shogi_MCP").mkdir(parents=True)
+    (appdata_root / "Shogi_MCP" / "settings.json").write_text('{"a": 1}', encoding="utf-8")
+    (other_appdata / "Shogi_MCP" / "keep.txt").write_text("KEEP_ME", encoding="utf-8")
+
+    subkey = rf"Software\Shogi_MCP_SysTest_{uuid.uuid4().hex}"
+    reg_path = rf"HKCU:\{subkey}"
+    child_subkey = rf"{subkey}\chat"
+
+    orig_binary = b"\x00\x01\x02\xff\x7f"
+    orig_multi_0: list[str] = []
+    orig_multi_1 = ["only-one"]
+    orig_multi_2 = ["alpha", "beta"]
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            winreg.SetValueEx(key, "str_val", 0, winreg.REG_SZ, "large")
+            winreg.SetValueEx(key, "exp_val", 0, winreg.REG_EXPAND_SZ, "%TEMP%\\test")
+            winreg.SetValueEx(key, "dword_val", 0, winreg.REG_DWORD, 42)
+            winreg.SetValueEx(key, "qword_val", 0, winreg.REG_QWORD, 9_876_543_210)
+            winreg.SetValueEx(key, "bin_val", 0, winreg.REG_BINARY, orig_binary)
+            winreg.SetValueEx(key, "multi_0", 0, winreg.REG_MULTI_SZ, orig_multi_0)
+            winreg.SetValueEx(key, "multi_1", 0, winreg.REG_MULTI_SZ, orig_multi_1)
+            winreg.SetValueEx(key, "multi_2", 0, winreg.REG_MULTI_SZ, orig_multi_2)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, child_subkey) as ckey:
+            winreg.SetValueEx(ckey, "avatar_size", 0, winreg.REG_SZ, "small")
+
+        rc, setup_res = _run_env_ps1(
+            "-Action",
+            "Setup",
+            "-RunId",
+            "qs_all_types",
+            "-AppDataRoot",
+            str(appdata_root),
+            "-StateRoot",
+            str(state_root),
+            "-QSettingsRegistryPath",
+            reg_path,
+            "-SkipProcessCheck",
+            "-SkipPortCheck",
+            "-SkipLaunch",
+        )
+        assert rc == 0
+        assert setup_res["ok"] is True
+
+        # 別 AppDataRoot を明示指定して Teardown すると拒否され、other_appdata が守られる
+        rc_mismatch, mismatch_res = _run_env_ps1(
+            "-Action",
+            "Teardown",
+            "-AppDataRoot",
+            str(other_appdata),
+            "-StateRoot",
+            str(state_root),
+            "-QSettingsRegistryPath",
+            reg_path,
+            "-SkipProcessCheck",
+            "-SkipPortCheck",
+        )
+        assert rc_mismatch == 1
+        assert "APPDATA_ROOT_MISMATCH" in mismatch_res["message"]
+        assert (other_appdata / "Shogi_MCP" / "keep.txt").read_text(encoding="utf-8") == "KEEP_ME"
+
+        # テスト中に QSettings を変更
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            winreg.SetValueEx(key, "str_val", 0, winreg.REG_SZ, "dirty")
+
+        # -AppDataRoot を省略して Teardown しても manifest.source_path (appdata_root) へ復元される
+        rc_td, td_res = _run_env_ps1(
+            "-Action",
+            "Teardown",
+            "-StateRoot",
+            str(state_root),
+            "-QSettingsRegistryPath",
+            reg_path,
+            "-SkipProcessCheck",
+            "-SkipPortCheck",
+        )
+        assert rc_td == 0
+        assert td_res["lock_released"] is True
+        assert all(t["verified"] is True for t in td_res["restored_targets"])
+        assert (appdata_root / "Shogi_MCP" / "settings.json").read_text(
+            encoding="utf-8"
+        ) == '{"a": 1}'
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            assert winreg.QueryValueEx(key, "str_val")[0] == "large"
+            assert winreg.QueryValueEx(key, "exp_val")[0] == "%TEMP%\\test"
+            assert winreg.QueryValueEx(key, "dword_val")[0] == 42
+            assert winreg.QueryValueEx(key, "qword_val")[0] == 9_876_543_210
+            assert winreg.QueryValueEx(key, "bin_val")[0] == orig_binary
+            assert list(winreg.QueryValueEx(key, "multi_0")[0]) == orig_multi_0
+            assert list(winreg.QueryValueEx(key, "multi_1")[0]) == orig_multi_1
+            assert list(winreg.QueryValueEx(key, "multi_2")[0]) == orig_multi_2
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, child_subkey) as ckey:
+            assert winreg.QueryValueEx(ckey, "avatar_size")[0] == "small"
+    finally:
+        for path in (child_subkey, subkey):
+            with contextlib.suppress(OSError):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
