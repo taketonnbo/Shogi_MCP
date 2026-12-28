@@ -143,7 +143,15 @@ flowchart TD
 | `evidence_file` | 任意 | 関連 PNG の相対パス（なければ `null`） |
 
 3. **`notes` 展開規約**:
-   - `scenarios[].notes` に非空テキストを残した場合、`generate_system_test_report.py` が `category: "other"`, `severity: "info"`, `suggested_action: "note_only"` として横断一覧へ自動展開し、`observation_count` に計上する。
+   - `scenarios[].notes` に非空テキストを残した場合、`generate_system_test_report.py` が `category: "other"`, `severity: "info"`, `suggested_action: "note_only"` として横断一覧へ自動展開し、`observation_count` に計上する（同一シナリオ内で重複する `notes` や `observations[].summary` と完全一致する内容は自動除外）。
+4. **`manual_items[]` のスキーマ（手動／CI 切り出し残項目）**:
+
+| フィールド | 必須 | 記載内容 |
+| :--- | :---: | :--- |
+| `scenario_id` / `target` | 必須 | 対象シナリオ ID または観点名（例: `ST-PLAY-006`） |
+| `category` | 任意 | 分類コード（例: `IME` / `音声聴感` / `要配布実機`） |
+| `reason` | 必須 | `windows-mcp` から切り出した理由 |
+| `delegated_to` | 必須 | 委譲先（例: `ENV-DEV-WIN 手動確認` / `CI installer.yml`） |
 
 ---
 
@@ -169,6 +177,8 @@ flowchart TD
    - 復旧後、`-Action Status -Json` で `locked: false` かつ `running_process_pids: []` を確認する。
 3. **`results.json` の確定保存**:
    - `Teardown` 返却値の `log_summary` および `cleanup_summary` を反映し、`.agent_logs/system_tests/<RunId>/results.json` を UTF-8（BOM なし）で保存する。
+   - **注意（現行アプリのファイルログ未出力）**: 現行の `src/shogi_mcp` にはファイルログ出力ハンドラ（`FileHandler` 等）が未実装のため、`App(mode="launch_executable")` で起動しただけでは `.log` ファイルが生成されず、`errors_summary.txt` の `error_count` / `traceback_count` が `0` になり得る。異常の有無は `Snapshot` / 原寸 PNG / アプリ内エラー表示・MCP 応答と併用して判定する。
+   - **未完了時ガード**: `Teardown` / `Restore` は `restored_verified: false` または `orphan_count > 0` の場合、排他ロックを解放せず `ok: false`（終了コード `1`）を返すため、必ず原因解消後に再実行すること。
    - `error_count > 0` または `traceback_count > 0` の場合、該当シナリオの `error_count` と合否（想定外なら `FAIL`）を整合させる。
 4. **`report.md` の自動生成**:
    ```powershell
