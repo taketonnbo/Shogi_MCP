@@ -445,6 +445,7 @@ def test_system_test_env_qsettings_all_types_and_appdata_guard(tmp_path: Path) -
     child_subkey = rf"{subkey}\chat"
 
     orig_binary = b"\x00\x01\x02\xff\x7f"
+    orig_empty_binary = b""
     orig_multi_0: list[str] = []
     orig_multi_1 = ["only-one"]
     orig_multi_2 = ["alpha", "beta"]
@@ -456,6 +457,7 @@ def test_system_test_env_qsettings_all_types_and_appdata_guard(tmp_path: Path) -
             winreg.SetValueEx(key, "dword_val", 0, winreg.REG_DWORD, 42)
             winreg.SetValueEx(key, "qword_val", 0, winreg.REG_QWORD, 9_876_543_210)
             winreg.SetValueEx(key, "bin_val", 0, winreg.REG_BINARY, orig_binary)
+            winreg.SetValueEx(key, "empty_bin_val", 0, winreg.REG_BINARY, orig_empty_binary)
             winreg.SetValueEx(key, "multi_0", 0, winreg.REG_MULTI_SZ, orig_multi_0)
             winreg.SetValueEx(key, "multi_1", 0, winreg.REG_MULTI_SZ, orig_multi_1)
             winreg.SetValueEx(key, "multi_2", 0, winreg.REG_MULTI_SZ, orig_multi_2)
@@ -525,6 +527,7 @@ def test_system_test_env_qsettings_all_types_and_appdata_guard(tmp_path: Path) -
             assert winreg.QueryValueEx(key, "dword_val")[0] == 42
             assert winreg.QueryValueEx(key, "qword_val")[0] == 9_876_543_210
             assert winreg.QueryValueEx(key, "bin_val")[0] == orig_binary
+            assert (winreg.QueryValueEx(key, "empty_bin_val")[0] or b"") == orig_empty_binary
             assert list(winreg.QueryValueEx(key, "multi_0")[0]) == orig_multi_0
             assert list(winreg.QueryValueEx(key, "multi_1")[0]) == orig_multi_1
             assert list(winreg.QueryValueEx(key, "multi_2")[0]) == orig_multi_2
