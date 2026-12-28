@@ -8,7 +8,7 @@ description: Windows-MCP を用いて Shogi_MCP の実画面システムテス�
 本スキルは、Windows 実環境上で `windows-mcp` と AI エージェントを用いて **Shogi_MCP** の実画面システムテストを **準備 → 退避・起動 → 安全操作・エビデンス保存 → 気づき/備考記録 → プロセス回収・環境復元 → レポート自動生成 → トリアージ・起票連携** まで一貫実行するための標準手順を定義します。
 
 本スキルを実行する際は、以下の正本ドキュメントおよび連携ツールを必ず遵守してください：
-- **システムテスト仕様**: [設計/テスト/index.md](../../../設計/テスト/index.md)（全 8 領域・158 シナリオ、環境区分、`results.json` 規約、手動／CI 切り出し方針）、[トレーサビリティマトリクス](../../../設計/テスト/トレーサビリティマトリクス.md)
+- **システムテスト仕様**: [設計/テスト/index.md](../../../設計/テスト/index.md)（全 8 領域・81 シナリオ、環境区分、`results.json` 規約、手動／CI 切り出し方針。単体・結合テストのみの 77 件はトレーサビリティマトリクス側へ集約済み）、[トレーサビリティマトリクス](../../../設計/テスト/トレーサビリティマトリクス.md)
 - **連携ツール**: [scripts/system_test_env.ps1](../../../scripts/system_test_env.ps1)、[scripts/generate_system_test_report.py](../../../scripts/generate_system_test_report.py)
 - **連携スキル**: [generate-detailed-issue](../generate-detailed-issue/SKILL.md)、[distill-canon](../distill-canon/SKILL.md)
 - **関連ルール**: [cldd_rules.md](../../rules/cldd_rules.md)（原典保護）、[cldd_issue_pr_rules.md](../../rules/cldd_issue_pr_rules.md)（Issue 5 セクション・重要度 4 段階・`gh` UTF-8 規約）、[project_rules.md](../../rules/project_rules.md)
@@ -58,7 +58,7 @@ flowchart TD
 
 | カテゴリ | 対象例 / シナリオ ID | 切り出し理由 | 委譲先 |
 | :--- | :--- | :--- | :--- |
-| **音声聴感** | BGM フェード、9 種 SE、TTS 読み上げ／ダッキング（`ST-AUD-001`〜`005`, `007`, `008` 等） | スクリーンショット・UI ツリーから音量バランス・途切れ・音質を判定不能 | `ENV-DEV-WIN` 人間試聴 |
+| **音声聴感** | BGM フェード、9 種 SE、TTS 読み上げ／ダッキング（`ST-AUD-001`〜`004`, `008` 等） | スクリーンショット・UI ツリーから音量バランス・途切れ・音質を判定不能 | `ENV-DEV-WIN` 人間試聴 |
 | **王手カットイン同期** | 約 1.15 秒の演出と SE 同期・クリック透過体感（`ST-AUD-009`） | 短時間アニメーションと SE 発音タイミング・透過体感がキャプチャ間隔に非適合 | `ENV-DEV-WIN` 人間目視・試聴 |
 | **日本語 IME 変換確定** | 変換中 `Enter` と送信確定 `Enter` の区別（`ST-PLAY-006`） | `Type` ツールは IME 未確定文字列の変換候補操作を正確に再現できない | `ENV-DEV-WIN` 人間キーボード操作 |
 | **ドラッグ＆ドロップ** | `.kif` ファイル等のウィンドウ D&D（`ST-PLAY-014`） | 外部エクスプローラーからの D&D は操作対象限定ルールに抵触し、イベント再現も不安定 | `ENV-DEV-WIN` 人間マウス操作 |
