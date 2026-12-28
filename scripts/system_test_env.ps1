@@ -705,24 +705,6 @@ function Export-QSettingsSnapshotRecursive {
     }
 }
 
-function Convert-MultiStringValueToArray {
-    param(
-        [object]$RawValue
-    )
-    $strList = New-Object System.Collections.Generic.List[string]
-    if ($null -ne $RawValue) {
-        if ($RawValue -is [string]) {
-            $strList.Add($RawValue)
-        }
-        else {
-            foreach ($item in $RawValue) {
-                $strList.Add([string]$item)
-            }
-        }
-    }
-    return [string[]]$strList.ToArray()
-}
-
 function Assert-QSettingsSnapshotValid {
     param(
         [Parameter(Mandatory = $true)][object]$Node
@@ -734,7 +716,11 @@ function Assert-QSettingsSnapshotValid {
             [void][Convert]::FromBase64String([string]$val.value)
         }
         elseif ($kindStr -eq "MultiString") {
-            [void](Convert-MultiStringValueToArray -RawValue $val.value)
+            if ($null -ne $val.value -and -not ($val.value -is [string])) {
+                foreach ($item in $val.value) {
+                    [void][string]$item
+                }
+            }
         }
         elseif ($kindStr -eq "DWord") {
             [void][int]$val.value
@@ -792,13 +778,15 @@ function Import-QSettingsSnapshotRecursive {
         $kind = [System.Enum]::Parse([Microsoft.Win32.RegistryValueKind], $kindStr)
         # PowerShell パイプラインによる [byte[]] / [string[]] アンロール防止のため SetValue を直接呼ぶ
         if ($kindStr -eq "Binary") {
-            [byte[]]$bytesVal = if ([string]::IsNullOrEmpty([string]$val.value)) {
-                [byte[]]@()
+            # 式形式 if 代入は空 [byte[]] を $null にアンロールするため文形式で直接 SetValue する
+            if ([string]::IsNullOrEmpty([string]$val.value)) {
+                $emptyBytes = [byte[]]([System.Array]::CreateInstance([byte], 0))
+                $TargetKey.SetValue($valName, $emptyBytes, $kind)
             }
             else {
-                [Convert]::FromBase64String([string]$val.value)
+                [byte[]]$bytesVal = [Convert]::FromBase64String([string]$val.value)
+                $TargetKey.SetValue($valName, $bytesVal, $kind)
             }
-            $TargetKey.SetValue($valName, $bytesVal, $kind)
         }
         elseif ($kindStr -eq "MultiString") {
             $strList = New-Object System.Collections.Generic.List[string]
