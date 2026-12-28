@@ -15,6 +15,14 @@
 | [シナリオ: COACH](シナリオ_COACH.md) | `COACH` | `ST-COACH-*` | 対等モード選択・BOT・コーチ MCP・段階ヒントマスク・大悪手保留・頻度 4 観点・待った・1手おまかせ・3 局面振り返り |
 | [シナリオ: 横断・複合・回帰](シナリオ_横断・複合・回帰.md) | 横断・回帰 | `ST-E2E-*` | モード間連続遷移・MCP 切断再接続・連続新規対局／強制終了・複合障害隔離・通常対局非回帰・リリーススモーク |
 
+### 関連実行スキル・補助ツール
+
+| 種別 | パス | 役割 |
+| :--- | :--- | :--- |
+| 実行スキル | [.agents/skills/run-system-test/SKILL.md](../../.agents/skills/run-system-test/SKILL.md) | `windows-mcp` による実画面システムテスト標準手順（Phase 0〜4） |
+| 環境退避・復元ツール | [scripts/system_test_env.ps1](../../scripts/system_test_env.ps1) | 排他ロック・`%APPDATA%\Shogi_MCP\` / `QSettings` SHA-256 退避復元・ポート `8765`／プロセス確認・`.kif` フィクスチャ生成 |
+| レポート生成ツール | [scripts/generate_system_test_report.py](../../scripts/generate_system_test_report.py) | `.agent_logs/system_tests/<RunId>/results.json` から `report.md` を自動生成 |
+
 ## 2. 共通シナリオテンプレート
 
 各領域別ドキュメントの全シナリオは、作成者以外の担当者でも再現・合否判定できるよう以下の項目を統一形式で記載します。
@@ -55,14 +63,20 @@
 
 1. **実施順序の推奨**:
    - Step 1: `ENV-AUTO` の自動テスト全件・ライセンス検査・Rust テストを実行し、自動参照ケースの証跡を採取する。
-   - Step 2: `ENV-DEV-WIN` で実機手動シナリオ（音声試聴、カットイン視覚同期、IME・ウィンドウリサイズ、MCP クライアント実接続、複合障害注入）を実施する。
-   - Step 3: `ENV-CLEAN-WIN` でインストーラー検証シナリオ（導入・初回起動・`stdio` ブリッジ・エンジン USI・ライセンス同梱・アンインストール）を実施する。
-2. **合格基準**:
+   - Step 2: `ENV-DEV-WIN` のうち `windows-mcp` 対応項目を [run-system-test](../../.agents/skills/run-system-test/SKILL.md) スキルで直列実行し、`results.json` と原寸 PNG エビデンス・`report.md` を採取する。
+   - Step 3: `windows-mcp` で実行不可・危険な観点（音声聴感、王手カットイン同期約 1.15 秒／透過体感 `ST-AUD-009`、日本語 IME 変換確定 `Enter` `ST-PLAY-006`、ドラッグ＆ドロップ `ST-PLAY-014`、PC 全体ネットワーク遮断、高 DPI 変更 125% / 150%）を `ENV-DEV-WIN` で人間が手動確認する。
+   - Step 4: `ENV-CLEAN-WIN` でインストーラー検証シナリオ（クリーン Windows 導入 6 項目：`ST-APP-001`〜`004`, `ST-ENG-001`, `ST-E2E-012`）を CI `installer.yml` / Windows Sandbox で実施する。
+2. **実行結果（`results.json`）と気づき記録規約**:
+   - 実行ログ・原寸 PNG・`results.json`・`report.md`・`.kif` フィクスチャはすべて `.gitignore` 対象の `.agent_logs/system_tests/<RunId>/`（フィクスチャは `fixtures/`）に保存し、Git へコミットしない。
+   - `scenarios[].observations[]`（`category` / `severity` / `summary` / `detail` / `suggested_action` / `evidence_file`）および簡易メモ `scenarios[].notes` は `generate_system_test_report.py` により重複なく横断集計され、`summary.observation_count` へ計上される。
+   - 切り出し対象は `manual_items[]` へ記録し、`PASS` 扱いしない。
+3. **合格基準**:
    - **P0**: 100% `PASS` であること（1 件でも `FAIL` があればリリース不可）。
    - **P1**: 100% `PASS` であること（やむを得ない既知制約は人間承認＋回避策文書化＋不具合 Issue 化）。
    - **P2**: 全件実施し、`FAIL` 項目は重要度判定のうえ修正または後続 Issue 化すること。
-3. **不具合起票ルール**:
-   - `FAIL` を検出した際は、シナリオ ID・対象原典 ID・再現手順・期待結果／実際結果・証跡（ログ／スクリーンショット／対象コミット SHA）を添えて不具合 Issue を起票する。
+4. **不具合起票ルール**:
+   - `FAIL` や気づき項目は独断で一括起票せず、ユーザー確認のうえ 4 分類（`file_bug` / `ux_improvement` / `spec_check` / `note_only`）へトリアージする。
+   - `file_bug` はシナリオ ID・対象原典 ID・再現手順・期待結果／実際結果・証跡（ログ／スクリーンショット／対象コミット SHA）を添えて不具合 Issue を起票する。
    - 確定済み原典（`設計/原典/`）への矛盾や解釈変更が必要と判断された場合は、直接原典を編集せず `設計/原典_draft/` へ RFC を出力して人間の承認を仰ぐ。
 
 ## 5. シナリオ件数サマリ
