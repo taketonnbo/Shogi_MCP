@@ -178,6 +178,7 @@ def collect_observation_rows(
         for note_text in _normalize_str_list(scenario.get("notes")):
             if note_text in obs_summaries:
                 continue
+            obs_summaries.add(note_text)
             rows.append(
                 {
                     "source": source_label,
@@ -300,16 +301,23 @@ def _read_errors_summary_excerpt(
     errors_summary_file: str,
     max_lines: int,
 ) -> tuple[str | None, int]:
-    """errors_summary.txt が実在する場合に抜粋テキストと省略行数を返す."""
+    """errors_summary.txt が base_dir 配下に実在する場合のみ抜粋テキストと省略行数を返す."""
     if base_dir is None or max_lines <= 0 or not errors_summary_file:
         return None, 0
     candidate = Path(errors_summary_file)
-    if not candidate.is_absolute():
-        candidate = base_dir / candidate
-    if not candidate.is_file():
+    if candidate.is_absolute():
+        return None, 0
+    resolved_base = base_dir.resolve()
+    try:
+        resolved_target = (resolved_base / candidate).resolve()
+    except OSError:
+        return None, 0
+    if not resolved_target.is_relative_to(resolved_base):
+        return None, 0
+    if not resolved_target.is_file():
         return None, 0
     try:
-        content = candidate.read_text(encoding="utf-8-sig")
+        content = resolved_target.read_text(encoding="utf-8-sig")
     except OSError:
         return None, 0
     lines = content.splitlines()
@@ -421,6 +429,8 @@ def render_report(
         f"`{summary['blocked']}` | `{summary['skip']}` | `{summary['pass_rate']:.1f}%` | "
         f"`{summary['observation_count']}` |"
     )
+    lines.append("")
+    lines.append("*通過率の算出定義: `PASS / 総数`（`SKIP` を含む）*")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -584,12 +594,14 @@ def render_report(
         max_lines=max_log_excerpt_lines,
     )
     if excerpt is not None:
+        max_bt_run = max((len(m.group(0)) for m in re.finditer(r"`+", excerpt)), default=0)
+        fence = "`" * max(3, max_bt_run + 1)
         lines.append("")
         lines.append(f"### `{file_label}` 抜粋")
         lines.append("")
-        lines.append("```text")
+        lines.append(f"{fence}text")
         lines.append(excerpt)
-        lines.append("```")
+        lines.append(fence)
         if omitted > 0:
             lines.append("")
             lines.append(f"*(以降 {omitted} 行省略 — 全文は {errors_link} を参照)*")
