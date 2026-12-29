@@ -59,7 +59,7 @@ class McpConnectionDialog(QDialog):
         server_caption.setProperty("labelRole", "cardCaption")
         server_layout.addWidget(server_caption)
 
-        self.server_status_label = QLabel("● 停止中", self.server_card)
+        self.server_status_label = QLabel("停止中", self.server_card)
         self.server_status_label.setProperty("statusTextRole", "error")
         server_layout.addWidget(self.server_status_label)
 
@@ -80,7 +80,7 @@ class McpConnectionDialog(QDialog):
         agent_caption.setProperty("labelRole", "cardCaption")
         agent_layout.addWidget(agent_caption)
 
-        self.agent_status_label = QLabel("● 未接続（待機中）", self.agent_card)
+        self.agent_status_label = QLabel("未接続（待機中）", self.agent_card)
         self.agent_status_label.setProperty("statusTextRole", "error")
         agent_layout.addWidget(self.agent_status_label)
 
@@ -166,7 +166,7 @@ class McpConnectionDialog(QDialog):
                 "2. ご利用の AI クライアント（Cursor / Claude Desktop / Codex 等）の"
                 " MCP 設定へ登録します。"
             ),
-            "3. 右上のステータスバッジが緑色の「● AI 接続済み」へ変わったら対局準備完了です。",
+            "3. 右上のステータスバッジが緑色の「AI 接続済み」へ変わったら対局準備完了です。",
         ):
             step_label = QLabel(step_text, guide_card)
             step_label.setProperty("labelRole", "guideStep")
@@ -208,7 +208,7 @@ class McpConnectionDialog(QDialog):
                 self.server_status_label,
                 self.server_detail_label,
             )
-            self.server_status_label.setText(f"● 稼働中 ({info.host}:{info.port})")
+            self.server_status_label.setText(f"稼働中（{info.host}:{info.port}）")
             self.server_detail_label.setText(
                 f"ローカルループバック {info.host}:{info.port} で待ち受け中です。"
             )
@@ -222,7 +222,7 @@ class McpConnectionDialog(QDialog):
                     self.agent_detail_label,
                     self.agent_activity_label,
                 )
-                self.agent_status_label.setText("● 接続済み")
+                self.agent_status_label.setText("接続済み")
                 self.agent_detail_label.setText(
                     f"クライアント: {client_name}（セッション: {info.active_session_count}）"
                 )
@@ -237,7 +237,7 @@ class McpConnectionDialog(QDialog):
                     self.agent_detail_label,
                     self.agent_activity_label,
                 )
-                self.agent_status_label.setText("● 未接続（待機中）")
+                self.agent_status_label.setText("未接続（待機中）")
                 self.agent_detail_label.setText("AI エージェントからの接続を待っています。")
                 self.agent_activity_label.setText(
                     f"最終通信: {format_last_activity_ja(info.last_activity_at)}"
@@ -249,7 +249,7 @@ class McpConnectionDialog(QDialog):
                 self.server_status_label,
                 self.server_detail_label,
             )
-            self.server_status_label.setText("● 停止中")
+            self.server_status_label.setText("停止中")
             error_detail = (
                 info.error_message
                 if (info is not None and info.error_message)
@@ -264,7 +264,7 @@ class McpConnectionDialog(QDialog):
                 self.agent_detail_label,
                 self.agent_activity_label,
             )
-            self.agent_status_label.setText("● 未接続")
+            self.agent_status_label.setText("未接続")
             self.agent_detail_label.setText("MCP サーバが停止中のため接続を待機できません。")
             self.agent_activity_label.setText("最終通信: —")
 

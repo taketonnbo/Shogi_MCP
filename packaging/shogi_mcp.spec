@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 SRC_DIR = PROJECT_ROOT / "src"
 PERSONA_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "personas"
 BRANDING_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "branding"
+ICONS_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "icons"
 AUDIO_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "audio"
 AUDIO_BGM_ASSETS_DIR = AUDIO_ASSETS_DIR / "bgm"
 AUDIO_SE_ASSETS_DIR = AUDIO_ASSETS_DIR / "se"
@@ -33,6 +34,12 @@ if not BRANDING_ASSETS_DIR.is_dir():
         f"必須ブランドアセットディレクトリが見つかりません: {BRANDING_ASSETS_DIR}"
     )
 GUI_DATAS.append((str(BRANDING_ASSETS_DIR), "shogi_mcp/assets/branding"))
+
+if not ICONS_ASSETS_DIR.is_dir():
+    raise FileNotFoundError(
+        f"必須 UI アイコンディレクトリが見つかりません: {ICONS_ASSETS_DIR}"
+    )
+GUI_DATAS.append((str(ICONS_ASSETS_DIR), "shogi_mcp/assets/icons"))
 
 if PERSONA_ASSETS_DIR.is_dir():
     GUI_DATAS.append((str(PERSONA_ASSETS_DIR), "shogi_mcp/assets/personas"))

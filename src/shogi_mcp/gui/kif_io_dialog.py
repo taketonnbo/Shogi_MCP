@@ -34,6 +34,7 @@ from shogi_mcp.domain import (
     export_kif_bytes,
     parse_kif,
 )
+from shogi_mcp.gui.icons import apply_button_icon, load_svg_icon_pixmap
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 
 KIF_DIALOG_MODE_IMPORT = "import"
@@ -105,7 +106,7 @@ def build_export_preview_text(
     if len(lines) <= max_lines:
         return "\n".join(lines)
     omitted = len(lines) - max_lines
-    return "\n".join([*lines[:max_lines], f"...（以下 {omitted} 行を省略）"])
+    return "\n".join([*lines[:max_lines], f"…（以下 {omitted} 行を省略）"])
 
 
 def _default_open_file_picker(parent: QWidget) -> str:
@@ -272,9 +273,19 @@ class KifIoDialog(QDialog):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
-        heading = QLabel("📥 .kif 棋譜を読み込む", self)
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(6)
+        heading_icon = QLabel(self)
+        heading_icon.setFixedSize(18, 18)
+        heading_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        imp_pm = load_svg_icon_pixmap("import_kif", color_token="text-primary", size_px=16)
+        if not imp_pm.isNull():
+            heading_icon.setPixmap(imp_pm)
+        heading_row.addWidget(heading_icon)
+        heading = QLabel(".kif 棋譜を読み込む", self)
         heading.setProperty("labelRole", "sectionTitle")
-        root.addWidget(heading)
+        heading_row.addWidget(heading, 1)
+        root.addLayout(heading_row)
 
         desc = QLabel(
             "平手初期局面の .kif ファイル（UTF-8 / Shift-JIS 自動判定）を読み込み、"
@@ -317,9 +328,19 @@ class KifIoDialog(QDialog):
         err_layout.setContentsMargins(14, 10, 14, 10)
         err_layout.setSpacing(4)
 
-        self.error_title_label = QLabel("⚠ 棋譜を読み込めませんでした", self.error_card)
+        err_title_row = QHBoxLayout()
+        err_title_row.setSpacing(6)
+        err_icon = QLabel(self.error_card)
+        err_icon.setFixedSize(16, 16)
+        err_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        err_pm = load_svg_icon_pixmap("warning", color_token="status-error-text", size_px=15)
+        if not err_pm.isNull():
+            err_icon.setPixmap(err_pm)
+        err_title_row.addWidget(err_icon)
+        self.error_title_label = QLabel("棋譜を読み込めませんでした", self.error_card)
         self.error_title_label.setProperty("statusTextRole", "error")
-        err_layout.addWidget(self.error_title_label)
+        err_title_row.addWidget(self.error_title_label, 1)
+        err_layout.addLayout(err_title_row)
 
         self.error_detail_label = QLabel("", self.error_card)
         self.error_detail_label.setProperty("labelRole", "kifErrorText")
@@ -402,7 +423,13 @@ class KifIoDialog(QDialog):
         self.import_add_only_button.clicked.connect(lambda: self._confirm_import(False))
         footer.addWidget(self.import_add_only_button)
 
-        self.import_and_review_button = QPushButton("追加してすぐ振り返る →", self)
+        self.import_and_review_button = QPushButton("追加してすぐ振り返る", self)
+        apply_button_icon(
+            self.import_and_review_button,
+            "arrow_right",
+            color_token="text-on-accent",
+            size_px=14,
+        )
         self.import_and_review_button.setProperty("btnRole", "primary")
         self.import_and_review_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_and_review_button.setEnabled(False)
@@ -415,9 +442,19 @@ class KifIoDialog(QDialog):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
-        heading = QLabel("📤 .kif 棋譜を書き出す", self)
+        heading_row = QHBoxLayout()
+        heading_row.setSpacing(6)
+        heading_icon = QLabel(self)
+        heading_icon.setFixedSize(18, 18)
+        heading_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        exp_pm = load_svg_icon_pixmap("export_kif", color_token="text-primary", size_px=16)
+        if not exp_pm.isNull():
+            heading_icon.setPixmap(exp_pm)
+        heading_row.addWidget(heading_icon)
+        heading = QLabel(".kif 棋譜を書き出す", self)
         heading.setProperty("labelRole", "sectionTitle")
-        root.addWidget(heading)
+        heading_row.addWidget(heading, 1)
+        root.addLayout(heading_row)
 
         options_card = QFrame(self)
         options_card.setProperty("panelRole", "card")
@@ -525,9 +562,7 @@ class KifIoDialog(QDialog):
         self.preview_players_label.setText(
             f"☗ 先手: {record.header.sente_name}　／　☖ 後手: {record.header.gote_name}"
         )
-        self.validation_status_label.setText(
-            f"✓ 全 {record.total_moves} 手の合法手検証に合格しました"
-        )
+        self.validation_status_label.setText(f"全 {record.total_moves}手の合法手検証に合格しました")
         self.preview_card.setVisible(True)
         self.import_add_only_button.setEnabled(True)
         self.import_and_review_button.setEnabled(True)
@@ -536,7 +571,7 @@ class KifIoDialog(QDialog):
         """0 手かつ終局情報なしの空棋譜を拒否する."""
         if record.total_moves == 0 and record.result is None:
             self._set_import_error(
-                "棋譜に指し手が含まれていません。1 手以上の手順または終局情報を含む"
+                "棋譜に指し手が含まれていません。1手以上の手順または終局情報を含む"
                 " .kif ファイルを選択してください。"
             )
             return False

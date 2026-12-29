@@ -263,10 +263,10 @@ def test_coaching_e2e_full_gameplay_review_preview_and_rematch_flows(
         # 2. 段階ヒント循環（○○○ → ●○○ → ●●○ → ●●● → ○○○）
         hint_btn = window.coaching_action_bar.hint_button
         for expected_stage, expected_label in (
-            (HintStage.STRATEGY, "💡 方針 ●○○"),
-            (HintStage.PIECE, "💡 駒 ●●○"),
-            (HintStage.ARROW, "💡 矢印 ●●●"),
-            (HintStage.OFF, "💡 ヒント ○○○"),
+            (HintStage.STRATEGY, "方針 ●○○"),
+            (HintStage.PIECE, "駒 ●●○"),
+            (HintStage.ARROW, "矢印 ●●●"),
+            (HintStage.OFF, "ヒント ○○○"),
         ):
             qtbot.mouseClick(hint_btn, Qt.MouseButton.LeftButton)
             qtbot.waitUntil(

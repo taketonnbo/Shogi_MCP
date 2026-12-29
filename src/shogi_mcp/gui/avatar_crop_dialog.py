@@ -282,7 +282,7 @@ class AvatarCropDialog(QDialog):
         self.home_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addWidget(self.home_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        home_cap = QLabel("ホーム表示 (64px)", preview_card)
+        home_cap = QLabel("ホーム表示（64px）", preview_card)
         home_cap.setProperty("labelRole", "muted")
         home_cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addWidget(home_cap)
@@ -292,7 +292,7 @@ class AvatarCropDialog(QDialog):
         self.chat_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addWidget(self.chat_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        chat_cap = QLabel("チャット表示 (36px)", preview_card)
+        chat_cap = QLabel("チャット表示（36px）", preview_card)
         chat_cap.setProperty("labelRole", "muted")
         chat_cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addWidget(chat_cap)

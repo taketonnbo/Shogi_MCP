@@ -61,6 +61,7 @@ from shogi_mcp.domain import (
 from shogi_mcp.gui.board_widget import ShogiBoardWidget
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatFontSize
+from shogi_mcp.gui.icons import apply_button_icon, load_svg_icon
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.review_advice_panel import ReviewAdvicePanel
@@ -90,9 +91,9 @@ class ReviewReturnTarget(StrEnum):
 
 
 _RETURN_LABELS: dict[ReviewReturnTarget, str] = {
-    ReviewReturnTarget.HOME: "← ホームへ戻る",
-    ReviewReturnTarget.HISTORY: "← 対局履歴へ戻る",
-    ReviewReturnTarget.GAME_OVER: "← 終局画面へ戻る",
+    ReviewReturnTarget.HOME: "ホームへ戻る",
+    ReviewReturnTarget.HISTORY: "対局履歴へ戻る",
+    ReviewReturnTarget.GAME_OVER: "終局画面へ戻る",
 }
 
 
@@ -254,6 +255,7 @@ class ReviewView(QWidget):
         header_layout.setSpacing(8)
 
         self.back_button = QPushButton(self._return_target.back_button_label, header)
+        apply_button_icon(self.back_button, "arrow_left", color_token="text-secondary", size_px=15)
         self.back_button.setProperty("btnRole", "ghost")
         self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_button.clicked.connect(self._on_back_clicked)
@@ -285,13 +287,19 @@ class ReviewView(QWidget):
         self.compare_arrows_button.clicked.connect(self.toggle_compare_arrows)
         header_layout.addWidget(self.compare_arrows_button)
 
-        self.export_kif_button = QPushButton("📤 .kif", header)
+        self.export_kif_button = QPushButton(".kif 出力", header)
+        apply_button_icon(
+            self.export_kif_button, "export_kif", color_token="text-primary", size_px=14
+        )
         self.export_kif_button.setProperty("btnRole", "secondary")
         self.export_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_kif_button.clicked.connect(self.export_kif_requested.emit)
         header_layout.addWidget(self.export_kif_button)
 
-        self.summary_button = QPushButton("📋 まとめカルテ", header)
+        self.summary_button = QPushButton("まとめカルテ", header)
+        apply_button_icon(
+            self.summary_button, "clipboard", color_token="text-on-accent", size_px=14
+        )
         self.summary_button.setProperty("btnRole", "primary")
         self.summary_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.summary_button.clicked.connect(self.open_summary_dialog)
@@ -399,13 +407,21 @@ class ReviewView(QWidget):
         self.question_chip_buttons = self._advice_panel.question_chip_buttons
         self.question_input = self._advice_panel.question_input
         self.ask_button = self._advice_panel.ask_button
-        self.right_tabs.addTab(self._advice_panel, "💡 アドバイス")
+        self.right_tabs.addTab(
+            self._advice_panel,
+            load_svg_icon("hint", color_token="text-primary", size_px=15),
+            "アドバイス",
+        )
 
-        # --- タブ 2: 📋 棋譜 ---
+        # --- タブ 2: 棋譜 ---
         self.move_list_widget = QListWidget(self.right_tabs)
         self.move_list_widget.setProperty("listRole", "reviewMoveList")
         self.move_list_widget.currentRowChanged.connect(self._on_move_list_row_changed)
-        self.right_tabs.addTab(self.move_list_widget, "📋 棋譜")
+        self.right_tabs.addTab(
+            self.move_list_widget,
+            load_svg_icon("clipboard", color_token="text-primary", size_px=15),
+            "棋譜",
+        )
 
         body_layout.addWidget(self.right_tabs, 44)
         root.addWidget(body, 1)

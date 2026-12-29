@@ -32,6 +32,7 @@ from shogi_mcp.application import (
 from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
 from shogi_mcp.gui.branding import load_app_icon_pixmap, load_brand_logo_pixmap
 from shogi_mcp.gui.coaching_widgets import SupportFrequencySelectorWidget
+from shogi_mcp.gui.icons import apply_button_icon, load_svg_icon_pixmap
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
     McpStatusBadge,
@@ -122,7 +123,7 @@ def format_home_start_summary(
     if config.game_mode is GameMode.COACHING:
         return (
             f"あなた ＋ {short_name} vs {config.strength_level.short_ja} BOT / "
-            f"{turn_label}・サポート：{config.support_frequency.display_ja}"
+            f"{turn_label}・サポート: {config.support_frequency.display_ja}"
         )
     return f"あなた vs {short_name}（{config.strength_level.short_ja}） / {turn_label}"
 
@@ -132,16 +133,17 @@ def format_quick_start_chip_text(
     persona: AgentPersona | str,
 ) -> str:
     """Step 1 の「同じ設定ですぐ開始」チップ向け表示文言を生成する純粋ヘルパー."""
-    return f"同じ設定ですぐ開始：{format_home_start_summary(config, persona)}"
+    return f"同じ設定ですぐ開始: {format_home_start_summary(config, persona)}"
 
 
 def _build_mode_card(
     *,
     title: str,
     subtitle: str,
+    icon_name: str,
     parent: QWidget,
 ) -> tuple[QPushButton, QLabel, QLabel]:
-    """対等な大型 2 択モードカード（子ラベルでタイトル・サブタイトルを構成）を生成する."""
+    """対等な大型 2 択モードカード（SVG アイコン・タイトル・サブタイトル）を生成する."""
     btn = QPushButton("", parent)
     btn.setProperty("btnRole", "modeCardLarge")
     btn.setProperty("selected", "false")
@@ -156,12 +158,27 @@ def _build_mode_card(
     layout.setSpacing(8)
     layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+    title_row = QHBoxLayout()
+    title_row.setContentsMargins(0, 0, 0, 0)
+    title_row.setSpacing(6)
+    title_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    icon_label = QLabel(btn)
+    icon_label.setFixedSize(22, 22)
+    icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    icon_pm = load_svg_icon_pixmap(icon_name, color_token="accent-primary", size_px=20)
+    if not icon_pm.isNull():
+        icon_label.setPixmap(icon_pm)
+    title_row.addWidget(icon_label)
+
     title_label = QLabel(title, btn)
     title_label.setProperty("labelRole", "modeCardTitle")
     title_label.setProperty("selected", "false")
     title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-    layout.addWidget(title_label)
+    title_row.addWidget(title_label)
+    layout.addLayout(title_row)
 
     subtitle_label = QLabel(subtitle, btn)
     subtitle_label.setProperty("labelRole", "modeCardSubtitle")
@@ -253,10 +270,11 @@ class HomeView(QWidget):
         history_group = QHBoxLayout()
         history_group.setContentsMargins(0, 0, 0, 0)
         history_group.setSpacing(4)
-        self.history_button = QPushButton("📜 対局履歴", header)
+        self.history_button = QPushButton("対局履歴", header)
         self.history_button.setProperty("btnRole", "historyHeader")
         self.history_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.history_button.setToolTip("対局履歴一覧を開く")
+        apply_button_icon(self.history_button, "history", color_token="text-primary", size_px=15)
         self.history_button.clicked.connect(self.open_history_requested.emit)
         history_group.addWidget(self.history_button)
 
@@ -267,12 +285,15 @@ class HomeView(QWidget):
         history_group.addWidget(self.history_count_label, 0, Qt.AlignmentFlag.AlignVCenter)
         header_layout.addLayout(history_group)
 
-        self.audio_mute_button = QPushButton("🔊", header)
+        self.audio_mute_button = QPushButton("", header)
         self.audio_mute_button.setProperty("btnRole", "audioMute")
         self.audio_mute_button.setProperty("muted", "false")
         self.audio_mute_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.audio_mute_button.setToolTip("音声をミュート")
         self.audio_mute_button.setAccessibleName("音声をミュート")
+        apply_button_icon(
+            self.audio_mute_button, "volume_on", color_token="text-primary", size_px=16
+        )
         self.audio_mute_button.clicked.connect(self.toggle_mute_requested.emit)
         header_layout.addWidget(self.audio_mute_button)
 
@@ -443,8 +464,9 @@ class HomeView(QWidget):
             self._normal_mode_title_label,
             self._normal_mode_subtitle_label,
         ) = _build_mode_card(
-            title="⚔️ 通常対局",
+            title="通常対局",
             subtitle="あなた vs AI キャラ\n自由に対話しながら真剣勝負",
+            icon_name="match_normal",
             parent=self.step_mode_page,
         )
         self.normal_mode_card.clicked.connect(lambda: self._on_mode_card_clicked(GameMode.NORMAL))
@@ -455,8 +477,9 @@ class HomeView(QWidget):
             self._coaching_mode_title_label,
             self._coaching_mode_subtitle_label,
         ) = _build_mode_card(
-            title="🎓 コーチングモード",
+            title="コーチングモード",
             subtitle="あなた ＋ コーチ vs 将棋 BOT\n悪手チェックやヒントで一緒に上達",
+            icon_name="coaching",
             parent=self.step_mode_page,
         )
         self.coaching_mode_card.clicked.connect(
@@ -495,15 +518,24 @@ class HomeView(QWidget):
         qs_buttons_row.setContentsMargins(0, 0, 0, 0)
         qs_buttons_row.setSpacing(8)
 
-        self.review_latest_button = QPushButton("📜 直前を振り返る", self.quick_start_frame)
+        self.review_latest_button = QPushButton("直前を振り返る", self.quick_start_frame)
         self.review_latest_button.setProperty("btnRole", "secondary")
         self.review_latest_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(
+            self.review_latest_button, "history", color_token="text-primary", size_px=15
+        )
         self.review_latest_button.clicked.connect(self._on_review_latest_clicked)
         qs_buttons_row.addWidget(self.review_latest_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.quick_start_button = QPushButton("同じ設定ですぐ開始 →", self.quick_start_frame)
+        self.quick_start_button = QPushButton("同じ設定ですぐ開始", self.quick_start_frame)
         self.quick_start_button.setProperty("btnRole", "quickStartChip")
         self.quick_start_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(
+            self.quick_start_button,
+            "arrow_right",
+            color_token="status-connected-text",
+            size_px=14,
+        )
         self.quick_start_button.clicked.connect(self._on_quick_start_clicked)
         qs_buttons_row.addWidget(self.quick_start_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -535,11 +567,17 @@ class HomeView(QWidget):
         latest_row.addWidget(self.latest_match_summary_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.open_history_link_button = QPushButton(
-            "対局履歴一覧を見る →",
+            "対局履歴一覧を見る",
             self.quick_start_frame,
         )
         self.open_history_link_button.setProperty("btnRole", "textLink")
         self.open_history_link_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(
+            self.open_history_link_button,
+            "arrow_right",
+            color_token="accent-primary",
+            size_px=13,
+        )
         self.open_history_link_button.clicked.connect(self.open_history_requested.emit)
         latest_row.addWidget(self.open_history_link_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -583,17 +621,26 @@ class HomeView(QWidget):
 
         step2_footer = QHBoxLayout()
         step2_footer.setSpacing(10)
-        self.back_to_mode_button = QPushButton("← モードに戻る", self.step_persona_page)
+        self.back_to_mode_button = QPushButton("モードに戻る", self.step_persona_page)
         self.back_to_mode_button.setProperty("btnRole", "secondary")
         self.back_to_mode_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_to_mode_button.setMinimumHeight(38)
+        apply_button_icon(
+            self.back_to_mode_button, "arrow_left", color_token="text-primary", size_px=14
+        )
         self.back_to_mode_button.clicked.connect(lambda: self.go_to_step(WIZARD_STEP_MODE))
         step2_footer.addWidget(self.back_to_mode_button)
         step2_footer.addStretch(1)
 
         self.next_to_confirm_button = QPushButton(
-            "次へ：手番・強さを選ぶ →",
+            "次へ: 手番・強さを選ぶ",
             self.step_persona_page,
+        )
+        apply_button_icon(
+            self.next_to_confirm_button,
+            "arrow_right",
+            color_token="text-on-accent",
+            size_px=14,
         )
         self.next_to_confirm_button.setProperty("btnRole", "primary")
         self.next_to_confirm_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -705,17 +752,24 @@ class HomeView(QWidget):
         self.offline_notice_frame.setProperty("panelRole", "offlineNotice")
         notice_layout = QHBoxLayout(self.offline_notice_frame)
         notice_layout.setContentsMargins(12, 7, 12, 7)
+        self.offline_notice_icon_label = QLabel(self.offline_notice_frame)
+        self.offline_notice_icon_label.setFixedSize(16, 16)
+        self.offline_notice_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        notice_layout.addWidget(self.offline_notice_icon_label)
         self.offline_notice_label = QLabel("", self.offline_notice_frame)
         self.offline_notice_label.setProperty("labelRole", "offlineNoticeText")
         self.offline_notice_label.setWordWrap(True)
-        notice_layout.addWidget(self.offline_notice_label)
+        notice_layout.addWidget(self.offline_notice_label, 1)
         step3_layout.addWidget(self.offline_notice_frame)
         step3_layout.addStretch(1)
 
-        # Step 3 フッター（← 戻る ＋ プライマリ開始ボタン）
+        # Step 3 フッター（戻る ＋ プライマリ開始ボタン）
         step3_footer = QHBoxLayout()
         step3_footer.setSpacing(12)
-        self.back_to_persona_button = QPushButton("← 戻る", self.step_confirm_page)
+        self.back_to_persona_button = QPushButton("戻る", self.step_confirm_page)
+        apply_button_icon(
+            self.back_to_persona_button, "arrow_left", color_token="text-primary", size_px=14
+        )
         self.back_to_persona_button.setProperty("btnRole", "secondary")
         self.back_to_persona_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_to_persona_button.setMinimumHeight(42)
@@ -847,10 +901,20 @@ class HomeView(QWidget):
             self.offline_notice_frame.setVisible(False)
             return
         if self._selected_game_mode is GameMode.COACHING:
+            check_pm = load_svg_icon_pixmap(
+                "check", color_token="status-connected-text", size_px=14
+            )
+            if not check_pm.isNull():
+                self.offline_notice_icon_label.setPixmap(check_pm)
+                self.offline_notice_icon_label.setVisible(True)
+            else:
+                self.offline_notice_icon_label.setVisible(False)
             self.offline_notice_label.setText(
-                "✓ MCP 未接続でも内蔵エンジン BOT とそのまま対局できます"
+                "MCP 未接続でも内蔵エンジン BOT とそのまま対局できます"
             )
         else:
+            self.offline_notice_icon_label.clear()
+            self.offline_notice_icon_label.setVisible(False)
             self.offline_notice_label.setText(
                 "※ AI エージェント未接続のままでも盤面を開き、後から接続できます"
             )
@@ -1068,7 +1132,13 @@ class HomeView(QWidget):
 
     def set_audio_muted(self, muted: bool) -> None:
         """ヘッダーのクイックミュートボタン表示を最新のミュート状態へ同期する."""
-        self.audio_mute_button.setText("🔇" if muted else "🔊")
+        self.audio_mute_button.setText("")
+        apply_button_icon(
+            self.audio_mute_button,
+            "volume_off" if muted else "volume_on",
+            color_token="status-error-text" if muted else "text-primary",
+            size_px=16,
+        )
         self.audio_mute_button.setProperty("muted", "true" if muted else "false")
         tooltip = "音声ミュートを解除" if muted else "音声をミュート"
         self.audio_mute_button.setToolTip(tooltip)
@@ -1100,12 +1170,12 @@ class HomeView(QWidget):
             client_name = (info.connected_client_name or "").strip()
             if client_name:
                 self.banner_title_label.setText(
-                    f"AI エージェント接続済み ({client_name}) — 対局準備 OK ✓"
+                    f"AI エージェント接続済み（{client_name}）— 対局準備完了"
                 )
             else:
-                self.banner_title_label.setText("AI エージェント接続済み — 対局準備 OK ✓")
+                self.banner_title_label.setText("AI エージェント接続済み — 対局準備完了")
             self.banner_detail_label.setText(
-                f"MCP サーバ稼働中 ({info.host}:{info.port}) ・ "
+                f"MCP サーバ稼働中（{info.host}:{info.port}）・"
                 f"アクティブセッション: {info.active_session_count}"
             )
             self.banner_detail_label.setVisible(False)

@@ -42,11 +42,11 @@ def resolve_coaching_turn_status(snapshot: GameSnapshot) -> tuple[str, str] | No
     if cs is not None and cs.has_pending_blunder:
         return ("ちょっと待った！確認待ち", "blunder_hold")
     if cs is not None and cs.analyzing_move:
-        return ("局面確認中...", "agent_wait")
+        return ("局面確認中…", "agent_wait")
     if (cs is not None and cs.bot_thinking) or snapshot.current_participant is Participant.AGENT:
         turn_ja = snapshot.position.turn.display_ja
         return (
-            f"{snapshot.strength_level.short_ja} BOT 思考中...（{turn_ja}）",
+            f"{snapshot.strength_level.short_ja} BOT 思考中…（{turn_ja}）",
             "agent_wait",
         )
     return (f"あなたの手番（{snapshot.position.turn.display_ja}）", "human_turn")
@@ -283,7 +283,7 @@ class CoachingUiController(QObject):
             self._show_status(str(exc), 5000)
 
     def on_blunder_undo_clicked(self) -> None:
-        """「ちょっと待った！」バナーの「↩ やり直す」で直前着手を巻き戻す (CN-COACH-005)."""
+        """「ちょっと待った！」バナーの「やり直す」で直前着手を巻き戻す (CN-COACH-005)."""
         try:
             snapshot = self._service.undo_pending_blunder()
             self._apply_snapshot(snapshot)
@@ -325,4 +325,4 @@ class CoachingUiController(QObject):
     def on_blunder_detected(self, warning: object, *, is_game_view_active: bool) -> None:
         """`GameSignalBridge.blunder_detected` 受信時の通知フィードバック."""
         if isinstance(warning, BlunderWarning) and is_game_view_active:
-            self._show_status(f"⚠️ ちょっと待った！ {warning.summary_ja}", 6000)
+            self._show_status(f"ちょっと待った！ {warning.summary_ja}", 6000)

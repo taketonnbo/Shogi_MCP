@@ -412,13 +412,13 @@ def test_coaching_mode_ui_hint_cycle_and_normal_mode_non_regression(qtbot: Any) 
 
         # 3. ヒントボタンの ○○○ → ●○○ → ●●○ → ●●● → ○○○ サイクルと Lv 表記不在を検証
         hint_btn = window.coaching_action_bar.hint_button
-        assert hint_btn.text() == "💡 ヒント ○○○"
+        assert hint_btn.text() == "ヒント ○○○"
 
         expected_stages = (
-            (HintStage.STRATEGY, "💡 方針 ●○○"),
-            (HintStage.PIECE, "💡 駒 ●●○"),
-            (HintStage.ARROW, "💡 矢印 ●●●"),
-            (HintStage.OFF, "💡 ヒント ○○○"),
+            (HintStage.STRATEGY, "方針 ●○○"),
+            (HintStage.PIECE, "駒 ●●○"),
+            (HintStage.ARROW, "矢印 ●●●"),
+            (HintStage.OFF, "ヒント ○○○"),
         )
         for expected_stage, expected_label in expected_stages:
             qtbot.mouseClick(hint_btn, Qt.MouseButton.LeftButton)
@@ -611,7 +611,10 @@ def test_coaching_frequency_switch_quick_chips_undo_proxy_and_audio_sync(
         sys_proxy = window.chat_panel.system_logs[0]
         assert sys_proxy.system_kind == "proxy_move"
         assert sys_proxy.log_label.property("labelRole") == "chatSystemProxy"
-        assert "─── ✨" in sys_proxy.log_label.text()
+        assert sys_proxy.prefix_line.text() == "───"
+        assert (
+            sys_proxy.icon_label.pixmap() is not None and not sys_proxy.icon_label.pixmap().isNull()
+        )
         assert "1手おまかせ" in sys_proxy.log_label.text()
 
         # 2. クイック質問チップ: 「次に何を目指す？」でチャット送信、コーチ返答で TTS 読み上げ
@@ -1019,7 +1022,11 @@ def test_chat_system_log_row_renders_undo_and_blunder_undo_in_style_c(qtbot: Any
         sys_blunder = window.chat_panel.system_logs[0]
         assert sys_blunder.system_kind == "blunder_undo"
         assert sys_blunder.log_label.property("labelRole") == "chatSystemBlunder"
-        assert "─── ↩" in sys_blunder.log_label.text()
+        assert sys_blunder.prefix_line.text() == "───"
+        assert (
+            sys_blunder.icon_label.pixmap() is not None
+            and not sys_blunder.icon_label.pixmap().isNull()
+        )
         assert "ちょっと待った" in sys_blunder.log_label.text()
 
         # 2. 通常待った → system_logs へ 2 件目（通常待ったスタイル）
@@ -1037,7 +1044,10 @@ def test_chat_system_log_row_renders_undo_and_blunder_undo_in_style_c(qtbot: Any
         sys_undo = window.chat_panel.system_logs[1]
         assert sys_undo.system_kind == "undo"
         assert sys_undo.log_label.property("labelRole") == "chatSystemUndo"
-        assert "─── ↩" in sys_undo.log_label.text()
+        assert sys_undo.prefix_line.text() == "───"
+        assert (
+            sys_undo.icon_label.pixmap() is not None and not sys_undo.icon_label.pixmap().isNull()
+        )
         assert "待った" in sys_undo.log_label.text()
 
         # 3. 文字サイズ変更にもシステムログが追従すること
@@ -1274,7 +1284,7 @@ def test_home_start_summary_and_quick_start_chip_helpers() -> None:
     assert normal_summary == "あなた vs アリス（竹） / ☗ あなた先手"
     assert "サポート" not in normal_summary
     assert format_quick_start_chip_text(normal_cfg, alice) == (
-        "同じ設定ですぐ開始：あなた vs アリス（竹） / ☗ あなた先手"
+        "同じ設定ですぐ開始: あなた vs アリス（竹） / ☗ あなた先手"
     )
 
     coaching_cfg = HomeStartConfig(
@@ -1284,9 +1294,9 @@ def test_home_start_summary_and_quick_start_chip_helpers() -> None:
         strength_level=StrengthLevel.TAKE,
     )
     coaching_summary = format_home_start_summary(coaching_cfg, alice)
-    assert coaching_summary == "あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
+    assert coaching_summary == "あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート: 標準"
     assert format_quick_start_chip_text(coaching_cfg, alice) == (
-        "同じ設定ですぐ開始：あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート：標準"
+        "同じ設定ですぐ開始: あなた ＋ アリス vs 竹 BOT / ☗ あなた先手・サポート: 標準"
     )
 
     gote_coaching_cfg = HomeStartConfig(
@@ -1296,7 +1306,7 @@ def test_home_start_summary_and_quick_start_chip_helpers() -> None:
         strength_level=StrengthLevel.MATSU,
     )
     gote_summary = format_home_start_summary(gote_coaching_cfg, custom)
-    assert gote_summary == "あなた ＋ 蒼井 れん vs 松 BOT / ☖ あなた後手・サポート：控えめ"
+    assert gote_summary == "あなた ＋ 蒼井 れん vs 松 BOT / ☖ あなた後手・サポート: 控えめ"
 
     for text in (normal_summary, coaching_summary, gote_summary):
         for forbidden in ("プリセット", "おすすめ", "推奨", "初心者向け", "ロールプレイ"):

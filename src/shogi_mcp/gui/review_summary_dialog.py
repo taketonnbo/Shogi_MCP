@@ -20,6 +20,7 @@ from shogi_mcp.application import (
     MoveReviewItem,
     MoveReviewVerdict,
 )
+from shogi_mcp.gui.icons import apply_button_icon, load_svg_icon_pixmap
 from shogi_mcp.gui.theme import review_badge_tokens
 
 _VERDICT_BADGE_MAP: dict[MoveReviewVerdict, tuple[str, str]] = {
@@ -125,16 +126,26 @@ class ReviewSummaryDialog(QDialog):
         root.setSpacing(12)
 
         # ヘッダー情報
-        title_label = QLabel("📋 振り返りまとめカルテ", self)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_icon = QLabel(self)
+        title_icon.setFixedSize(20, 20)
+        title_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        clip_pm = load_svg_icon_pixmap("clipboard", color_token="text-primary", size_px=18)
+        if not clip_pm.isNull():
+            title_icon.setPixmap(clip_pm)
+        title_row.addWidget(title_icon)
+        title_label = QLabel("振り返りまとめカルテ", self)
         title_label.setProperty("labelRole", "overlayTitle")
-        root.addWidget(title_label)
+        title_row.addWidget(title_label, 1)
+        root.addLayout(title_row)
 
         good_count = sum(1 for it in result.items if it.verdict is MoveReviewVerdict.GOOD)
         question_count = sum(1 for it in result.items if it.verdict is MoveReviewVerdict.QUESTION)
         blunder_count = sum(1 for it in result.items if it.verdict is MoveReviewVerdict.BLUNDER)
         status_note = "解析完了" if result.completed else "解析途中"
         meta_label = QLabel(
-            f"{match_title} · 視点: {result.target_turn.display_ja} · {status_note} "
+            f"{match_title}・視点: {result.target_turn.display_ja}・{status_note} "
             f"（好手 {good_count} / やや疑問 {question_count} / 見直し推奨 {blunder_count}）",
             self,
         )
@@ -269,7 +280,8 @@ class ReviewSummaryDialog(QDialog):
         diff_label.setProperty("labelRole", "muted")
         header.addWidget(diff_label, 1)
 
-        jump_btn = QPushButton("この局面へジャンプ →", card)
+        jump_btn = QPushButton("この局面へジャンプ", card)
+        apply_button_icon(jump_btn, "arrow_right", color_token="text-primary", size_px=13)
         jump_btn.setProperty("btnRole", "secondary")
         jump_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         jump_btn.clicked.connect(
@@ -304,4 +316,4 @@ class ReviewSummaryDialog(QDialog):
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(self._summary_text)
-        self.copy_feedback_label.setText("✓ まとめをクリップボードにコピーしました")
+        self.copy_feedback_label.setText("まとめをクリップボードにコピーしました")

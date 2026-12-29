@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import MatchHistoryEntry, MatchHistorySource
 from shogi_mcp.gui.home_view import format_history_count_badge
+from shogi_mcp.gui.icons import apply_button_icon
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 
 ConfirmDeleteCallback = Callable[[QWidget, str, str], bool]
@@ -114,7 +115,7 @@ def format_latest_match_summary_text(entry: MatchHistoryEntry) -> str:
     parts = [title, f"{entry.move_count}手", outcome_text]
     if date_part:
         parts.append(date_part)
-    return " · ".join(parts)
+    return "・".join(parts)
 
 
 def filter_history_entries(
@@ -218,7 +219,7 @@ class HistoryRowWidget(QFrame):
             meta_parts.append(entry.event)
         if entry.result_summary_ja and entry.result_summary_ja != outcome_text:
             meta_parts.append(entry.result_summary_ja)
-        self.meta_label = QLabel(" · ".join(p for p in meta_parts if p), self)
+        self.meta_label = QLabel("・".join(p for p in meta_parts if p), self)
         self.meta_label.setProperty("labelRole", "muted")
         self.meta_label.setTextFormat(Qt.TextFormat.PlainText)
         self.meta_label.setWordWrap(True)
@@ -299,7 +300,8 @@ class HistoryView(QWidget):
         header_layout.setContentsMargins(16, 8, 16, 8)
         header_layout.setSpacing(10)
 
-        self.back_button = QPushButton("← ホーム", header)
+        self.back_button = QPushButton("ホーム", header)
+        apply_button_icon(self.back_button, "arrow_left", color_token="text-secondary", size_px=15)
         self.back_button.setProperty("btnRole", "ghost")
         self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_button.clicked.connect(self.back_to_home_requested.emit)
@@ -317,7 +319,10 @@ class HistoryView(QWidget):
 
         header_layout.addStretch(1)
 
-        self.import_kif_button = QPushButton("📥 .kif を読み込む…", header)
+        self.import_kif_button = QPushButton(".kif を読み込む", header)
+        apply_button_icon(
+            self.import_kif_button, "import_kif", color_token="text-primary", size_px=15
+        )
         self.import_kif_button.setProperty("btnRole", "secondary")
         self.import_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_kif_button.clicked.connect(self.import_kif_requested.emit)
@@ -381,7 +386,10 @@ class HistoryView(QWidget):
         self.search_input.textChanged.connect(lambda _text: self._on_filter_state_changed())
         filter_layout.addWidget(self.search_input, 1)
 
-        self.reset_filter_button = QPushButton("✕ クリア", filter_bar)
+        self.reset_filter_button = QPushButton("クリア", filter_bar)
+        apply_button_icon(
+            self.reset_filter_button, "close", color_token="text-secondary", size_px=13
+        )
         self.reset_filter_button.setProperty("btnRole", "ghost")
         self.reset_filter_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_filter_button.clicked.connect(self.reset_filters)
@@ -432,7 +440,10 @@ class HistoryView(QWidget):
         empty_btn_row.setSpacing(10)
         empty_btn_row.addStretch(1)
 
-        self.empty_import_button = QPushButton("📥 .kif を読み込む…", self.empty_card)
+        self.empty_import_button = QPushButton(".kif を読み込む", self.empty_card)
+        apply_button_icon(
+            self.empty_import_button, "import_kif", color_token="text-on-accent", size_px=15
+        )
         self.empty_import_button.setProperty("btnRole", "primary")
         self.empty_import_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.empty_import_button.clicked.connect(self.import_kif_requested.emit)
