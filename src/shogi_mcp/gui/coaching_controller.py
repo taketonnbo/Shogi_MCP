@@ -283,7 +283,7 @@ class CoachingUiController(QObject):
             self._show_status(str(exc), 5000)
 
     def on_blunder_undo_clicked(self) -> None:
-        """「ちょっと待った！」バナーの「↩ やり直す」で直前着手を巻き戻す (CN-COACH-005)."""
+        """「ちょっと待った！」バナーの「やり直す」で直前着手を巻き戻す (CN-COACH-005)."""
         try:
             snapshot = self._service.undo_pending_blunder()
             self._apply_snapshot(snapshot)

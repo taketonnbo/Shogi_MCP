@@ -462,6 +462,7 @@ class ChatSystemLogRow(QFrame):
         self.icon_label = QLabel(self)
         self.icon_label.setFixedSize(14, 14)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_label.setAccessibleName("")
         icon_pm = load_svg_icon_pixmap(icon_name, color_token=icon_token, size_px=13)
         if not icon_pm.isNull():
             self.icon_label.setPixmap(icon_pm)
@@ -469,12 +470,11 @@ class ChatSystemLogRow(QFrame):
         self.log_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_label.setWordWrap(True)
         self.log_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.log_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.log_label.setProperty("labelRole", label_role)
-        layout.addStretch(1)
         layout.addWidget(self.prefix_line, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.log_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch(1)
+        layout.addWidget(self.log_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.apply_font_size(meta_px)
 

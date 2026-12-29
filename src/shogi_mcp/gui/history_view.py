@@ -115,7 +115,7 @@ def format_latest_match_summary_text(entry: MatchHistoryEntry) -> str:
     parts = [title, f"{entry.move_count}手", outcome_text]
     if date_part:
         parts.append(date_part)
-    return " · ".join(parts)
+    return "・".join(parts)
 
 
 def filter_history_entries(
@@ -219,7 +219,7 @@ class HistoryRowWidget(QFrame):
             meta_parts.append(entry.event)
         if entry.result_summary_ja and entry.result_summary_ja != outcome_text:
             meta_parts.append(entry.result_summary_ja)
-        self.meta_label = QLabel(" · ".join(p for p in meta_parts if p), self)
+        self.meta_label = QLabel("・".join(p for p in meta_parts if p), self)
         self.meta_label.setProperty("labelRole", "muted")
         self.meta_label.setTextFormat(Qt.TextFormat.PlainText)
         self.meta_label.setWordWrap(True)

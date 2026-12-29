@@ -106,7 +106,7 @@ def build_export_preview_text(
     if len(lines) <= max_lines:
         return "\n".join(lines)
     omitted = len(lines) - max_lines
-    return "\n".join([*lines[:max_lines], f"...（以下 {omitted} 行を省略）"])
+    return "\n".join([*lines[:max_lines], f"…（以下 {omitted} 行を省略）"])
 
 
 def _default_open_file_picker(parent: QWidget) -> str:

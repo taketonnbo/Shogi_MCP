@@ -78,9 +78,9 @@ class ReviewToolbarWidget(QFrame):
         self.verdict_filter_buttons: dict[str, QPushButton] = {}
         for fkey, flabel in (
             (CHIP_FILTER_ALL, "すべて（0）"),
-            (MoveReviewVerdict.BLUNDER.value, "?? (0)"),
-            (MoveReviewVerdict.QUESTION.value, "? (0)"),
-            (MoveReviewVerdict.GOOD.value, "! (0)"),
+            (MoveReviewVerdict.BLUNDER.value, "??（0）"),
+            (MoveReviewVerdict.QUESTION.value, "?（0）"),
+            (MoveReviewVerdict.GOOD.value, "!（0）"),
         ):
             fbtn = QPushButton(flabel, self)
             fbtn.setProperty("btnRole", "reviewFilterTab")
@@ -212,12 +212,12 @@ class ReviewToolbarWidget(QFrame):
 
         self.verdict_filter_buttons[CHIP_FILTER_ALL].setText(f"すべて（{len(all_important)}）")
         self.verdict_filter_buttons[MoveReviewVerdict.BLUNDER.value].setText(
-            f"?? ({blunder_count})"
+            f"??（{blunder_count}）"
         )
         self.verdict_filter_buttons[MoveReviewVerdict.QUESTION.value].setText(
-            f"? ({question_count})"
+            f"?（{question_count}）"
         )
-        self.verdict_filter_buttons[MoveReviewVerdict.GOOD.value].setText(f"! ({good_count})")
+        self.verdict_filter_buttons[MoveReviewVerdict.GOOD.value].setText(f"!（{good_count}）")
 
         if self._verdict_chip_filter == CHIP_FILTER_ALL:
             visible_items = all_important

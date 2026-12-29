@@ -636,6 +636,12 @@ class HomeView(QWidget):
             "次へ: 手番・強さを選ぶ",
             self.step_persona_page,
         )
+        apply_button_icon(
+            self.next_to_confirm_button,
+            "arrow_right",
+            color_token="text-on-accent",
+            size_px=14,
+        )
         self.next_to_confirm_button.setProperty("btnRole", "primary")
         self.next_to_confirm_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_to_confirm_button.setMinimumHeight(38)

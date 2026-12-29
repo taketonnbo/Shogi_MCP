@@ -1,6 +1,6 @@
 """棋譜振り返り画面のアドバイス・解析メモ・質問応答パネル.
 
-`review_view.py` の右カラム「💡 アドバイス」タブの内容を責務分割したモジュール。
+`review_view.py` の右カラム「アドバイス」タブの内容を責務分割したモジュール。
 診断ヘッダー、実戦手／おすすめ手比較カード、システム「解析メモ」枠、
 キャラアバター＆表情連動吹き出し、文字サイズ切替、質問チップ、自由質問欄を提供する。
 
@@ -88,7 +88,7 @@ def format_offline_free_question_response(
 
 
 class ReviewAdvicePanel(QScrollArea):
-    """振り返り画面の右カラム「💡 アドバイス」タブ本体パネル."""
+    """振り返り画面の右カラム「アドバイス」タブ本体パネル."""
 
     persona_icon_clicked = Signal(object)
     font_size_changed = Signal(str)

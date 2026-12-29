@@ -199,7 +199,7 @@ class BotOpponentBar(QFrame):
 
 
 class BlunderBannerWidget(QFrame):
-    """大悪手保留時に表示する非ブロッキング「⚠️ ちょっと待った！」バナー (CN-COACH-005).
+    """大悪手保留時に表示する非ブロッキング「ちょっと待った！」バナー (CN-COACH-005).
 
     `CN-COACH-INV-005` 遵守のため、固定の原因ラベル文字列は一切表示せず、
     検証済みの要約文と「やり直す」「そのまま指す」操作ボタンのみを提示する。
@@ -268,7 +268,7 @@ class BlunderBannerWidget(QFrame):
 
 
 class ChanceBannerWidget(QFrame):
-    """好機検知時に表示する非ブロッキング「✨ チャンス到来！」バナー (CN-COACH-006)."""
+    """好機検知時に表示する非ブロッキング「チャンス到来！」バナー (CN-COACH-006)."""
 
     dismissed = Signal()
 
@@ -332,9 +332,9 @@ class ChanceBannerWidget(QFrame):
 class CoachingActionBar(QFrame):
     """コーチングモード時のみ盤面下へ表示する操作アクションバー＋段階ヒント要約.
 
-    - 段階ヒントボタン: `💡 ヒント ○○○` → `💡 方針 ●○○` → `💡 駒 ●●○` → `💡 矢印 ●●●`
+    - 段階ヒントボタン: `ヒント ○○○` → `方針 ●○○` → `駒 ●●○` → `矢印 ●●●`（`hint.svg` アイコン付き）
       （レベル表記は一切使用しない: CN-COACH-004）
-    - `↩ 待った`、`？ 相手の狙いは`、`✨ 1手おまかせ`、サポート頻度セグメント
+    - `待った`、`？ 相手の狙いは`、`1手おまかせ`、サポート頻度セグメント
     - ヒント要約バー（`STRATEGY` / `PIECE` 段階はマスク済みテキストのみ表示: CN-COACH-INV-004）
     """
 

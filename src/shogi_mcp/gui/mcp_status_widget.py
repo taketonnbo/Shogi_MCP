@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,7 +35,7 @@ def _build_status_dot_icon(token_name: str, diameter: int = 8) -> QIcon:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(token_color(token_name))
-    painter.drawEllipse(0, 0, diameter, diameter)
+    painter.drawEllipse(QRectF(0.5, 0.5, diameter - 1.0, diameter - 1.0))
     painter.end()
     icon = QIcon()
     icon.addPixmap(pm)

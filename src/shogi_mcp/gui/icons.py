@@ -14,6 +14,7 @@ from shogi_mcp.gui.theme import THEME_TOKENS
 
 _pixmap_cache: dict[tuple[str, str, str, int, float], QPixmap] = {}
 _icon_cache: dict[tuple[str, str, str, str, str, int, float], QIcon] = {}
+_emblem_cache: dict[tuple[str, str, str, str, str, int, float], QPixmap] = {}
 _svg_text_cache: dict[str, str] = {}
 
 
@@ -31,6 +32,7 @@ def clear_icon_caches() -> None:
     """SVG テキストおよび描画済み `QPixmap` / `QIcon` キャッシュを破棄する."""
     _pixmap_cache.clear()
     _icon_cache.clear()
+    _emblem_cache.clear()
     _svg_text_cache.clear()
 
 
@@ -189,12 +191,25 @@ def load_emblem_pixmap(
 ) -> QPixmap:
     """標準 AI／カスタム等の多色和モダンエンブレム SVG を `THEME_TOKENS` 色で描画する."""
     assets_dir = resolve_icons_assets_dir()
+    safe_size = max(12, int(size_px))
+    safe_dpr = round(max(1.0, float(dpr)), 2)
+    primary_hex = THEME_TOKENS[primary_token]
+    accent_hex = THEME_TOKENS[accent_token]
+    bg_hex = THEME_TOKENS[bg_token]
+    cache_key = (str(assets_dir), emblem_name, primary_hex, accent_hex, bg_hex, safe_size, safe_dpr)
+    cached = _emblem_cache.get(cache_key)
+    if cached is not None and not cached.isNull():
+        return cached
+
     svg_text = _read_svg_text(assets_dir / f"{emblem_name}.svg")
     if svg_text is None:
         return QPixmap()
     colored = (
-        svg_text.replace("{{PRIMARY}}", THEME_TOKENS[primary_token])
-        .replace("{{ACCENT}}", THEME_TOKENS[accent_token])
-        .replace("{{BG}}", THEME_TOKENS[bg_token])
+        svg_text.replace("{{PRIMARY}}", primary_hex)
+        .replace("{{ACCENT}}", accent_hex)
+        .replace("{{BG}}", bg_hex)
     )
-    return render_svg_bytes_pixmap(colored, size_px, size_px, dpr=dpr)
+    pixmap = render_svg_bytes_pixmap(colored, safe_size, safe_size, dpr=safe_dpr)
+    if not pixmap.isNull():
+        _emblem_cache[cache_key] = pixmap
+    return pixmap

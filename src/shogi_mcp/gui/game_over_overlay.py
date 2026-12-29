@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     DEFAULT_STRENGTH_LEVEL,
+    PERSONA_ID_CUSTOM,
     RESULT_OUTCOME_AGENT_WIN,
     RESULT_OUTCOME_DRAW,
     RESULT_OUTCOME_HUMAN_WIN,
@@ -97,10 +98,10 @@ def next_bot_strength_level(current: StrengthLevel) -> StrengthLevel:
 def format_next_level_button_text(current: StrengthLevel) -> str:
     """コーチング終局オーバーレイの次レベル BOT 挑戦ボタン文言を返す."""
     if current is StrengthLevel.MATSU:
-        return f"もう一度「{StrengthLevel.MATSU.short_ja} BOT（上級）」に挑戦 →"
+        return f"もう一度「{StrengthLevel.MATSU.short_ja} BOT（上級）」に挑戦"
     nxt = next_bot_strength_level(current)
     tier = "中級" if nxt is StrengthLevel.TAKE else "上級"
-    return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦 →"
+    return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦"
 
 
 def format_next_level_button_tooltip(current: StrengthLevel) -> str:
@@ -178,7 +179,7 @@ def _draw_overlay_fallback_portrait(persona: AgentPersona, size: QSize) -> QPixm
     painter.setPen(QPen(token_color("cutin-gold"), 1.6))
     painter.drawEllipse(circle_rect)
 
-    if persona.is_default or persona.persona_id == "custom":
+    if persona.is_default or persona.persona_id == PERSONA_ID_CUSTOM:
         emblem_sz = max(36, int(round(diameter * 0.76)))
         emblem_pm = load_emblem_pixmap(
             "emblem_default_ai" if persona.is_default else "emblem_custom",
@@ -561,6 +562,12 @@ class GameOverOverlay(QWidget):
         self.rematch_next_level_button = QPushButton(
             format_next_level_button_text(DEFAULT_STRENGTH_LEVEL),
             self.coaching_actions_container,
+        )
+        apply_button_icon(
+            self.rematch_next_level_button,
+            "arrow_right",
+            color_token="text-on-accent",
+            size_px=14,
         )
         self.rematch_next_level_button.setProperty("btnRole", "primary")
         self.rematch_next_level_button.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -407,12 +407,11 @@ class ReviewView(QWidget):
         self.question_chip_buttons = self._advice_panel.question_chip_buttons
         self.question_input = self._advice_panel.question_input
         self.ask_button = self._advice_panel.ask_button
-        advice_tab_idx = self.right_tabs.addTab(
+        self.right_tabs.addTab(
             self._advice_panel,
             load_svg_icon("hint", color_token="text-primary", size_px=15),
             "アドバイス",
         )
-        _ = advice_tab_idx
 
         # --- タブ 2: 棋譜 ---
         self.move_list_widget = QListWidget(self.right_tabs)

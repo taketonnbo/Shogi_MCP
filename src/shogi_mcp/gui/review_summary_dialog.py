@@ -145,7 +145,7 @@ class ReviewSummaryDialog(QDialog):
         blunder_count = sum(1 for it in result.items if it.verdict is MoveReviewVerdict.BLUNDER)
         status_note = "解析完了" if result.completed else "解析途中"
         meta_label = QLabel(
-            f"{match_title} · 視点: {result.target_turn.display_ja} · {status_note} "
+            f"{match_title}・視点: {result.target_turn.display_ja}・{status_note} "
             f"（好手 {good_count} / やや疑問 {question_count} / 見直し推奨 {blunder_count}）",
             self,
         )
