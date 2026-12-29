@@ -234,13 +234,15 @@ class HomeView(QWidget):
         self.app_icon_label.setProperty("labelRole", "appIcon")
         self.app_icon_label.setFixedSize(26, 26)
         self.app_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.app_icon_label.setAccessibleName("Shogi_MCP")
+        # 隣接する header_title_label とのスクリーンリーダー二重読み上げを防ぐ
+        self.app_icon_label.setAccessibleName("")
         self.app_icon_label.setToolTip("Shogi_MCP")
+        # 125%〜200% 環境で縮小アンチエイリアスにより鮮明に描画するため dpr=2.0 で取得
         header_icon_pm = load_app_icon_pixmap(24, dpr=2.0)
         if not header_icon_pm.isNull():
             self.app_icon_label.setPixmap(header_icon_pm)
         else:
-            self.app_icon_label.setText("Shogi")
+            self.app_icon_label.setText("将")
         header_layout.addWidget(self.app_icon_label)
 
         self.header_title_label = QLabel("Shogi_MCP — AI 対話将棋", header)

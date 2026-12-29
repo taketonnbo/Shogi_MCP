@@ -351,13 +351,14 @@ class ShogiMainWindow(QMainWindow):
         self.game_app_icon_label.setProperty("labelRole", "appIcon")
         self.game_app_icon_label.setFixedSize(26, 26)
         self.game_app_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.game_app_icon_label.setAccessibleName("Shogi_MCP")
+        # 隣接する game_app_title_label とのスクリーンリーダー二重読み上げを防ぐ
+        self.game_app_icon_label.setAccessibleName("")
         self.game_app_icon_label.setToolTip("Shogi_MCP")
         game_icon_pm = load_app_icon_pixmap(24, dpr=2.0)
         if not game_icon_pm.isNull():
             self.game_app_icon_label.setPixmap(game_icon_pm)
         else:
-            self.game_app_icon_label.setText("Shogi")
+            self.game_app_icon_label.setText("将")
         game_header_top.addWidget(self.game_app_icon_label)
 
         self.game_app_title_label = QLabel("Shogi_MCP", self.game_header)
