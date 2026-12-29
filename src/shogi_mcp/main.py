@@ -23,6 +23,7 @@ from shogi_mcp.gui import (
     McpConnectionSignalBridge,
     ShogiMainWindow,
     build_app_stylesheet,
+    load_app_icon,
 )
 from shogi_mcp.mcp_server import (
     DEFAULT_MCP_HOST,
@@ -186,6 +187,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             app = QApplication(sys.argv)
         app.setApplicationName("Shogi_MCP")
         app.setApplicationVersion(__version__)
+        app_icon = load_app_icon()
+        if not app_icon.isNull():
+            app.setWindowIcon(app_icon)
         app.setStyleSheet(build_app_stylesheet())
 
         audio_manager = AudioManager(settings=audio_settings_store.load(), parent=app)

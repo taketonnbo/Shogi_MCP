@@ -30,6 +30,7 @@ from shogi_mcp.application import (
     SupportFrequency,
 )
 from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, Turn
+from shogi_mcp.gui.branding import load_app_icon_pixmap, load_brand_logo_pixmap
 from shogi_mcp.gui.coaching_widgets import SupportFrequencySelectorWidget
 from shogi_mcp.gui.mcp_status_widget import (
     McpConnectionInfo,
@@ -229,8 +230,17 @@ class HomeView(QWidget):
         header_layout.setContentsMargins(16, 8, 16, 8)
         header_layout.setSpacing(8)
 
-        self.app_icon_label = QLabel("☗", header)
+        self.app_icon_label = QLabel(header)
         self.app_icon_label.setProperty("labelRole", "appIcon")
+        self.app_icon_label.setFixedSize(26, 26)
+        self.app_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.app_icon_label.setAccessibleName("Shogi_MCP")
+        self.app_icon_label.setToolTip("Shogi_MCP")
+        header_icon_pm = load_app_icon_pixmap(24, dpr=2.0)
+        if not header_icon_pm.isNull():
+            self.app_icon_label.setPixmap(header_icon_pm)
+        else:
+            self.app_icon_label.setText("Shogi")
         header_layout.addWidget(self.app_icon_label)
 
         self.header_title_label = QLabel("Shogi_MCP — AI 対話将棋", header)
@@ -345,9 +355,16 @@ class HomeView(QWidget):
 
         title_box = QVBoxLayout()
         title_box.setSpacing(3)
-        self.hero_title_label = QLabel("Shogi_MCP", self.step_mode_page)
+        self.hero_title_label = QLabel(self.step_mode_page)
         self.hero_title_label.setProperty("labelRole", "heroTitle")
         self.hero_title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hero_title_label.setAccessibleName("Shogi_MCP")
+        hero_logo_pm = load_brand_logo_pixmap(54, dpr=2.0)
+        if not hero_logo_pm.isNull():
+            self.hero_title_label.setPixmap(hero_logo_pm)
+            self.hero_title_label.setToolTip("Shogi_MCP — AI 対話将棋")
+        else:
+            self.hero_title_label.setText("Shogi_MCP")
         title_box.addWidget(self.hero_title_label)
 
         self.hero_subtitle_label = QLabel(
