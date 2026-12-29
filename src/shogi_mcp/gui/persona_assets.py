@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLineF, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QFont, QImage, QImageWriter, QPainter, QPainterPath, QPen, QPixmap
 
 from shogi_mcp.application import (
@@ -20,6 +20,7 @@ from shogi_mcp.application import (
     resolve_persona_result_asset_path,
 )
 from shogi_mcp.domain import PersonaExpression, normalize_expression
+from shogi_mcp.gui.icons import load_emblem_pixmap
 from shogi_mcp.gui.theme import expression_badge_bg_token, expression_ring_token, token_color
 
 # プリセット 3 キャラクター別の顔寄りクロップ比率: (cx_ratio, cy_ratio, side_ratio)
@@ -269,6 +270,39 @@ def _fallback_glyph(persona: AgentPersona) -> str:
     return name[0] if name else "棋"
 
 
+def _draw_subtle_asanoha(
+    painter: QPainter,
+    rect: QRectF,
+    *,
+    radius: float,
+    color_token: str,
+    alpha: int = 42,
+) -> None:
+    """プリセット 3 キャラ背景と調和する控えめな麻の葉文様を描画する."""
+    pen_color = token_color(color_token, alpha=alpha)
+    painter.setPen(QPen(pen_color, 0.8))
+    step_x = radius * math.sqrt(3.0)
+    step_y = radius * 1.5
+    rows = int(rect.height() / step_y) + 2
+    cols = int(rect.width() / step_x) + 2
+    for row in range(-1, rows + 1):
+        cy = rect.top() + row * step_y
+        x_offset = (step_x * 0.5) if (row % 2 == 1) else 0.0
+        for col in range(-1, cols + 1):
+            cx = rect.left() + col * step_x + x_offset
+            center = QPointF(cx, cy)
+            pts = [
+                QPointF(
+                    cx + radius * math.cos(math.radians(60.0 * k - 90.0)),
+                    cy + radius * math.sin(math.radians(60.0 * k - 90.0)),
+                )
+                for k in range(6)
+            ]
+            for k in range(6):
+                painter.drawLine(QLineF(center, pts[k]))
+                painter.drawLine(QLineF(pts[k], pts[(k + 1) % 6]))
+
+
 def _draw_fallback_avatar(
     persona: AgentPersona,
     diameter: int,
@@ -278,7 +312,7 @@ def _draw_fallback_avatar(
     expression_ring: bool = False,
     show_expression_badge: bool = False,
 ) -> QPixmap:
-    """画像未設定・欠落時の和モダン調フォールバック丸形アイコンを描画する."""
+    """画像未設定・標準 AI・カスタム用の和モダン麻の葉＋エンブレム丸形アイコンを描画する."""
     px = max(1, int(round(diameter * dpr)))
     out = QPixmap(px, px)
     out.setDevicePixelRatio(dpr)
@@ -287,6 +321,10 @@ def _draw_fallback_avatar(
     painter = QPainter(out)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    is_default_ai = persona.persona_id == PERSONA_ID_DEFAULT
+    is_custom_slot = persona.persona_id == PERSONA_ID_CUSTOM
 
     ring_w = (
         max(1.5, min(2.4, float(diameter) * 0.065))
@@ -295,33 +333,70 @@ def _draw_fallback_avatar(
             and expression is not None
             and expression is not PersonaExpression.NORMAL
         )
-        else 1.2
+        else 1.4
     )
     inset = max(1.0, ring_w * 0.5)
     rect = QRectF(inset, inset, float(diameter) - inset * 2.0, float(diameter) - inset * 2.0)
-    bg_token = (
-        "accent-primary-soft"
-        if persona.persona_id == PERSONA_ID_DEFAULT
-        else "persona-placeholder-bg"
-    )
-    fg_token = (
-        "status-connected-text"
-        if persona.persona_id == PERSONA_ID_DEFAULT
-        else "persona-placeholder-fg"
-    )
-    ring_token = expression_ring_token(expression) if expression_ring else "persona-avatar-ring"
+    bg_token = "accent-primary-soft" if is_default_ai else "persona-placeholder-bg"
+    fg_token = "status-connected-text" if is_default_ai else "persona-placeholder-fg"
+    if expression_ring:
+        ring_token = expression_ring_token(expression)
+    elif is_default_ai:
+        ring_token = "accent-primary"
+    elif is_custom_slot:
+        ring_token = "board-frame-accent"
+    else:
+        ring_token = "persona-avatar-ring"
+
+    clip_path = QPainterPath()
+    clip_path.addEllipse(rect)
+    painter.save()
+    painter.setClipPath(clip_path)
     painter.setBrush(token_color(bg_token))
-    painter.setPen(QPen(token_color(ring_token), ring_w))
+    painter.setPen(Qt.PenStyle.NoPen)
     painter.drawEllipse(rect)
 
-    glyph = _fallback_glyph(persona)
+    if is_default_ai or is_custom_slot:
+        _draw_subtle_asanoha(
+            painter,
+            rect,
+            radius=max(6.0, float(diameter) * 0.16),
+            color_token="accent-primary" if is_default_ai else "board-frame-accent",
+            alpha=34,
+        )
+        emblem_sz = max(14, int(round(diameter * 0.78)))
+        emblem_pm = load_emblem_pixmap(
+            "emblem_default_ai" if is_default_ai else "emblem_custom",
+            primary_token="accent-primary" if is_default_ai else "accent-primary",
+            accent_token="cutin-gold" if is_default_ai else "board-frame-accent",
+            bg_token=bg_token,
+            size_px=emblem_sz,
+            dpr=dpr,
+        )
+        if not emblem_pm.isNull():
+            offset = (float(diameter) - float(emblem_sz)) * 0.5
+            painter.drawPixmap(QPointF(offset, offset), emblem_pm)
+        else:
+            glyph = _fallback_glyph(persona)
+            font = QFont("Yu Gothic UI")
+            font.setBold(True)
+            font.setPixelSize(max(12, int(round(diameter * 0.44))))
+            painter.setFont(font)
+            painter.setPen(token_color(fg_token))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    else:
+        glyph = _fallback_glyph(persona)
+        font = QFont("Yu Gothic UI")
+        font.setBold(True)
+        font.setPixelSize(max(12, int(round(diameter * 0.44))))
+        painter.setFont(font)
+        painter.setPen(token_color(fg_token))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.restore()
 
-    font = QFont("Yu Gothic UI")
-    font.setBold(True)
-    font.setPixelSize(max(12, int(round(diameter * 0.44))))
-    painter.setFont(font)
-    painter.setPen(token_color(fg_token))
-    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(token_color(ring_token), ring_w))
+    painter.drawEllipse(rect)
     if show_expression_badge and expression is not None:
         _draw_expression_badge(painter, _compute_badge_rect(diameter), expression)
     painter.end()
@@ -329,7 +404,7 @@ def _draw_fallback_avatar(
 
 
 def _draw_fallback_standing(persona: AgentPersona, size: QSize, *, dpr: float = 2.0) -> QPixmap:
-    """立ち絵未設定・欠落時の和モダン調プレースホルダーを描画する."""
+    """立ち絵未設定・欠落時の和モダン麻の葉＋エンブレムプレースホルダーを描画する."""
     w = max(48, size.width())
     h = max(64, size.height())
     out = QPixmap(int(round(w * dpr)), int(round(h * dpr)))
@@ -339,19 +414,63 @@ def _draw_fallback_standing(persona: AgentPersona, size: QSize, *, dpr: float = 
     painter = QPainter(out)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
+    is_default_ai = persona.persona_id == PERSONA_ID_DEFAULT
+    is_custom_slot = persona.persona_id == PERSONA_ID_CUSTOM
     rect = QRectF(1.0, 1.0, float(w) - 2.0, float(h) - 2.0)
-    painter.setBrush(token_color("persona-placeholder-bg"))
-    painter.setPen(QPen(token_color("border-default"), 1.0))
-    painter.drawRoundedRect(rect, 8.0, 8.0)
+    bg_token = "accent-primary-soft" if is_default_ai else "persona-placeholder-bg"
+    border_token = "status-connected-border" if is_default_ai else "border-default"
 
-    symbol = "☖" if persona.persona_id == PERSONA_ID_DEFAULT else "画像"
-    font = QFont("Yu Gothic UI")
-    font.setBold(True)
-    font.setPixelSize(max(14, int(round(min(w, h) * 0.28))))
-    painter.setFont(font)
-    painter.setPen(token_color("persona-placeholder-fg"))
-    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, symbol)
+    clip_path = QPainterPath()
+    clip_path.addRoundedRect(rect, 8.0, 8.0)
+    painter.save()
+    painter.setClipPath(clip_path)
+    painter.setBrush(token_color(bg_token))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawRoundedRect(rect, 8.0, 8.0)
+    _draw_subtle_asanoha(
+        painter,
+        rect,
+        radius=max(14.0, min(w, h) * 0.14),
+        color_token="accent-primary" if is_default_ai else "board-frame-accent",
+        alpha=30,
+    )
+
+    if is_default_ai or is_custom_slot:
+        emblem_sz = max(40, int(round(min(w, h) * 0.56)))
+        emblem_pm = load_emblem_pixmap(
+            "emblem_default_ai" if is_default_ai else "emblem_custom",
+            primary_token="accent-primary",
+            accent_token="cutin-gold" if is_default_ai else "board-frame-accent",
+            bg_token=bg_token,
+            size_px=emblem_sz,
+            dpr=dpr,
+        )
+        if not emblem_pm.isNull():
+            ox = (float(w) - float(emblem_sz)) * 0.5
+            oy = (float(h) - float(emblem_sz)) * 0.5
+            painter.drawPixmap(QPointF(ox, oy), emblem_pm)
+        else:
+            symbol = "☖" if is_default_ai else "画像"
+            font = QFont("Yu Gothic UI")
+            font.setBold(True)
+            font.setPixelSize(max(14, int(round(min(w, h) * 0.24))))
+            painter.setFont(font)
+            painter.setPen(token_color("persona-placeholder-fg"))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, symbol)
+    else:
+        font = QFont("Yu Gothic UI")
+        font.setBold(True)
+        font.setPixelSize(max(14, int(round(min(w, h) * 0.24))))
+        painter.setFont(font)
+        painter.setPen(token_color("persona-placeholder-fg"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "画像")
+    painter.restore()
+
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(token_color(border_token), 1.0))
+    painter.drawRoundedRect(rect, 8.0, 8.0)
     painter.end()
     return out
 
