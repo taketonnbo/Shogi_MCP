@@ -29,6 +29,7 @@ from shogi_mcp.application import (
     MoveReviewVerdict,
     ReviewProgress,
 )
+from shogi_mcp.gui.icons import apply_button_icon
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.review_summary_dialog import verdict_badge_info
 
@@ -76,7 +77,7 @@ class ReviewToolbarWidget(QFrame):
 
         self.verdict_filter_buttons: dict[str, QPushButton] = {}
         for fkey, flabel in (
-            (CHIP_FILTER_ALL, "すべて (0)"),
+            (CHIP_FILTER_ALL, "すべて（0）"),
             (MoveReviewVerdict.BLUNDER.value, "?? (0)"),
             (MoveReviewVerdict.QUESTION.value, "? (0)"),
             (MoveReviewVerdict.GOOD.value, "! (0)"),
@@ -209,7 +210,7 @@ class ReviewToolbarWidget(QFrame):
         question_count = sum(1 for it in all_important if it.verdict is MoveReviewVerdict.QUESTION)
         good_count = sum(1 for it in all_important if it.verdict is MoveReviewVerdict.GOOD)
 
-        self.verdict_filter_buttons[CHIP_FILTER_ALL].setText(f"すべて ({len(all_important)})")
+        self.verdict_filter_buttons[CHIP_FILTER_ALL].setText(f"すべて（{len(all_important)}）")
         self.verdict_filter_buttons[MoveReviewVerdict.BLUNDER.value].setText(
             f"?? ({blunder_count})"
         )
@@ -274,7 +275,7 @@ class ReviewToolbarWidget(QFrame):
         self.analysis_progress_bar.setRange(0, max(1, total_steps))
         self.analysis_progress_bar.setValue(0)
         self.analysis_progress_bar.setVisible(True)
-        self.analysis_status_label.setText(f"解析中 0 / {total_steps} 手…（途中閲覧できます）")
+        self.analysis_status_label.setText(f"解析中 0 / {total_steps}手…（途中閲覧できます）")
         self.analysis_action_button.setText("中断")
         self.analysis_action_button.setVisible(True)
 
@@ -283,7 +284,7 @@ class ReviewToolbarWidget(QFrame):
         self.analysis_progress_bar.setRange(0, max(1, progress.total_steps))
         self.analysis_progress_bar.setValue(progress.completed_steps)
         self.analysis_status_label.setText(
-            f"解析中 {progress.completed_steps} / {progress.total_steps} 手…（途中閲覧できます）"
+            f"解析中 {progress.completed_steps} / {progress.total_steps}手…（途中閲覧できます）"
         )
 
     def set_analysis_complete(
@@ -363,22 +364,25 @@ class ReviewPlaybackBar(QFrame):
         self.first_button.clicked.connect(self.first_clicked.emit)
         ctrl_row.addWidget(self.first_button)
 
-        self.prev_button = QPushButton("< 戻る", self)
+        self.prev_button = QPushButton("戻る", self)
+        apply_button_icon(self.prev_button, "arrow_left", color_token="text-primary", size_px=13)
         self.prev_button.setProperty("btnRole", "playbackControl")
-        self.prev_button.setToolTip("1 手戻る [←]")
+        self.prev_button.setToolTip("1手戻る [←]")
         self.prev_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.prev_button.clicked.connect(self.prev_clicked.emit)
         ctrl_row.addWidget(self.prev_button)
 
-        self.play_button = QPushButton("▶ 自動再生", self)
+        self.play_button = QPushButton("自動再生", self)
+        apply_button_icon(self.play_button, "play", color_token="text-primary", size_px=13)
         self.play_button.setProperty("btnRole", "playbackControl")
         self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_button.clicked.connect(self.play_toggle_clicked.emit)
         ctrl_row.addWidget(self.play_button)
 
-        self.next_button = QPushButton("進む >", self)
+        self.next_button = QPushButton("進む", self)
+        apply_button_icon(self.next_button, "arrow_right", color_token="text-primary", size_px=13)
         self.next_button.setProperty("btnRole", "playbackControl")
-        self.next_button.setToolTip("1 手進む [→]")
+        self.next_button.setToolTip("1手進む [→]")
         self.next_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_button.clicked.connect(self.next_clicked.emit)
         ctrl_row.addWidget(self.next_button)
@@ -392,7 +396,8 @@ class ReviewPlaybackBar(QFrame):
 
         ctrl_row.addStretch(1)
 
-        self.flip_button = QPushButton("⇅ 盤面反転", self)
+        self.flip_button = QPushButton("盤面反転", self)
+        apply_button_icon(self.flip_button, "flip", color_token="text-primary", size_px=14)
         self.flip_button.setProperty("btnRole", "reviewToggle")
         self.flip_button.setProperty("active", "false")
         self.flip_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -422,8 +427,14 @@ class ReviewPlaybackBar(QFrame):
         self.move_slider.blockSignals(False)
 
     def set_auto_playing(self, playing: bool) -> None:
-        """自動再生ボタンの文言を切り替える."""
-        self.play_button.setText("⏸ 停止" if playing else "▶ 自動再生")
+        """自動再生ボタンの文言・アイコンを切り替える."""
+        self.play_button.setText("停止" if playing else "自動再生")
+        apply_button_icon(
+            self.play_button,
+            "pause" if playing else "play",
+            color_token="text-primary",
+            size_px=13,
+        )
 
     def set_flipped(self, flipped: bool) -> None:
         """盤面反転ボタンのアクティブ状態を切り替える."""

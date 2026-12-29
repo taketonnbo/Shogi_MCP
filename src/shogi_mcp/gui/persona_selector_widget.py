@@ -466,9 +466,7 @@ class PersonaSelectorWidget(QWidget):
         custom_right.addWidget(profile_cap)
 
         self.custom_profile_edit = QPlainTextEdit(self.custom_page)
-        self.custom_profile_edit.setPlaceholderText(
-            "性格・口調・背景などを自由に入力してください..."
-        )
+        self.custom_profile_edit.setPlaceholderText("性格・口調・背景などを自由に入力してください…")
         self.custom_profile_edit.setMinimumHeight(70 if compact else 88)
         self.custom_profile_edit.setMaximumHeight(96 if compact else 120)
         self.custom_profile_edit.textChanged.connect(self._on_custom_text_edited)

@@ -114,6 +114,7 @@ from shogi_mcp.gui.history_view import (
     format_latest_match_summary_text,
 )
 from shogi_mcp.gui.home_view import HomeStartConfig, HomeView, LatestMatchSummary
+from shogi_mcp.gui.icons import apply_button_icon
 from shogi_mcp.gui.kif_io_dialog import (
     KIF_DIALOG_MODE_EXPORT,
     KIF_DIALOG_MODE_IMPORT,
@@ -341,9 +342,15 @@ class ShogiMainWindow(QMainWindow):
         game_header_top.setContentsMargins(0, 0, 0, 0)
         game_header_top.setSpacing(8)
 
-        self.back_to_home_button = QPushButton("← ホーム", self.game_header)
+        self.back_to_home_button = QPushButton("ホーム", self.game_header)
         self.back_to_home_button.setProperty("btnRole", "ghost")
         self.back_to_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(
+            self.back_to_home_button,
+            "arrow_left",
+            color_token="text-secondary",
+            size_px=15,
+        )
         self.back_to_home_button.clicked.connect(self.show_home_view)
         game_header_top.addWidget(self.back_to_home_button)
 
@@ -367,12 +374,18 @@ class ShogiMainWindow(QMainWindow):
 
         game_header_top.addStretch(1)
 
-        self.game_audio_mute_button = QPushButton("🔊", self.game_header)
+        self.game_audio_mute_button = QPushButton("", self.game_header)
         self.game_audio_mute_button.setProperty("btnRole", "audioMute")
         self.game_audio_mute_button.setProperty("muted", "false")
         self.game_audio_mute_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.game_audio_mute_button.setToolTip("音声をミュート")
         self.game_audio_mute_button.setAccessibleName("音声をミュート")
+        apply_button_icon(
+            self.game_audio_mute_button,
+            "volume_on",
+            color_token="text-primary",
+            size_px=16,
+        )
         self.game_audio_mute_button.clicked.connect(self.toggle_quick_mute)
         game_header_top.addWidget(self.game_audio_mute_button)
 
@@ -408,7 +421,7 @@ class ShogiMainWindow(QMainWindow):
         self.turn_status_label.setProperty("statusRole", "human_turn")
         game_header_sub.addWidget(self.turn_status_label)
 
-        self.move_info_label = QLabel("0手目 · あなた=先手", self.game_header)
+        self.move_info_label = QLabel("0手目・あなた: 先手", self.game_header)
         self.move_info_label.setProperty("labelRole", "moveCount")
         game_header_sub.addWidget(self.move_info_label)
 
@@ -729,7 +742,13 @@ class ShogiMainWindow(QMainWindow):
     def _sync_audio_mute_buttons(self) -> None:
         muted = self._is_all_audio_muted()
         self.home_view.set_audio_muted(muted)
-        self.game_audio_mute_button.setText("🔇" if muted else "🔊")
+        self.game_audio_mute_button.setText("")
+        apply_button_icon(
+            self.game_audio_mute_button,
+            "volume_off" if muted else "volume_on",
+            color_token="status-error-text" if muted else "text-primary",
+            size_px=16,
+        )
         self.game_audio_mute_button.setProperty("muted", "true" if muted else "false")
         tooltip = "音声ミュートを解除" if muted else "音声をミュート"
         self.game_audio_mute_button.setToolTip(tooltip)
@@ -1580,7 +1599,7 @@ class ShogiMainWindow(QMainWindow):
             # コーチングモードでは上部駒台は相手 BOT 表示とし、コーチアイコンはチャット側へ集約する
             self.agent_captured_widget.set_persona_avatar(None)
             bot_title = (
-                f"相手：{resolved_strength.short_ja} BOT（{resolved_turn.display_ja}）の持ち駒"
+                f"相手: {resolved_strength.short_ja} BOT（{resolved_turn.display_ja}）の持ち駒"
             )
             self.agent_captured_widget.set_title(bot_title)
             self.agent_captured_widget.setToolTip(bot_title)
@@ -2223,7 +2242,7 @@ class ShogiMainWindow(QMainWindow):
         if has_active and snap is not None:
             mode_prefix = "コーチング・" if snap.is_coaching_mode else ""
             summary: str | None = (
-                f"{mode_prefix}{len(snap.move_history)}手目・あなた={snap.human_turn.display_ja}"
+                f"{mode_prefix}{len(snap.move_history)}手目・あなた: {snap.human_turn.display_ja}"
             )
         else:
             summary = None
@@ -2370,7 +2389,7 @@ class ShogiMainWindow(QMainWindow):
             self._overlay_shown_game_id = None
         else:
             self.turn_status_label.setText(
-                f"エージェント応答待ち...（{snapshot.position.turn.display_ja}）"
+                f"エージェント応答待ち…（{snapshot.position.turn.display_ja}）"
             )
             self.turn_status_label.setProperty("statusRole", "agent_wait")
             self.result_banner.setVisible(False)
@@ -2380,12 +2399,12 @@ class ShogiMainWindow(QMainWindow):
         refresh_widget_style(self.turn_status_label)
 
         last_move_str = (
-            f" · 直前手 {format_move_ja(snapshot.last_move, snapshot.position)}"
+            f"・直前手 {format_move_ja(snapshot.last_move, snapshot.position)}"
             if snapshot.last_move is not None
             else ""
         )
         self.move_info_label.setText(
-            f"{move_count}手目 · あなた={snapshot.human_turn.display_ja}{last_move_str}"
+            f"{move_count}手目・あなた: {snapshot.human_turn.display_ja}{last_move_str}"
         )
 
         # 投了ボタンは未終局のみ有効

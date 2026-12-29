@@ -78,7 +78,7 @@ class AudioSettingsDialog(QDialog):
         volume_layout.addWidget(volume_heading)
 
         self._bgm_channel = self._create_volume_row(volume_card, volume_layout, "BGM")
-        self._se_channel = self._create_volume_row(volume_card, volume_layout, "効果音 (SE)")
+        self._se_channel = self._create_volume_row(volume_card, volume_layout, "効果音（SE）")
         self._voice_channel = self._create_volume_row(volume_card, volume_layout, "キャラボイス")
 
         self.bgm_slider = self._bgm_channel.slider
@@ -229,7 +229,7 @@ class AudioSettingsDialog(QDialog):
     ) -> None:
         percent = max(0, min(100, round(volume * 100)))
         channel.slider.setValue(percent)
-        channel.value_label.setText(f"{percent}%" if not muted else f"{percent}% (消音)")
+        channel.value_label.setText(f"{percent}%" if not muted else f"{percent}%（消音）")
         channel.mute_checkbox.setChecked(muted)
 
     def _sync_voice_enabled_state(self, settings: AudioSettings) -> None:

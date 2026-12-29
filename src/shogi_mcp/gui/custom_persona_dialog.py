@@ -250,7 +250,7 @@ class CustomPersonaDialog(QDialog):
         right_col.addWidget(profile_cap)
 
         self.profile_edit = QPlainTextEdit(body_frame)
-        self.profile_edit.setPlaceholderText("性格・口調・背景などを自由に入力してください...")
+        self.profile_edit.setPlaceholderText("性格・口調・背景などを自由に入力してください…")
         self.profile_edit.setMinimumHeight(92)
         self.profile_edit.setMaximumHeight(140)
         self.profile_edit.setPlainText(self._working_custom.profile_text)

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -18,7 +19,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shogi_mcp.gui.theme import token_color
+
 ConnectionBadgeState = Literal["connected", "waiting", "error"]
+
+
+def _build_status_dot_icon(token_name: str, diameter: int = 8) -> QIcon:
+    """ステータスドット用の単色円 `QIcon` を `THEME_TOKENS` 色で生成する."""
+    dpr = 2.0
+    px = int(round(diameter * dpr))
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(token_color(token_name))
+    painter.drawEllipse(0, 0, diameter, diameter)
+    painter.end()
+    icon = QIcon()
+    icon.addPixmap(pm)
+    return icon
 
 
 @dataclass(frozen=True)
@@ -70,9 +91,9 @@ def refresh_widget_style(widget: QWidget) -> None:
 class McpStatusBadge(QPushButton):
     """ヘッダー右上およびホーム画面に配置するクリック可能な 3 段階 AI 接続ステータスバッジ.
 
-    - 緑 (`badgeRole="connected"`): `● AI 接続済み` / `● AI 接続済み (<name>)`
-    - 琥珀 (`badgeRole="waiting"`): `● AI 接続待ち`
-    - 赤 (`badgeRole="error"`): `● MCP 停止中`
+    - 緑 (`badgeRole="connected"`): `AI 接続済み` / `AI 接続済み（<name>）`
+    - 琥珀 (`badgeRole="waiting"`): `AI 接続待ち`
+    - 赤 (`badgeRole="error"`): `MCP 停止中`
     """
 
     def __init__(
@@ -82,6 +103,7 @@ class McpStatusBadge(QPushButton):
     ) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setIconSize(QSize(8, 8))
         self._info: McpConnectionInfo | None = None
         self._state: ConnectionBadgeState = "error"
         self.update_connection_info(info)
@@ -103,26 +125,33 @@ class McpStatusBadge(QPushButton):
         self._state = state
         self.setProperty("badgeRole", state)
 
+        dot_token = {
+            "connected": "status-connected-dot",
+            "waiting": "status-waiting-dot",
+            "error": "status-error-dot",
+        }[state]
+        self.setIcon(_build_status_dot_icon(dot_token, diameter=8))
+
         if state == "connected" and info is not None:
             client_name = (info.connected_client_name or "").strip()
             if client_name:
-                self.setText(f"● AI 接続済み ({client_name})")
+                self.setText(f"AI 接続済み（{client_name}）")
                 tooltip_client = client_name
             else:
-                self.setText("● AI 接続済み")
+                self.setText("AI 接続済み")
                 tooltip_client = "MCP クライアント"
             self.setToolTip(
-                f"{tooltip_client} 接続中 ({info.host}:{info.port})。"
+                f"{tooltip_client} 接続中（{info.host}:{info.port}）。"
                 "クリックして MCP 接続・エージェント状態を表示"
             )
         elif state == "waiting" and info is not None:
-            self.setText("● AI 接続待ち")
+            self.setText("AI 接続待ち")
             self.setToolTip(
-                f"MCP サーバ稼働中 ({info.host}:{info.port}) ・ AI エージェント未接続。"
+                f"MCP サーバ稼働中（{info.host}:{info.port}）・AI エージェント未接続。"
                 "クリックして接続設定を開く"
             )
         else:
-            self.setText("● MCP 停止中")
+            self.setText("MCP 停止中")
             detail = (
                 info.error_message
                 if (info is not None and info.error_message)
@@ -212,7 +241,7 @@ class McpStatusWidget(QFrame):
         """接続状態・ホスト・ポート・接続 URL・`stdio` コマンド表示を更新する."""
         self._info = info
         if info.running:
-            self.status_label.setText(f"稼働中 ({info.host}:{info.port})")
+            self.status_label.setText(f"稼働中（{info.host}:{info.port}）")
             self.status_label.setProperty("mcpRole", "running")
             if info.agent_connected:
                 client_name = info.connected_client_name or "MCP クライアント"

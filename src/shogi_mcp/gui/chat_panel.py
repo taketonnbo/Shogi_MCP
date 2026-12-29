@@ -41,6 +41,7 @@ from shogi_mcp.application import (
     get_default_persona,
 )
 from shogi_mcp.domain import ChatMessage, Participant, PersonaExpression, normalize_expression
+from shogi_mcp.gui.icons import load_svg_icon, load_svg_icon_pixmap
 from shogi_mcp.gui.mcp_status_widget import McpConnectionInfo
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
@@ -189,19 +190,27 @@ def _render_paper_plane_pixmap(color: QColor, size: int = 16, dpr: float = 2.0) 
 
 
 def _build_send_icon() -> QIcon:
-    """送信ピルボタン用の紙飛行機 QIcon（通常・無効状態）を生成する."""
-    icon = QIcon()
-    icon.addPixmap(
+    """送信ピルボタン用の紙飛行機 QIcon（通常・無効状態）を共通 SVG ローダーから生成する."""
+    icon = load_svg_icon(
+        "send",
+        color_token="text-on-accent",
+        disabled_token="text-disabled",
+        size_px=18,
+    )
+    if not icon.isNull():
+        return icon
+    fallback = QIcon()
+    fallback.addPixmap(
         _render_paper_plane_pixmap(token_color("text-on-accent")),
         QIcon.Mode.Normal,
         QIcon.State.Off,
     )
-    icon.addPixmap(
+    fallback.addPixmap(
         _render_paper_plane_pixmap(token_color("text-disabled")),
         QIcon.Mode.Disabled,
         QIcon.State.Off,
     )
-    return icon
+    return fallback
 
 
 class ChatInputEdit(QPlainTextEdit):
@@ -213,7 +222,7 @@ class ChatInputEdit(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._is_composing = False
-        self._placeholder_text = "AI エージェントへメッセージを入力..."
+        self._placeholder_text = "AI エージェントへメッセージを入力…"
         self.setProperty("inputRole", "chatInput")
         super().setPlaceholderText(self._placeholder_text)
         self.setTabChangesFocus(True)
@@ -432,27 +441,46 @@ class ChatSystemLogRow(QFrame):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 6, 2)
-        layout.setSpacing(0)
+        layout.setSpacing(4)
 
         local_ts = message.timestamp.astimezone().strftime("%H:%M")
-        icon = "✨" if self._system_kind == "proxy_move" else "↩"
-        self.log_label = QLabel(f"─── {icon} {local_ts} {message.text} ───", self)
+        if self._system_kind == "blunder_undo":
+            label_role = "chatSystemBlunder"
+            icon_name = "undo"
+            icon_token = "chat-system-blunder-text"
+        elif self._system_kind == "proxy_move":
+            label_role = "chatSystemProxy"
+            icon_name = "sparkle"
+            icon_token = "chat-system-proxy-text"
+        else:
+            label_role = "chatSystemUndo"
+            icon_name = "undo"
+            icon_token = "chat-system-undo-text"
+
+        self.prefix_line = QLabel("───", self)
+        self.prefix_line.setProperty("labelRole", label_role)
+        self.icon_label = QLabel(self)
+        self.icon_label.setFixedSize(14, 14)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_pm = load_svg_icon_pixmap(icon_name, color_token=icon_token, size_px=13)
+        if not icon_pm.isNull():
+            self.icon_label.setPixmap(icon_pm)
+        self.log_label = QLabel(f"{local_ts} {message.text} ───", self)
         self.log_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_label.setWordWrap(True)
         self.log_label.setTextFormat(Qt.TextFormat.PlainText)
-        if self._system_kind == "blunder_undo":
-            label_role = "chatSystemBlunder"
-        elif self._system_kind == "proxy_move":
-            label_role = "chatSystemProxy"
-        else:
-            label_role = "chatSystemUndo"
         self.log_label.setProperty("labelRole", label_role)
-        layout.addWidget(self.log_label, 1)
+        layout.addStretch(1)
+        layout.addWidget(self.prefix_line, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.log_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
 
         self.apply_font_size(meta_px)
 
     def apply_font_size(self, meta_px: int) -> None:
         """システムログの文字サイズを更新する."""
+        _apply_pixel_font(self.prefix_line, meta_px)
         _apply_pixel_font(self.log_label, meta_px)
         self.updateGeometry()
 
@@ -787,8 +815,8 @@ class ChatPanel(QFrame):
         )
         self.display_settings_button.setToolTip(tooltip)
         self.display_settings_button.setAccessibleName(tooltip)
-        self.avatar_size_value_label.setText(f"{avatar_lbl} ({self._avatar_size.image_px}px)")
-        self.font_size_value_label.setText(f"{font_lbl} ({self._font_size.body_px}px)")
+        self.avatar_size_value_label.setText(f"{avatar_lbl}（{self._avatar_size.image_px}px）")
+        self.font_size_value_label.setText(f"{font_lbl}（{self._font_size.body_px}px）")
         self._update_header_persona_text()
 
     def _toggle_display_popover(self) -> None:
@@ -898,7 +926,7 @@ class ChatPanel(QFrame):
         """通常対局／コーチングモードに応じたプレースホルダー・案内文を同期する."""
         if self._coaching_mode:
             self.input_edit.setPlaceholderText(
-                f"コーチ（{self._persona.display_name}）へ質問・相談を入力..."
+                f"コーチ（{self._persona.display_name}）へ質問・相談を入力…"
             )
             self._empty_label.setText(
                 "コーチと作戦を相談したり、下のチップから質問してみましょう。"
@@ -907,7 +935,7 @@ class ChatPanel(QFrame):
                 "コーチ AI が未接続です。オフライン単体でも BOT 対局・ヒント・待ったを利用できます"
             )
         else:
-            self.input_edit.setPlaceholderText(f"{self._persona.display_name}へメッセージを入力...")
+            self.input_edit.setPlaceholderText(f"{self._persona.display_name}へメッセージを入力…")
             self._empty_label.setText(
                 "まだ対話メッセージはありません。感想や挨拶を送ってみましょう。"
             )
