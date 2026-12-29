@@ -447,7 +447,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     assert overlay.rematch_next_level_button.isEnabled()
     assert overlay.coaching_dismiss_button.isEnabled()
     assert overlay.coaching_home_button.isEnabled()
-    assert overlay.rematch_next_level_button.text() == "次は「竹 BOT（中級）」に挑戦 →"
+    assert overlay.rematch_next_level_button.text() == "次は「竹 BOT（中級）」に挑戦"
 
     # 3 局面リスト（最大 3 件へトリム）とクリックシグナル発火
     assert len(overlay.highlight_buttons) == 3
@@ -487,7 +487,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     assert overlay.highlights_empty_label.isVisible()
     assert overlay.current_result_outcome == RESULT_OUTCOME_HUMAN_WIN
     assert "敗北… 竹 BOT に惜敗しました" in overlay.headline_label.text()
-    assert overlay.rematch_next_level_button.text() == "次は「松 BOT（上級）」に挑戦 →"
+    assert overlay.rematch_next_level_button.text() == "次は「松 BOT（上級）」に挑戦"
 
     # 松 BOT 時は「もう一度「松 BOT（上級）」に挑戦 →」へ自然切替、引き分け表現も確認
     overlay.show_result(
@@ -503,7 +503,7 @@ def test_game_over_overlay_coaching_mode_summary_highlights_and_actions(qtbot: A
     assert "引き分け（松 BOT と熱戦）" in overlay.headline_label.text()
     assert overlay.current_result_outcome == RESULT_OUTCOME_DRAW
     assert "如月 かなで" in overlay.coaching_tag_subtitle_label.text()
-    assert overlay.rematch_next_level_button.text() == "もう一度「松 BOT（上級）」に挑戦 →"
+    assert overlay.rematch_next_level_button.text() == "もう一度「松 BOT（上級）」に挑戦"
     assert "松 BOT" in overlay.rematch_next_level_button.toolTip()
 
     # 4 操作ボタンのシグナル発火確認

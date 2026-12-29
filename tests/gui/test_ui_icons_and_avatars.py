@@ -84,6 +84,13 @@ def test_icons_loader_frozen_path_and_cache_isolation(
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert resolve_icons_assets_dir() == empty_frozen
     assert load_svg_icon_pixmap("history", color_token="text-primary").isNull()
+    assert load_emblem_pixmap(
+        "emblem_default_ai",
+        primary_token="accent-primary",
+        accent_token="cutin-gold",
+        bg_token="accent-primary-soft",
+        size_px=64,
+    ).isNull()
 
 
 def test_default_ai_and_custom_avatars_use_emblem_svgs(qtbot: QtBot) -> None:
