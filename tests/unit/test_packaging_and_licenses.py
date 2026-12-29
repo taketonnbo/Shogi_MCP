@@ -220,10 +220,13 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "PySide6.QtPdf",
         "qpdf.dll",
         "_filter_toc",
+        "shogi_mcp/assets/branding",
         "shogi_mcp/assets/personas",
         "shogi_mcp/assets/audio/bgm",
         "shogi_mcp/assets/audio/se",
         "shogi_mcp/assets/audio/tts",
+        "Shogi_MCP.ico",
+        "icon=",
         "kokoro-v1.0.int8.onnx",
         "voices-v1.0.bin",
         "onnxruntime",
@@ -282,12 +285,30 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
     for fname in REQUIRED_SE_FILENAMES:
         assert (audio_dir / "se" / fname).is_file(), f"同梱 SE が欠落しています: {fname}"
 
+    branding_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "branding"
+    for fname in (
+        "app_icon.svg",
+        "app_icon.png",
+        "Shogi_MCP.ico",
+        "brand_logo.svg",
+        "brand_logo.png",
+        "installer_wizard.bmp",
+        "installer_wizard_small.bmp",
+    ):
+        assert (branding_dir / fname).is_file(), f"同梱ブランドアセットが欠落しています: {fname}"
+
     iss_text = iss_path.read_text(encoding="utf-8")
     for token in (
         f'#define MyAppVersion "{version}"',
         '#define MyAppExeName "Shogi_MCP.exe"',
         "shogi-mcp-bridge.exe",
         "shogi-mcp-engine.exe",
+        "SetupIconFile=",
+        "WizardImageFile=",
+        "WizardSmallImageFile=",
+        "Shogi_MCP.ico",
+        "installer_wizard.bmp",
+        "installer_wizard_small.bmp",
         "LicenseFile=",
         "THIRD_PARTY_LICENSES.txt",
         "{uninstallexe}",
