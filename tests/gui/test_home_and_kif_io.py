@@ -172,7 +172,7 @@ def test_home_view_plan_a_four_states_and_signals(qapp: QApplication, qtbot: Any
         assert review_latest_hits == []
 
         # 既存「同じ設定ですぐ開始 →」はそのまま動作
-        assert home.quick_start_button.text() == "同じ設定ですぐ開始 →"
+        assert home.quick_start_button.text() == "同じ設定ですぐ開始"
         qtbot.mouseClick(home.quick_start_button, Qt.MouseButton.LeftButton)
         assert len(quick_start_configs) == 1
 

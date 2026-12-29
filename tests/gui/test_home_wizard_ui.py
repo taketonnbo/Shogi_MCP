@@ -214,7 +214,7 @@ def test_wizard_full_flow_normal_and_coaching_with_stepper_state(qtbot: Any) -> 
         )
         qtbot.mouseClick(hv.sente_card, Qt.MouseButton.LeftButton)
         assert "あなた ＋ かなで vs 梅 BOT" in hv.summary_detail_label.text()
-        assert "サポート：手厚い" in hv.summary_detail_label.text()
+        assert "サポート: 手厚い" in hv.summary_detail_label.text()
         qtbot.mouseClick(hv.start_game_button, Qt.MouseButton.LeftButton)
 
         assert window.is_game_view_active
@@ -353,7 +353,7 @@ def test_quick_start_coaching_and_custom_persona_chip_consistency(
         # ホームへ戻り Step 2 でカスタムキャラへ変更し、Step 1 へ戻るとチップも即反映
         qtbot.mouseClick(window.back_to_home_button, Qt.MouseButton.LeftButton)
         assert "あなた ＋ アリス vs 梅 BOT" in hv.quick_start_summary_label.text()
-        assert "☗ あなた先手・サポート：手厚い" in hv.quick_start_summary_label.text()
+        assert "☗ あなた先手・サポート: 手厚い" in hv.quick_start_summary_label.text()
 
         custom_settings = PersonaSettings(
             selected_persona_id=PERSONA_ID_CUSTOM,

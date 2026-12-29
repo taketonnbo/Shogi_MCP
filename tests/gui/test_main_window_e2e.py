@@ -243,7 +243,7 @@ def test_main_window_e2e_human_and_mcp_agent_auto_play(qtbot: Any) -> None:
         gote_king = window.board_widget.piece_at(Square(file=5, rank=1))
         assert gote_king is not None and gote_king.kanji == "王"
         assert window.board_widget.is_piece_rotated(Square(file=5, rank=1)) is False
-        assert "あなた=後手" in window.move_info_label.text()
+        assert "あなた: 後手" in window.move_info_label.text()
 
         # エージェント先手で wait_for_turn -> 即座に turn_arrived -> 初手 2g2f
         gote_game_done = threading.Event()
@@ -395,7 +395,7 @@ def test_home_view_navigation_turn_selection_and_resume_game_flow(qtbot: Any) ->
         # 3. 「対局を開始する」で対局画面へ遷移し、1 手指して「← ホーム」へ戻る
         qtbot.mouseClick(window.home_view.start_game_button, Qt.MouseButton.LeftButton)
         assert window.is_game_view_active
-        assert "あなた=先手" in window.move_info_label.text()
+        assert "あなた: 先手" in window.move_info_label.text()
 
         qtbot.mouseClick(
             window.board_widget,
@@ -469,7 +469,7 @@ def test_mcp_three_state_realtime_sync_across_home_header_and_open_dialog(qtbot:
     try:
         # 1. 停止中（赤）: ホームバナー・両バッジ確認
         assert window.home_view.mcp_badge.property("badgeRole") == "error"
-        assert window.home_view.mcp_badge.text() == "● MCP 停止中"
+        assert window.home_view.mcp_badge.text() == "MCP 停止中"
         assert window.game_mcp_badge.property("badgeRole") == "error"
         assert window.home_view.connection_banner.property("statusCardRole") == "error"
         assert "ポート 8765" in window.home_view.banner_detail_label.text()
@@ -496,7 +496,7 @@ def test_mcp_three_state_realtime_sync_across_home_header_and_open_dialog(qtbot:
         )
         window.update_mcp_connection_info(waiting_info)
         assert window.home_view.mcp_badge.property("badgeRole") == "waiting"
-        assert window.home_view.mcp_badge.text() == "● AI 接続待ち"
+        assert window.home_view.mcp_badge.text() == "AI 接続待ち"
         assert window.game_mcp_badge.property("badgeRole") == "waiting"
         assert window.home_view.connection_banner.property("statusCardRole") == "waiting"
         assert "接続を待っています" in window.home_view.banner_title_label.text()
@@ -520,12 +520,12 @@ def test_mcp_three_state_realtime_sync_across_home_header_and_open_dialog(qtbot:
         )
         window.update_mcp_connection_info(connected_info)
         assert window.home_view.mcp_badge.property("badgeRole") == "connected"
-        assert window.home_view.mcp_badge.text() == "● AI 接続済み (Claude Desktop)"
+        assert window.home_view.mcp_badge.text() == "AI 接続済み（Claude Desktop）"
         assert window.game_mcp_badge.property("badgeRole") == "connected"
-        assert window.game_mcp_badge.text() == "● AI 接続済み (Claude Desktop)"
+        assert window.game_mcp_badge.text() == "AI 接続済み（Claude Desktop）"
         assert window.home_view.connection_banner.property("statusCardRole") == "connected"
         assert "Claude Desktop" in window.home_view.banner_title_label.text()
-        assert "対局準備 OK" in window.home_view.banner_title_label.text()
+        assert "対局準備完了" in window.home_view.banner_title_label.text()
         assert dialog.agent_card.property("statusCardRole") == "connected"
         assert "Claude Desktop" in dialog.agent_detail_label.text()
         assert "最終通信:" in dialog.agent_activity_label.text()
@@ -542,8 +542,8 @@ def test_mcp_three_state_realtime_sync_across_home_header_and_open_dialog(qtbot:
             active_session_count=1,
         )
         window.update_mcp_info(nameless_connected)
-        assert window.home_view.mcp_badge.text() == "● AI 接続済み"
-        assert window.game_mcp_badge.text() == "● AI 接続済み"
+        assert window.home_view.mcp_badge.text() == "AI 接続済み"
+        assert window.game_mcp_badge.text() == "AI 接続済み"
 
         # 5. モーダルの URL・stdio コマンドコピーとクリップボード反映
         qtbot.mouseClick(dialog.copy_url_button, Qt.MouseButton.LeftButton)
@@ -1119,13 +1119,13 @@ def test_main_window_last_move_japanese_display_and_resign_preservation(qtbot: A
 
     try:
         # 0 手目（直前手なし）は「直前手」を含まない
-        assert window.move_info_label.text() == "0手目 · あなた=先手"
+        assert window.move_info_label.text() == "0手目・あなた: 先手"
         assert "直前手" not in window.move_info_label.text()
 
         # 1 手目: 先手 7g7f -> ▲7六歩(7七)
         service.apply_move(Participant.HUMAN, "7g7f")
         qtbot.waitUntil(
-            lambda: window.move_info_label.text() == "1手目 · あなた=先手 · 直前手 ▲7六歩(7七)",
+            lambda: window.move_info_label.text() == "1手目・あなた: 先手・直前手 ▲7六歩(7七)",
             timeout=3000,
         )
 
@@ -1133,7 +1133,7 @@ def test_main_window_last_move_japanese_display_and_resign_preservation(qtbot: A
         service.apply_move(Participant.AGENT, "3c3d", comment="角道を開けます。")
         qtbot.waitUntil(
             lambda: (
-                window.move_info_label.text() == "2手目 · あなた=先手 · 直前手 △3四歩(3三)"
+                window.move_info_label.text() == "2手目・あなた: 先手・直前手 △3四歩(3三)"
                 and len(window.chat_panel.bubbles) == 1
             ),
             timeout=3000,
@@ -1144,14 +1144,14 @@ def test_main_window_last_move_japanese_display_and_resign_preservation(qtbot: A
         # 3 手目: 先手 8h2b+ -> ▲2二角成(8八)
         service.apply_move(Participant.HUMAN, "8h2b+")
         qtbot.waitUntil(
-            lambda: window.move_info_label.text() == "3手目 · あなた=先手 · 直前手 ▲2二角成(8八)",
+            lambda: window.move_info_label.text() == "3手目・あなた: 先手・直前手 ▲2二角成(8八)",
             timeout=3000,
         )
 
         # 投了後も直前手 ▲2二角成(8八) が崩れず維持されること
         service.resign(Participant.AGENT)
         qtbot.waitUntil(lambda: window.result_banner.isVisible(), timeout=3000)
-        assert window.move_info_label.text() == "3手目 · あなた=先手 · 直前手 ▲2二角成(8八)"
+        assert window.move_info_label.text() == "3手目・あなた: 先手・直前手 ▲2二角成(8八)"
     finally:
         window.close()
 

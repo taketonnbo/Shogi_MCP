@@ -328,7 +328,7 @@ def test_chat_input_hides_placeholder_during_ime_preedit(
     qtbot.addWidget(panel)
     panel.show()
 
-    expected_placeholder = "AI エージェントへメッセージを入力..."
+    expected_placeholder = "AI エージェントへメッセージを入力…"
     assert panel.input_edit.placeholderText() == expected_placeholder
 
     # IME 未確定文字列の入力中はプレースホルダーを一時非表示にする

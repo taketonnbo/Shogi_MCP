@@ -23,6 +23,7 @@ from collect_licenses import (
     EXCLUDED_DISTRIBUTION_NAMES,
     REQUIRED_BGM_FILENAMES,
     REQUIRED_BRANDING_FILENAMES,
+    REQUIRED_ICON_FILENAMES,
     REQUIRED_QT_LGPL_FILES,
     REQUIRED_SE_FILENAMES,
     REQUIRED_TTS_MODEL_FILENAMES,
@@ -129,6 +130,10 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
     branding_dir.mkdir(parents=True)
     for fname in REQUIRED_BRANDING_FILENAMES:
         (branding_dir / fname).write_bytes(b"asset")
+    icons_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "icons"
+    icons_dir.mkdir(parents=True)
+    for fname in REQUIRED_ICON_FILENAMES:
+        (icons_dir / fname).write_bytes(b"<svg/>")
     assert verify_distribution_dir(dist_dir, require_executables=True) == []
 
     # require_audio_assets=True で BGM/SE と QtMultimedia の同梱検証が動作する
@@ -228,6 +233,7 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "qpdf.dll",
         "_filter_toc",
         "shogi_mcp/assets/branding",
+        "shogi_mcp/assets/icons",
         "shogi_mcp/assets/personas",
         "shogi_mcp/assets/audio/bgm",
         "shogi_mcp/assets/audio/se",
