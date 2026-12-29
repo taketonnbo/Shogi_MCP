@@ -33,6 +33,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+SetupIconFile=..\..\src\shogi_mcp\assets\branding\Shogi_MCP.ico
+WizardImageFile=..\..\src\shogi_mcp\assets\branding\installer_wizard.bmp
+WizardSmallImageFile=..\..\src\shogi_mcp\assets\branding\installer_wizard_small.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 

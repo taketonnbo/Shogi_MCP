@@ -18,6 +18,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 SRC_DIR = PROJECT_ROOT / "src"
 PERSONA_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "personas"
+BRANDING_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "branding"
 AUDIO_ASSETS_DIR = SRC_DIR / "shogi_mcp" / "assets" / "audio"
 AUDIO_BGM_ASSETS_DIR = AUDIO_ASSETS_DIR / "bgm"
 AUDIO_SE_ASSETS_DIR = AUDIO_ASSETS_DIR / "se"
@@ -26,6 +27,13 @@ TTS_MODEL_FILES = ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
 
 GUI_DATAS = []
 GUI_BINARIES = []
+
+if BRANDING_ASSETS_DIR.is_dir():
+    GUI_DATAS.append((str(BRANDING_ASSETS_DIR), "shogi_mcp/assets/branding"))
+else:
+    warnings.warn(
+        f"ブランドアセットディレクトリが見つかりません: {BRANDING_ASSETS_DIR}", stacklevel=1
+    )
 
 if PERSONA_ASSETS_DIR.is_dir():
     GUI_DATAS.append((str(PERSONA_ASSETS_DIR), "shogi_mcp/assets/personas"))
@@ -195,6 +203,7 @@ gui_a.datas = _filter_toc(gui_a.datas)
 bridge_a.binaries = _filter_toc(bridge_a.binaries)
 bridge_a.datas = _filter_toc(bridge_a.datas)
 
+APP_ICON_ICO = BRANDING_ASSETS_DIR / "Shogi_MCP.ico"
 gui_pyz = PYZ(gui_a.pure)  # noqa: F821
 gui_exe = EXE(  # noqa: F821
     gui_pyz,
@@ -207,6 +216,7 @@ gui_exe = EXE(  # noqa: F821
     strip=False,
     upx=False,
     console=False,
+    icon=str(APP_ICON_ICO) if APP_ICON_ICO.is_file() else None,
 )
 
 bridge_pyz = PYZ(bridge_a.pure)  # noqa: F821
