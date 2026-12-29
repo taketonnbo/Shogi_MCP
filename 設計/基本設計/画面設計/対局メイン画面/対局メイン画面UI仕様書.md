@@ -62,7 +62,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [☗] Shogi_MCP — AI 対話将棋 [📜 対局履歴][0] [🔊] [音声設定] [● AI 接続待ち]     |
+| [ロゴ] Shogi_MCP — AI 対話将棋 [📜 対局履歴][0] [🔊] [音声設定] [● AI 接続待ち]  |
 +---------------------------------------------------------------------------------+
 |                                                                                 |
 |           +---------------------------------------------------------+           |
@@ -109,7 +109,7 @@ flowchart LR
 
 ```text
 +---------------------------------------------------------------------------------+
-| [← ホーム] [☗] Shogi_MCP        [🔊] [音声設定] [●AI 接続済み] [新規対局] [投了] |
+| [← ホーム] [ロゴ] Shogi_MCP     [🔊] [音声設定] [●AI 接続済み] [新規対局] [投了] |
 | [あなたの手番(先手)] 2手目 · あなた=先手 · 直前手 △3四歩(3三)    [強さ 梅|竹|松]  |
 +---------------------------------------------+-----------------------------------+
 |  [終局バナー: 終局時のみ上部表示]            | [●] キャラクター名 [表示 アイコン:中/文字:中▾] |
@@ -159,7 +159,7 @@ flowchart LR
 | 要素 | コンポーネント | 適用トークン / QSS プロパティ（正本: `theme.py`） | 備考 |
 | :--- | :--- | :--- | :--- |
 | ウィンドウ背景・画面スタック | `ShogiMainWindow` + `QStackedWidget` | `surface-window`, `text-primary` | 初期サイズ 1120×760、起動時は `HomeView` 表示 |
-| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute" / "historyHeader"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`）, `badgeRole="historyCount"`（`empty="true" / "false"`, `history-count-badge-*`） | ホーム画面はアイコン＋タイトル＋`📜 対局履歴`（件数バッジ付き）＋クイックミュート＋「音声設定」＋バッジ。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
+| スリムヘッダー（ホーム／対局） | `QFrame` + `QPushButton` + `QLabel` | `panelRole="slimHeader"`, `labelRole="appIcon" / "headerTitle" / "moveCount"`, `statusRole="human_turn" / "agent_wait" / "finished"`, `btnRole="ghost" / "secondary" / "danger" / "audioMute" / "historyHeader"`（`muted="true" / "false"`、`header-bg`, `header-border`, `status-error-*`）, `badgeRole="historyCount"`（`empty="true" / "false"`, `history-count-badge-*`） | ホーム画面は統一アプリアイコン画像（`load_app_icon_pixmap()`・新案 A 駒×吹き出し）＋タイトル＋`📜 対局履歴`（件数バッジ付き）＋クイックミュート＋「音声設定」＋バッジ。Step 1 中央見出し `hero_title_label` は高 DPI ブランドロゴ画像（`load_brand_logo_pixmap()`）を表示。対局画面は省スペース 2 段スリムヘッダー（上段: 左 `← ホーム`・統一アプリアイコン画像・アプリ名／右 クイックミュート・`音声設定`・`McpStatusBadge`・`新規対局`・`投了`、下段: 左 手番ピル＋経過手数・担当手番・日本語将棋表記の直前手〔0 手目は非表示〕／右 `StrengthSelectorWidget(compact=True)`）で実 QSS 適用下の狭小画面（960px）でも全要素を見切れなく表示 |
 | AI 強さレベル選択（ホーム＆対局ヘッダー） | `StrengthSelectorWidget` (`QFrame` + `QPushButton` + `QLabel`) | `panelRole="strengthSegment"`, `labelRole="strengthPrefix"`, `btnRole="strengthCard" / "strengthSeg"`（`selected="true" / "false"`、`accent-primary*`, `surface-elevated`, `surface-subtle`） | ホーム画面は特徴説明付き 3 枚カード（梅・竹・松）、対局ヘッダーは `強さ: [ 梅 | 竹 | 松 ]` の常時視認コンパクトセグメント。対局中でも 1 クリック非破壊切替・双方向同期・永続化 |
 | 3 段階 AI 接続ステータスバッジ | `McpStatusBadge` (`QPushButton`) | `badgeRole="connected" / "waiting" / "error"`（`status-connected-*`, `status-waiting-*`, `status-error-*`） | クリックで `McpConnectionDialog` を開く。緑「● AI 接続済み (<name>)」／琥珀「● AI 接続待ち」／赤「● MCP 停止中」 |
 | ホーム中央カード・ステッパー・接続バナー・即開始／直前サマリー統合カード・サマリー帯・安心案内 | `HomeView` (`QFrame` + `QStackedWidget` + `QLabel` + `QPushButton`) | `panelRole="homeCard" / "wizardStepper" / "activeGameStrip" / "quickStartChip" / "quickStartDivider" / "wizardSummaryBar" / "offlineNotice"`, `btnRole="wizardStep"`（`stepState="active" / "done" / "pending"`）, `labelRole="wizardStepConnector"`（`done="true" / "false"`）, `labelRole="heroTitle" / "heroSubtitle" / "activeGameStripText" / "quickStartCaption" / "quickStartSummary" / "latestMatchSummary" / "wizardSummaryTitle" / "wizardSummaryDetail" / "offlineNoticeText"`, `badgeRole="sourceKif"`, `statusCardRole="connected" / "waiting" / "error"`, `btnRole="quickStartChip" / "secondary" / "textLink"` | 接続済み時はバナーを 1 行コンパクト化し、未接続・停止時は詳細＋設定導線を表示。`quick_start_frame` 内に既存の「同じ設定ですぐ開始 →」に加えて「📜 直前を振り返る」・直前対局／外部 `.kif` サマリー・`対局履歴一覧を見る →` を統合（4 状態切替対応）。到達済みステップはステッパーからクリック戻り可能、未到達ステップは disabled 表示。Step 3 のオフライン安心案内は未接続時のみモード別文言で表示 |

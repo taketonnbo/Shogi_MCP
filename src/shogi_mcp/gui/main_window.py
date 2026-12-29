@@ -91,6 +91,7 @@ from shogi_mcp.gui.audio_manager import (
 )
 from shogi_mcp.gui.audio_settings_dialog import AudioSettingsDialog
 from shogi_mcp.gui.board_widget import PromotionChooser, ShogiBoardWidget
+from shogi_mcp.gui.branding import load_app_icon, load_app_icon_pixmap
 from shogi_mcp.gui.bridge import GameSignalBridge
 from shogi_mcp.gui.captured_widget import CapturedPiecesWidget
 from shogi_mcp.gui.chat_panel import ChatFontSize, ChatPanel
@@ -204,6 +205,9 @@ class ShogiMainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Shogi_MCP — AI 対話将棋")
+        app_icon = load_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         self.resize(1120, 760)
 
         self._service = service
@@ -343,8 +347,18 @@ class ShogiMainWindow(QMainWindow):
         self.back_to_home_button.clicked.connect(self.show_home_view)
         game_header_top.addWidget(self.back_to_home_button)
 
-        self.game_app_icon_label = QLabel("☗", self.game_header)
+        self.game_app_icon_label = QLabel(self.game_header)
         self.game_app_icon_label.setProperty("labelRole", "appIcon")
+        self.game_app_icon_label.setFixedSize(26, 26)
+        self.game_app_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 隣接する game_app_title_label とのスクリーンリーダー二重読み上げを防ぐ
+        self.game_app_icon_label.setAccessibleName("")
+        self.game_app_icon_label.setToolTip("Shogi_MCP")
+        game_icon_pm = load_app_icon_pixmap(24, dpr=2.0)
+        if not game_icon_pm.isNull():
+            self.game_app_icon_label.setPixmap(game_icon_pm)
+        else:
+            self.game_app_icon_label.setText("将")
         game_header_top.addWidget(self.game_app_icon_label)
 
         self.game_app_title_label = QLabel("Shogi_MCP", self.game_header)

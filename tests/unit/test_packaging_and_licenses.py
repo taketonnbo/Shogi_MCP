@@ -22,6 +22,7 @@ from collect_licenses import (
     AUDIO_ASSETS_NOTICE_FILENAME,
     EXCLUDED_DISTRIBUTION_NAMES,
     REQUIRED_BGM_FILENAMES,
+    REQUIRED_BRANDING_FILENAMES,
     REQUIRED_QT_LGPL_FILES,
     REQUIRED_SE_FILENAMES,
     REQUIRED_TTS_MODEL_FILENAMES,
@@ -114,18 +115,24 @@ def test_generate_and_verify_license_bundle_includes_lgpl_and_gpl_texts(tmp_path
 
     assert verify_distribution_dir(dist_dir, require_executables=False) == []
 
-    # 必須実行ファイル要求時は exe 欠損を検知し、配置すれば合格する
+    # 必須実行ファイル・ブランドアセット要求時は欠損を検知し、配置すれば合格する
     exe_errors = verify_distribution_dir(dist_dir, require_executables=True)
     assert any("Shogi_MCP.exe" in e for e in exe_errors)
     assert any("shogi-mcp-bridge.exe" in e for e in exe_errors)
     assert any("shogi-mcp-engine.exe" in e for e in exe_errors)
+    assert any("Shogi_MCP.ico" in e for e in exe_errors)
 
     (dist_dir / "Shogi_MCP.exe").write_bytes(b"stub")
     (dist_dir / "shogi-mcp-bridge.exe").write_bytes(b"stub")
     (dist_dir / "shogi-mcp-engine.exe").write_bytes(b"stub")
+    branding_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "branding"
+    branding_dir.mkdir(parents=True)
+    for fname in REQUIRED_BRANDING_FILENAMES:
+        (branding_dir / fname).write_bytes(b"asset")
     assert verify_distribution_dir(dist_dir, require_executables=True) == []
 
     # require_audio_assets=True で BGM/SE と QtMultimedia の同梱検証が動作する
+    # （直前で branding アセット配置済みのためここでは exe + branding + audio を検査）
     audio_errors = verify_distribution_dir(
         dist_dir, require_executables=True, require_audio_assets=True
     )
@@ -220,10 +227,13 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
         "PySide6.QtPdf",
         "qpdf.dll",
         "_filter_toc",
+        "shogi_mcp/assets/branding",
         "shogi_mcp/assets/personas",
         "shogi_mcp/assets/audio/bgm",
         "shogi_mcp/assets/audio/se",
         "shogi_mcp/assets/audio/tts",
+        "Shogi_MCP.ico",
+        "icon=",
         "kokoro-v1.0.int8.onnx",
         "voices-v1.0.bin",
         "onnxruntime",
@@ -282,12 +292,30 @@ def test_packaging_spec_and_inno_setup_consistency() -> None:
     for fname in REQUIRED_SE_FILENAMES:
         assert (audio_dir / "se" / fname).is_file(), f"同梱 SE が欠落しています: {fname}"
 
+    branding_dir = PROJECT_ROOT / "src" / "shogi_mcp" / "assets" / "branding"
+    for fname in (
+        "app_icon.svg",
+        "app_icon.png",
+        "Shogi_MCP.ico",
+        "brand_logo.svg",
+        "brand_logo.png",
+        "installer_wizard.bmp",
+        "installer_wizard_small.bmp",
+    ):
+        assert (branding_dir / fname).is_file(), f"同梱ブランドアセットが欠落しています: {fname}"
+
     iss_text = iss_path.read_text(encoding="utf-8")
     for token in (
         f'#define MyAppVersion "{version}"',
         '#define MyAppExeName "Shogi_MCP.exe"',
         "shogi-mcp-bridge.exe",
         "shogi-mcp-engine.exe",
+        "SetupIconFile=",
+        "WizardImageFile=",
+        "WizardSmallImageFile=",
+        "Shogi_MCP.ico",
+        "installer_wizard.bmp",
+        "installer_wizard_small.bmp",
         "LicenseFile=",
         "THIRD_PARTY_LICENSES.txt",
         "{uninstallexe}",
