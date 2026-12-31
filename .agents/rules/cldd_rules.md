@@ -25,6 +25,8 @@ description: Collation-Driven Development（CLDD / 校合駆動開発）の原�
 ### ドラフト領域（`spec.canon_draft_dir`）と権限分離
 
 - **確定済み原典（`spec.canon_dir`）**: 人間（開発オーナー）のみが編集・確定できる **Read-Only 領域**。エージェント単独での直接変更は禁止し、**原典保護スクリプト（`.cldd/tools/check_canon_guard.py`）および統合検証ハーネス（`.cldd/tools/verify_loop.py --full`）** で機械的にブロックする。
+  - 原典の追加・改定を求める Issue に着手して PR を作成する場合であっても、**具体文案に対する人間の明示的承認がない限り `spec.canon_dir` を直接編集してはならない**（必ず `spec.canon_draft_dir` への RFC 作成のみに限定し、`verify_loop.py --full` を通す）。
+  - **AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit` を使用すること、および単独実行をもって `verify_loop.py --full` を代替・回避することは厳禁とする。**
 - **原典ドラフト（`spec.canon_draft_dir`：`設計/原典_draft/` または `docs/specs/canon_draft/`）**: エージェントが [distill-canon](../skills/distill-canon/SKILL.md) スキルで抽出した「原典のたたき台」や「原典改定提案（RFC）」を出力する一時領域。人間が査読・修正して `spec.canon_dir` へ確定・昇格させた後、一時ドラフトを削除してクリーンな状態（`.gitkeep` 等のみ）へ戻す。
 
 ---
@@ -171,7 +173,7 @@ description: Collation-Driven Development（CLDD / 校合駆動開発）の原�
 
 - **原典保護・整合検証（`.cldd/tools/check_canon_guard.py`）**:
   - 確定済み原典（`spec.canon_dir`）への無断改変検知、3 桁要件 ID 書式・重複検証、逆向きリンク禁止検証、ディレクトリ階層規約検証は `python .cldd/tools/check_canon_guard.py --base <BaseBranch> --validate` および統合検証ハーネス `python .cldd/tools/verify_loop.py --full` のコアゲート `canon_guard` で機械的に保護する。
-  - 人間による意図的な原典確定作業に限り、明示オプトイン `--allow-canon-edit` を使用する（エージェント自律ループの `--full` 検証での無断有効化は禁止）。
+  - `--allow-canon-edit` は **人間の開発オーナーによる意図的な原典確定作業専用オプション** であり、単独指定は無効（環境変数 `CLDD_HUMAN_CANON_APPROVAL=1` および `--approval-reason "<承認根拠>"` の両方が必須）。**AI エージェントが自己判断で `--allow-canon-edit` を使用すること、および `check_canon_guard.py --allow-canon-edit` の単独実行で `verify_loop.py --full` を代替・回避することは厳禁**とする。
 - **異本同期・リンク整合検証（`.cldd/tools/check_spec_sync.py`）**:
   - `spec.canon_dir` はエージェント自動更新義務（Primary 仕様書）の対象外としつつ、Markdown 相対リンク切れ検証（`--validate` / `--check-links`）の対象に含める。
   - プロジェクト固有の追加整合検証（アーキテクチャ境界、公開 API 対応等）がある場合は `cldd.yml` の `gates.custom` に登録して自動検証する。

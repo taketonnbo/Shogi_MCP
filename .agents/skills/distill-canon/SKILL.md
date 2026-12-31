@@ -20,6 +20,7 @@ description: CLDD（校合駆動開発）において、異本（設計書）か
 1. **確定原典（`spec.canon_dir`）への直接書き込み厳禁**:
    - `spec.canon_dir`（`ja`: `設計/原典/`、`en`: `docs/specs/canon/`）配下は **人間（開発オーナー）のみが編集・確定できる領域** です。
    - 本スキルは必ず一時領域 **`spec.canon_draft_dir`** への出力に留め、`spec.canon_dir` を一切作成・編集・削除しません。
+   - **原典追加・改定 Issue の PR 作成時ルール**: 原典の追加・改定を求める Issue に着手して PR を作成する場合でも、**具体文案に対する人間の明示的承認がない限り `spec.canon_dir` を直接編集せず、`spec.canon_draft_dir` への差分 RFC のみを作成して `verify_loop.py --full` を通過させた PR を作成**します。AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit`（人間専用オプション）を使用して `verify_loop.py --full` を代替・回避することは厳禁です。
 2. **異本起点の原則（ソースコード直接抽出の例外規定）**:
    - 通常運用における逆輸入の起点は、必ずエージェントが整備した **異本（設計書）** とします。
    - **ソースコードから原典を直接抽出するのは、CLDD 初回導入時のブートストラップ例外のみ** です。通常運用やバイブコーディング後の逆輸入では、ソースコードから直接原典ドラフトを起こさず、必ず先に異本へ As-Is 反映して情報を構造化してから蒸留します。
@@ -151,10 +152,11 @@ flowchart TD
 
 #### チェック 5：リンク・配置整合性の機械検証
 
-ドラフト出力後に以下を実行し、意図しない相対リンク切れや `spec.canon_dir` への誤変更がないことを確認する：
+ドラフト出力後に以下を実行し、意図しない相対リンク切れや `spec.canon_dir` への誤変更がないことを確認する（PR を作成する場合は、必ず `verify_loop.py --full` の全ゲート合格を確認し、`check_canon_guard.py --allow-canon-edit` で代替しない）：
 ```bash
 python .cldd/tools/check_spec_sync.py --check-links
 python .cldd/tools/check_canon_guard.py --validate
+python .cldd/tools/verify_loop.py --full --base "<BaseBranch>" --prefer-origin-base
 git status -sb
 ```
 
@@ -175,7 +177,7 @@ git status -sb
 
 ### Step 6: 人間確定・昇格後のドラフト削除（クリーンアップ手順）
 
-1. 人間の査読・修正・明示的な承認を経て確定した内容のみ、`spec.canon_dir` へ昇格されます（新規 `<AREA>` を追加した場合は `<spec.canon_dir>/index.md` への登録も含む）。
+1. 人間の査読・修正・明示的な承認（具体文案に対する確定合意）を経て確定した内容のみ、人間（開発オーナー）の責任において `spec.canon_dir` へ昇格されます（新規 `<AREA>` を追加した場合は `<spec.canon_dir>/index.md` への登録も含む）。※未承認段階で AI エージェントが `spec.canon_dir` を直接編集したり、`--allow-canon-edit` を自己判断で使用して PR を作成したりしてはなりません。
 2. 昇格または却下が確定したら、速やかに `spec.canon_draft_dir` 配下の対象ドラフト／RFC ファイルを削除してクリーンな状態（`.gitkeep` 等のみ）へ戻します。
 3. 昇格後に異本側へ新規確定 ID アンカー（`[CN-<AREA>-NNN]`）を追記する場合は、依存方向「異本 → 原典」を守って異本側のみを更新し、`python .cldd/tools/check_spec_sync.py --validate` で整合性を確認します。
 
@@ -197,7 +199,7 @@ git status -sb
 ## 6. 完了チェックリスト
 
 - [ ] 運用モード（モード A またはモード B）を明確にし、モード B では先に異本（As-Is）へ反映してから蒸留した
-- [ ] `spec.canon_dir` 配下を一切編集せず、出力先を `spec.canon_draft_dir` 配下とした
+- [ ] `spec.canon_dir` 配下を一切編集せず、出力先を `spec.canon_draft_dir` 配下とした（PR 作成時も未承認段階は RFC のみとし、`--allow-canon-edit` の自己判断使用および `verify_loop.py --full` の省略を行っていない）
 - [ ] すべての抽出要件・不変条件が **粒度 3 試験（①バグ判定・②UI/I/F 独立・③校合判定）** を全問 YES で通過している
 - [ ] 1 ファイルあたりの件数が **件数バジェット（合計 3〜25 件目安）** に収まっている
 - [ ] UI 詳細・内部実装詳細・異本へのリンク・変更履歴ログが原典ドラフト本体に混入していない

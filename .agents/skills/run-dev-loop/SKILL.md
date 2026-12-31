@@ -69,7 +69,7 @@ flowchart TD
 2. プロジェクトのテスト方針に沿って単体テスト／結合テストを追加・更新する。
    - **既存テストファイルの追記優先ガード（上書き禁止）**: 既存テストファイルがある場合は全体上書きを行わず、既存テストケースを保全したまま追記・更新し、`git diff` で誤欠落がないことを確認する。
 3. 仕様・I/F・UI・永続化・アーキテクチャ境界に変更が生じる場合は、[cldd_rules.md](../../rules/cldd_rules.md) に従い該当する **異本仕様書（As-Is）** の本文・表・図を実コードに合わせて直接同期する（必要に応じて [sync-specs](../sync-specs/SKILL.md) を参照）。
-   - **確定済み原典（`spec.canon_dir`）の保護**: 実装ループ中に確定済み原典を直接変更してはならない（`check_canon_guard.py` ブロック対象）。原典改定が必要な場合は [distill-canon](../distill-canon/SKILL.md) で `spec.canon_draft_dir` へドラフト／RFC を出力するか、人間レビュー用 Issue を起票して承認・確定を仰ぐ。
+   - **確定済み原典（`spec.canon_dir`）の保護**: 実装ループ中に確定済み原典を直接変更してはならない（`check_canon_guard.py` ブロック対象）。原典追加・改定 Issue であっても具体文案に対する人間の明示的承認がない段階では [distill-canon](../distill-canon/SKILL.md) で `spec.canon_draft_dir` へドラフト／RFC のみを出力して `verify_loop.py --full` を通し、**AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit` を使用して `verify_loop.py --full` を代替してはならない**。
    - 必要に応じて、実装・異本同期完了後に [collate-specs](../collate-specs/SKILL.md) で原典との要件漏れ・不変条件違反がないか確認する。
 
 ### Phase 2: 統合検証（`.cldd/tools/verify_loop.py`）

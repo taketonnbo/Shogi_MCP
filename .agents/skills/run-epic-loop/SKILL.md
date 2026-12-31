@@ -135,7 +135,7 @@ flowchart TD
    ```
    - `sync_branch.py` で `CONFLICT`（終了コード `2`）が発生した場合は [cldd_loop_rules.md](../../rules/cldd_loop_rules.md) Section 4 に従い対応し、ロジック衝突または再検証連続 2 回失敗時は `--abort` でロールバック・一時ワークツリー削除のうえユーザーへエスカレーションします。
    - **承認済み原典（`spec.canon_dir`）変更を含む Epic の原典保護確認**:
-     人間承認済みの原典変更を含む Epic で `canon_guard` のみが原典差分を検知した場合は、①他全ゲート合格、②`validation_error_count == 0` かつ全原典差分が人間承認済みコミット／PR のみに由来すること、③`check_canon_guard.py --base "<default_branch>" --prefer-origin-base --validate --allow-canon-edit` および承認済み確定コミット以降の無断改変 0 件検証（`check_canon_guard.py --base "<承認済みSHA>" --validate`）の双方 PASS を機械確認したうえで統合 PR 本文へ証跡を明記します。
+     人間承認済みの原典変更を含む Epic で `canon_guard` のみが原典差分を検知した場合でも、**AI エージェントは `--allow-canon-edit` を自己判断で使用してはなりません**。AI エージェントが機械検証する範囲は、①他全ゲート合格、②`validation_error_count == 0` かつ全原典差分が人間承認済みコミット／PR のみに由来することの確認、③承認済み確定コミット以降の無断改変 0 件検証（`check_canon_guard.py --base "<承認済みSHA>" --validate`、`--allow-canon-edit` なし）に限定し、統合 PR 本文へ証跡を明記します。ベースブランチ基準の `--allow-canon-edit` 検証が必要な場合は、人間（開発オーナー）のみが環境変数 `CLDD_HUMAN_CANON_APPROVAL=1` と `--approval-reason "<承認根拠>"` を明示指定して実行します。
 3. 検証合格後、Epic 統合ブランチから **`<default_branch>` 向けの統合 PR** を作成します（本文は [cldd_issue_pr_rules.md](../../rules/cldd_issue_pr_rules.md) Section 3 に従い UTF-8 一時ファイル＋`--body-file` で作成し、使用後に削除）：
    ```bash
    gh pr create --base "<default_branch>" --head "<統合ブランチ>" --title "[Epic] <Epicタイトル> (#<Epic番号>)" --body-file "<UTF-8一時ファイル>"

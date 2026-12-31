@@ -71,9 +71,10 @@ git diff "<BaseBranch>...HEAD"
 
 ```bash
 # 推奨: 汎用 Verifier による全ゲート一括検証（cldd.yml のコアゲート + カスタムゲート）
+# ※ canon_guard_evidence.strict_mode == true / passed == true であることを確認（--allow-canon-edit は使用禁止）
 python .cldd/tools/verify_loop.py --full --base "<baseRefName>" --prefer-origin-base
 
-# --- 個別コアゲート検証（必要時のみ単独実行） ---
+# --- 個別コアゲート検証（必要時のみ単独実行。verify_loop.py --full の代替にはしない） ---
 python .cldd/tools/check_spec_sync.py --base "origin/<baseRefName>" --strict
 python .cldd/tools/check_spec_sync.py --validate
 python .cldd/tools/check_commit_messages.py --base "origin/<baseRefName>"
@@ -104,7 +105,10 @@ python .cldd/tools/check_canon_guard.py --base "origin/<baseRefName>" --validate
 6. **テスト品質・仕様書同期・CLDD 原典整合**:
    - テストが実装の核心経路と境界条件を実検証しているか（テスト改ざん・スキップ・アサーション弱体化がないか）。
    - 異本仕様書が As-Is で直接書き換えられているか（ゲート通過目的の形式的末尾追記は NG）。
-   - **CLDD 原典保護と簡易校合（必須）**: 確定済み原典（`spec.canon_dir`）への無断改変がないこと（無断改変は 🔴 Critical）、および変更後の実装・異本が該当原典の要件（`CN-<AREA>-NNN`）・不変条件（`CN-<AREA>-INV-NNN`）・対象外要件に違反していないこと（違反疑いは 🟠 High 以上、網羅突合が必要な場合は [collate-specs](../collate-specs/SKILL.md) を推奨）。
+   - **CLDD 原典保護・バイパス検知と簡易校合（必須）**:
+     - **確定済み原典（`spec.canon_dir`）への直接変更検知**: PR の変更ファイル一覧（`files` / `gh pr diff`）に `spec.canon_dir` 配下のファイルが含まれている場合、**具体文案に対する人間の明示的承認がない限り、たとえ原典追加・改定 Issue 由来の PR であっても 🔴 Critical（マージブロッカー）** として指摘し、`spec.canon_draft_dir` への差分 RFC のみの PR へ差し戻す。
+     - **Verifier バイパス・代替実行の検知**: PR 本文や検証報告において `verify_loop.py --full` が省略されている場合、AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit` を単独実行して検証通過とみなしている場合、または `cldd.yml` の `gates.core.canon_guard` を無効化・バイパスオプション追加している場合は **🔴 Critical（Verifier 保護違反）** としてブロックする。
+     - **簡易校合**: 変更後の実装・異本が該当原典の要件（`CN-<AREA>-NNN`）・不変条件（`CN-<AREA>-INV-NNN`）・対象外要件に違反していないこと（違反疑いは 🟠 High 以上、網羅突合が必要な場合は [collate-specs](../collate-specs/SKILL.md) を推奨）。
 
 #### 重要度基準（正本: [cldd_issue_pr_rules.md](../../rules/cldd_issue_pr_rules.md) Section 2.4）
 
