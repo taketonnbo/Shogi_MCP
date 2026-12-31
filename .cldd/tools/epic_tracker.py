@@ -72,6 +72,13 @@ NON_CHILD_SECTION_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 PAREN_NOTE_RE = re.compile(r"[（(][^（）()]*[）)]")
+NON_CHILD_TOKEN_RE = re.compile(
+    r"(?P<slash>[/／])|"
+    r"(?P<closing>(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|depends(?:\s+on)?|依存先?)(?:\s*[:：])?(?=$|[\s#]))|"
+    r"(?P<pr>(?:PR|pull\s*request)(?:\s*[:：])?(?=$|[\s#]))|"
+    r"#(?P<num>\d+)\b",
+    re.IGNORECASE,
+)
 PARALLEL_NOTE_RE = re.compile(r"(?:並[列行]|parallel)", re.IGNORECASE)
 PR_ISSUE_REF_RE = re.compile(
     r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*#(\d+)",
@@ -185,9 +192,32 @@ def _extract_leading_checklist_issue_number(rest: str) -> Optional[int]:
         candidate = candidate[1:].lstrip(" \t*_`")
 
     m_issue = LEADING_ISSUE_NUM_RE.match(candidate)
-    if not m_issue:
-        return None
-    return int(m_issue.group(1))
+    if m_issue:
+        return int(m_issue.group(1))
+
+    # Fallback: extract child issue ref inside parenthetical notes while skipping PR/depends/closing refs
+    # e.g. "Phase 0: setup（#201 / PR #209 merged）" -> 201
+    #      "Task（依存: #204, #205）" -> None
+    #      "Task（PR #209, #210 待ち）" -> None
+    #      "Task（Fixes #204 / #205）" -> None
+    for m_paren in PAREN_NOTE_RE.finditer(rest):
+        seg = m_paren.group(0)[1:-1]
+        skip_rest = False
+        skip_until_slash = False
+        for tok in NON_CHILD_TOKEN_RE.finditer(seg):
+            if tok.group("closing"):
+                skip_rest = True
+                break
+            if tok.group("pr"):
+                skip_until_slash = True
+                continue
+            if tok.group("slash"):
+                skip_until_slash = False
+                continue
+            num_str = tok.group("num")
+            if num_str and not skip_rest and not skip_until_slash:
+                return int(num_str)
+    return None
 
 
 @dataclass
@@ -201,6 +231,7 @@ class ChildIssueSpec:
     checked_in_epic: bool = False
     explicit_depends: List[int] = field(default_factory=list)
     explicit_no_depends: bool = False
+    explicit_group: Optional[int] = None
     depends_on: List[int] = field(default_factory=list)
     parallel_group: int = 0
 
@@ -237,16 +268,19 @@ def _is_table_separator_row(cells: Sequence[str]) -> bool:
 
 def _find_table_columns(
     headers: Sequence[str],
-) -> Tuple[Optional[int], Optional[int], Optional[int], Optional[int]]:
+) -> Tuple[Optional[int], Optional[int], Optional[int], Optional[int], Optional[int]]:
     order_idx: Optional[int] = None
     issue_idx: Optional[int] = None
     scope_idx: Optional[int] = None
     depends_idx: Optional[int] = None
+    group_idx: Optional[int] = None
 
     for idx, raw in enumerate(headers):
         h = raw.lower()
         if order_idx is None and ("順序" in raw or "order" in h or "step" in h or h == "#"):
             order_idx = idx
+        elif group_idx is None and ("グループ" in raw or "group" in h):
+            group_idx = idx
         elif depends_idx is None and ("依存" in raw or "depend" in h):
             depends_idx = idx
         elif issue_idx is None and ("issue" in h or "子" in raw):
@@ -256,7 +290,7 @@ def _find_table_columns(
         ):
             scope_idx = idx
 
-    return order_idx, issue_idx, scope_idx, depends_idx
+    return order_idx, issue_idx, scope_idx, depends_idx, group_idx
 
 
 def _parse_tables(body: str, epic_number: Optional[int]) -> Dict[int, ChildIssueSpec]:
@@ -277,7 +311,7 @@ def _parse_tables(body: str, epic_number: Optional[int]) -> Dict[int, ChildIssue
             headers = _split_markdown_table_row(line)
             sep_cells = _split_markdown_table_row(next_line)
             if len(headers) >= 2 and _is_table_separator_row(sep_cells):
-                order_idx, issue_idx, scope_idx, depends_idx = _find_table_columns(headers)
+                order_idx, issue_idx, scope_idx, depends_idx, group_idx = _find_table_columns(headers)
                 if issue_idx is not None:
                     row_pos = i + 2
                     auto_order = 1
@@ -294,11 +328,19 @@ def _parse_tables(body: str, epic_number: Optional[int]) -> Dict[int, ChildIssue
                         if epic_number is not None and num == epic_number:
                             continue
 
+                        group_val: Optional[int] = None
+                        if group_idx is not None and group_idx < len(cells):
+                            m_grp = re.search(r"\d+", cells[group_idx])
+                            if m_grp:
+                                group_val = int(m_grp.group(0))
+
                         order_val = auto_order
                         if order_idx is not None and order_idx < len(cells):
                             m_ord = re.search(r"\d+", cells[order_idx])
                             if m_ord:
                                 order_val = int(m_ord.group(0))
+                        elif group_val is not None:
+                            order_val = group_val
                         auto_order = max(auto_order + 1, order_val + 1)
 
                         scope = (
@@ -337,11 +379,14 @@ def _parse_tables(body: str, epic_number: Optional[int]) -> Dict[int, ChildIssue
                                 scope=scope,
                                 explicit_depends=explicit_deps,
                                 explicit_no_depends=explicit_no_deps,
+                                explicit_group=group_val,
                             )
                         else:
                             existing = specs[num]
                             if not existing.scope and scope:
                                 existing.scope = scope
+                            if existing.explicit_group is None and group_val is not None:
+                                existing.explicit_group = group_val
                             for dep in explicit_deps:
                                 if dep not in existing.explicit_depends:
                                     existing.explicit_depends.append(dep)
@@ -394,7 +439,10 @@ def parse_epic_body(
             rf"[*_`]*\[[\s*_`]*#?{num}[\s*_`]*\]\([^)]*\)[*_`]*", "", cleaned, count=1
         )
         if replaced == 0:
-            cleaned = re.sub(rf"(?:[*_`]+#?{num}[*_`]+|#?{num}\b)", "", cleaned, count=1)
+            cleaned = re.sub(rf"(?:[*_`]+#{num}[*_`]+|#{num}\b)", "", cleaned, count=1)
+        cleaned = re.sub(r"[（(]\s*[/／]\s*", "（", cleaned)
+        cleaned = re.sub(r"\s*[/／]\s*[）)]", "）", cleaned)
+        cleaned = re.sub(r"[（(]\s*[）)]", "", cleaned)
         cleaned = cleaned.strip(" -:：|()（）")
 
         if num in specs:
@@ -423,17 +471,28 @@ def parse_epic_body(
                 explicit_no_depends=explicit_no_deps,
             )
 
-    ordered = sorted(specs.values(), key=lambda s: (s.order, s.number))
+    ordered = sorted(
+        specs.values(),
+        key=lambda s: (
+            s.explicit_group if s.explicit_group is not None else s.order,
+            s.order,
+            s.number,
+        ),
+    )
     known_numbers = {s.number for s in ordered}
 
-    order_levels = sorted({s.order for s in ordered})
+    def _level_key(spec_item: ChildIssueSpec) -> int:
+        return spec_item.explicit_group if spec_item.explicit_group is not None else spec_item.order
+
+    order_levels = sorted({_level_key(s) for s in ordered})
     level_to_nums: Dict[int, List[int]] = {
-        lvl: [s.number for s in ordered if s.order == lvl] for lvl in order_levels
+        lvl: [s.number for s in ordered if _level_key(s) == lvl] for lvl in order_levels
     }
     level_index = {lvl: idx for idx, lvl in enumerate(order_levels)}
 
     for spec in ordered:
-        spec.parallel_group = spec.order
+        lvl = _level_key(spec)
+        spec.parallel_group = lvl
         if spec.explicit_depends:
             valid_deps = []
             for dep in spec.explicit_depends:
@@ -446,7 +505,7 @@ def parse_epic_body(
         elif spec.explicit_no_depends:
             spec.depends_on = []
         else:
-            idx = level_index[spec.order]
+            idx = level_index[lvl]
             if idx > 0:
                 prev_lvl = order_levels[idx - 1]
                 spec.depends_on = list(level_to_nums[prev_lvl])
@@ -455,6 +514,38 @@ def parse_epic_body(
 
     warnings.extend(detect_dependency_cycles(ordered))
     return ordered, warnings
+
+
+def merge_sub_issues_into_specs(
+    specs: Sequence[ChildIssueSpec],
+    sub_issues: Sequence[Dict[str, Any]],
+    epic_number: Optional[int] = None,
+) -> List[ChildIssueSpec]:
+    """Merge GitHub Sub-issues API results into parsed specs without losing body metadata."""
+    merged = list(specs)
+    seen = {s.number for s in merged}
+    next_order = max((s.order for s in merged), default=0) + 1
+    next_group = max((s.parallel_group for s in merged), default=0) + 1
+    for sub in sub_issues:
+        raw_num = sub.get("number")
+        if not isinstance(raw_num, int) or raw_num <= 0:
+            continue
+        if epic_number is not None and raw_num == epic_number:
+            continue
+        if raw_num in seen:
+            continue
+        seen.add(raw_num)
+        merged.append(
+            ChildIssueSpec(
+                number=raw_num,
+                order=next_order,
+                title_hint=str(sub.get("title") or ""),
+                explicit_no_depends=True,
+                explicit_group=next_group,
+                parallel_group=next_group,
+            )
+        )
+    return merged
 
 
 def detect_dependency_cycles(specs: Sequence[ChildIssueSpec]) -> List[str]:
@@ -550,6 +641,87 @@ def fetch_epic_issue(
             f"Epic Issue #{epic_number} の取得に失敗しました: {err.strip() or out.strip()}"
         )
     return json.loads(out)
+
+
+def fetch_epic_sub_issues(
+    epic_number: int,
+    repo: Optional[str],
+    timeout: int,
+    warnings: Optional[List[str]] = None,
+    cwd: Optional[Path] = None,
+    repo_slug: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch child issues linked via GitHub Sub-issues REST API (paginated)."""
+    resolved_slug = repo_slug if repo_slug is not None else detect_repo_slug(repo, timeout, cwd=cwd)
+    if not resolved_slug:
+        return []
+    owner, name = resolved_slug.split("/", 1)
+    rc, out, err = run_command(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{owner}/{name}/issues/{epic_number}/sub_issues",
+        ],
+        timeout=timeout,
+        cwd=cwd,
+    )
+    if rc != 0:
+        if warnings is not None:
+            warnings.append(
+                f"GitHub Sub-issues API の取得に失敗しました（本文パース結果のみで続行）: "
+                f"{err.strip() or out.strip() or f'exit={rc}'}"
+            )
+        return []
+    if not out.strip():
+        return []
+    try:
+        payload = json.loads(out)
+    except json.JSONDecodeError:
+        if warnings is not None:
+            warnings.append(
+                "GitHub Sub-issues API レスポンスの JSON 解析に失敗しました（本文パース結果のみで続行）。"
+            )
+        return []
+
+    raw_items: List[Any] = []
+    if isinstance(payload, list):
+        for elem in payload:
+            if isinstance(elem, list):
+                raw_items.extend(elem)
+            elif isinstance(elem, dict):
+                raw_items.append(elem)
+
+    sub_issues: List[Dict[str, Any]] = []
+    seen_nums: Set[int] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        num = item.get("number")
+        if isinstance(num, bool) or not isinstance(num, int) or num <= 0:
+            continue
+        if num in seen_nums:
+            continue
+        seen_nums.add(num)
+        raw_labels = item.get("labels") or []
+        labels: List[str] = []
+        if isinstance(raw_labels, list):
+            for lbl in raw_labels:
+                if isinstance(lbl, dict) and lbl.get("name"):
+                    labels.append(str(lbl["name"]))
+                elif isinstance(lbl, str) and lbl:
+                    labels.append(lbl)
+        sub_issues.append(
+            {
+                "number": num,
+                "title": str(item.get("title") or ""),
+                "state": str(item.get("state") or "OPEN").upper(),
+                "url": str(item.get("html_url") or item.get("url") or ""),
+                "labels": labels,
+            }
+        )
+    return sub_issues
 
 
 def fetch_child_issues_live(
@@ -1463,7 +1635,7 @@ def compute_next_actions(
 
     integration_branch_missing = (
         use_integration_flow
-        and not (all_children_merged and int_pr_state == "MERGED")
+        and int_pr_state != "MERGED"
         and (not int_branch_name or not int_exists_remote)
     )
     if integration_branch_missing:
@@ -1634,7 +1806,11 @@ def compute_next_actions(
             "summary": f"#{c['number']} の進行中実装を再開・完了させる（{c['status_reason']}）",
         })
 
-    if pending_items and available_slots > 0 and not integration_branch_missing:
+    merged_int_branch_closed = (
+        use_integration_flow and int_pr_state == "MERGED" and not int_exists_remote
+    )
+
+    if pending_items and available_slots > 0 and not integration_branch_missing and not merged_int_branch_closed:
         sorted_pending = sorted(
             pending_items,
             key=lambda c: (c.get("parallel_group", c.get("order", 0)), c.get("order", 0), c["number"]),
@@ -1811,6 +1987,20 @@ def compute_next_actions(
                     f"{norm_default} 向け統合 PR を作成してください。"
                 ),
             })
+    elif merged_int_branch_closed:
+        int_pr_num = integration_pr["number"] if integration_pr else None
+        open_nums = ", ".join(f"#{c['number']}" for c in children if c["status"] != "merged")
+        actions.append({
+            "priority": 1,
+            "action": "complete_epic",
+            "issues": [c["number"] for c in children if c["status"] != "merged"],
+            "pr_number": int_pr_num,
+            "command_hint": "",
+            "summary": (
+                f"統合 PR #{int_pr_num} ({int_branch_name or 'epic'} -> {norm_default}) はすでにマージ済みですが、"
+                f"未クローズの子 Issue ({open_nums}) が残っています。完了状況を確認しクローズ・後始末を行ってください。"
+            ),
+        })
     elif not actions:
         actions.append({
             "priority": 9,
@@ -2033,6 +2223,13 @@ def build_state(
 
     epic_data = fetch_epic_issue(epic_number, repo, timeout, cwd=repo_root)
     specs, warnings = parse_epic_body(epic_data.get("body") or "", epic_number=epic_number)
+    repo_slug = detect_repo_slug(repo, timeout, cwd=repo_root)
+    sub_issues = fetch_epic_sub_issues(
+        epic_number, repo, timeout, warnings=warnings, cwd=repo_root, repo_slug=repo_slug
+    )
+    if sub_issues:
+        specs = merge_sub_issues_into_specs(specs, sub_issues, epic_number=epic_number)
+    sub_issue_live_map = {int(s["number"]): s for s in sub_issues if isinstance(s.get("number"), int)}
     child_numbers = [s.number for s in specs]
     child_set = set(child_numbers)
     external_dep_numbers = sorted({d for s in specs for d in s.depends_on if d not in child_set})
@@ -2041,6 +2238,8 @@ def build_state(
     live_issues = fetch_child_issues_live(
         all_issue_numbers, repo, timeout, warnings=warnings, cwd=repo_root
     )
+    if sub_issue_live_map:
+        live_issues = {**sub_issue_live_map, **live_issues}
     all_prs = fetch_pull_requests(repo, timeout, cwd=repo_root)
     git_timeout = min(timeout, 15)
     local_branch_names = fetch_local_branch_names(timeout=git_timeout, cwd=repo_root)

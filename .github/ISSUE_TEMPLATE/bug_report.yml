@@ -1,0 +1,163 @@
+name: "バグ報告 (Bug Report)"
+description: "不具合や仕様不整合を報告します（cldd_issue_pr_rules.md 5セクション構成準拠）"
+title: "[バグ修正] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### バグ報告テンプレート（`cldd_issue_pr_rules.md` 5 セクション構成準拠）
+        再現可能な不具合、エラー、または原典要件との不整合を報告するためのフォームです。
+        - **ラベル運用**: `cldd.yml` の `github.labels` および `gh label list` を確認し、適切なラベル（`bug`, `enhancement`, `documentation`, `phase:*` 等）を付与してください。
+        - **親 Epic 紐づけ**: 関連する親 Epic がある場合は、GitHub Sub-issues で親 Epic へ紐づけてください（`cldd_issue_pr_rules.md` Section 1.4 参照）。
+
+  - type: input
+    id: scenario_id
+    attributes:
+      label: 関連シナリオ ID (Scenario / Test Case ID)
+      description: システムテスト等のシナリオ ID がある場合は記載してください（任意）。手動操作での発見など該当なしの場合は空欄可。
+      placeholder: "例: ST-APP-001, ST-PLAY-006"
+    validations:
+      required: false
+
+  - type: input
+    id: canon_ids
+    attributes:
+      label: 関連原典 ID (Canon Requirement ID)
+      description: 該当する確定済み原典（`設計/原典/`）の 3 桁要件 ID または不変条件 ID をカンマ区切りで記載してください（任意）。
+      placeholder: "例: CN-APP-001, CN-APP-INV-002"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 重要度 (Severity)
+      description: "`cldd_issue_pr_rules.md` Section 2.4 の 4 段階基準に従って選択してください。"
+      options:
+        - "Critical（クラッシュ・データ破損・重大な性能破綻・状態破綻・セキュリティ問題）"
+        - "High（重大な機能欠損・デッドロック・意図しない挙動・明確な原典要件違反）"
+        - "Medium（品質・保守性・UX 低下・表示崩れ・軽微な設計不整合）"
+        - "Low（軽微な改善・文言調整・提案レベル）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 発生頻度 (Frequency)
+      description: 再現確認時の発生頻度を選択してください。
+      options:
+        - "毎回再現する (100%)"
+        - "高頻度で再現する"
+        - "低頻度・特定条件で再現する"
+        - "1 回のみ発生（再現手順調査中）"
+    validations:
+      required: true
+
+  - type: textarea
+    id: overview
+    attributes:
+      label: 1. 概要 (Overview)
+      description: 不具合の背景・発生事象の要約と、本 Issue で達成したい修正目的を簡潔に記載してください。
+      value: |
+        - **背景 (Background)**: 
+        - **目的 (Objective)**: 
+    validations:
+      required: true
+
+  - type: textarea
+    id: implementation_details
+    attributes:
+      label: 2. 実装内容 (Implementation Details)
+      description: 推定原因・調査アプローチ・修正予定のファイルパスやモジュール／関数があれば記載してください（調査前の場合は「調査中」で構いません）。
+      placeholder: |
+        - **調査・修正対象** (`src/shogi_mcp/<module>/<file>.py`)
+          - [ ] 原因調査および修正方針の確定
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: 3. 期待される動作 (Expected Behavior)
+      description: 再現手順・期待される動作 vs 実際の動作、および修正後の回帰確認条件をチェックボックス形式で記載してください。
+      value: |
+        #### 再現手順 (Steps to Reproduce)
+        1. 
+        2. 
+        3. 
+
+        #### 期待される動作 (Expected)
+        - [ ] 
+
+        #### 実際の動作 (Actual)
+        - 
+
+        #### 回帰確認条件 (Regression Check)
+        - [ ] 該当ケースの回帰テストまたは再検証がエラー 0 件で通過すること
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 実行環境 (Environment)
+      description: OS、ランタイム／ツールバージョン、実行構成・ブランチ・コミット SHA などを記載してください。
+      value: |
+        - **OS**: Windows 10/11
+        - **ランタイム / バージョン**: 例: Python 3.13 / uv / PySide6 6.12
+        - **実行構成 / ブランチ / コミット SHA**: 例: ENV-DEV-WIN / develop / xxxxxxxx
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: エビデンス (Evidence & Logs)
+      description: スクリーンショット画像（ドラッグ＆ドロップ添付可）やエラーログ・スタックトレースの抜粋を貼り付けてください。
+      placeholder: |
+        #### スクリーンショット / 添付資料
+        （必要に応じて画像をドラッグ＆ドロップで添付）
+
+        #### ログ・エラー出力抜粋
+        ```text
+        （該当ログまたはスタックトレースを貼り付け）
+        ```
+    validations:
+      required: false
+
+  - type: textarea
+    id: target_specs
+    attributes:
+      label: 4. 更新対象の仕様書 (Target Specs)
+      description: "関連する原典（`設計/原典/`）と 3 桁要件 ID、および更新対象の異本仕様書（`設計/基本設計/`・`設計/詳細設計/`）を記載してください。更新不要の場合は「なし（理由: ...）」と明記してください。"
+      value: |
+        - 関連する原典: （例: `設計/原典/共通/00_プロジェクト憲法.md`（`CN-APP-001`） または なし）
+        - [ ] 更新対象の異本仕様書（不要な場合は「なし（理由: 仕様通りの挙動への不具合修正のため）」と記載）
+    validations:
+      required: true
+
+  - type: textarea
+    id: related_issues
+    attributes:
+      label: 5. 関連Issue (Related Issues)
+      description: 親 Issue（Epic）や関連 Issue / PR がある場合はリンクしてください。
+      placeholder: |
+        - 親Issue: #XXXX
+        - 関連Issue: #YYYY
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pre_submission_checklist
+    attributes:
+      label: 起票前チェックリスト (Pre-submission Checklist)
+      description: 起票・トリアージ時の確認項目です。
+      options:
+        - label: "既存のオープン / クローズ済み Issue に重複がないことを確認した"
+          required: false
+        - label: "`cldd.yml` / `gh label list` に登録済みの適切なラベルを確認した"
+          required: false
+        - label: "親 Epic がある場合、GitHub Sub-issues で紐づけた（または紐づけ予定）"
+          required: false

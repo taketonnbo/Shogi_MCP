@@ -1,32 +1,36 @@
 {
   "schema_version": 1,
   "cldd_version": "0.1.0",
-  "source_commit": "782fced",
+  "source_commit": "f86cbcf",
   "installed_at": "2026-12-18T11:06:28Z",
-  "updated_at": "2026-12-18T11:06:28Z",
+  "updated_at": "2026-12-31T05:55:00Z",
   "managed_files": {
     ".cldd/tools/__init__.py": {
       "sha256": "d243a821eda09c8175b5a60d65f16f112cd77aa1b9907ef09dd2aa976c7dc232",
       "source": "core/tools/__init__.py"
     },
     ".cldd/tools/check_canon_guard.py": {
-      "sha256": "e07012412d57fd09e153864740d988e9b309a2da7f8afedfd870b02f620d9c85",
+      "sha256": "4f799c26f38078f03c025b41a603a2213ce5d6db38e3b4bf3e571bd7c11412eb",
       "source": "core/tools/check_canon_guard.py"
     },
     ".cldd/tools/check_commit_messages.py": {
       "sha256": "c9eb0ca8414ed49a62b3778a5e47e1c660bd444fc0c17a99b82c1c290b82d344",
       "source": "core/tools/check_commit_messages.py"
     },
+    ".cldd/tools/check_pr_closes.py": {
+      "sha256": "0277279d1f58d8903c9a7e4e0a662c9b5a08a4eb11c4387d011cd66587e416cb",
+      "source": "core/tools/check_pr_closes.py"
+    },
     ".cldd/tools/check_spec_sync.py": {
       "sha256": "d3ca21ab6f36dab4044359e60fd4001a32e21c40fa0c3ac7508d5bcd5a3d34b2",
       "source": "core/tools/check_spec_sync.py"
     },
     ".cldd/tools/cldd_config.py": {
-      "sha256": "d1cc36d012edd69fa52da81e8dda95d148bde792b938876d6754e28bef235934",
+      "sha256": "101bdd39bf182d835310ad6f26f1b76c32eff61fe0659a1b68f8518c2afb749a",
       "source": "core/tools/cldd_config.py"
     },
     ".cldd/tools/epic_tracker.py": {
-      "sha256": "90f512f74e9a60fe01ad9bc4c143e1225bc1eb5e5ed9c449ad127182cd64238f",
+      "sha256": "dd4f696796fe21772bc19209a96992209acd8a0cc1f19a19fa6e43012be9877b",
       "source": "core/tools/epic_tracker.py"
     },
     ".cldd/tools/project_tracker.py": {
@@ -38,7 +42,7 @@
       "source": "core/tools/sync_branch.py"
     },
     ".cldd/tools/verify_loop.py": {
-      "sha256": "e454e28fb958efee01127452f08e497e25454a1b212c8629bfabe3dc1d35b67c",
+      "sha256": "2eaf349e19f7aff2e3ea42c497f05a6961856877ce25804c9d4f7f0b059a60af",
       "source": "core/tools/verify_loop.py"
     },
     ".cldd/tools/worktree_manager.py": {
@@ -82,7 +86,7 @@
       "source": "core/skills/create-functional-spec/SKILL.md"
     },
     ".agents/skills/create-pr-from-issue/SKILL.md": {
-      "sha256": "ba6f3512df4087d7ecd30c6453751938e4d45762f58563c50f7f51aa4481d44b",
+      "sha256": "2bd747c62e340fe7f939d195890e64e79e76d57558e6b74ca84c28282ada5f95",
       "source": "core/skills/create-pr-from-issue/SKILL.md"
     },
     ".agents/skills/create-ui-spec/SKILL.md": {
@@ -90,7 +94,7 @@
       "source": "core/skills/create-ui-spec/SKILL.md"
     },
     ".agents/skills/distill-canon/SKILL.md": {
-      "sha256": "f719c7771f29b3d0f5391875dc658d1a9907ae58139c2606932fa526c8001289",
+      "sha256": "d96b3fa3a19bf6e62720028806b7eea6fbc7c1774c0d961f7042e66ffb99503e",
       "source": "core/skills/distill-canon/SKILL.md"
     },
     ".agents/skills/distill-canon/templates/00_project_constitution.md": {
@@ -114,19 +118,19 @@
       "source": "core/skills/generate-detailed-issue/SKILL.md"
     },
     ".agents/skills/review-pr/SKILL.md": {
-      "sha256": "734e04c138888a5edf8a57faffc47eb8ac4e22a8e357658627eb21518b8b9575",
+      "sha256": "74f1ac3e4a7f13d2cdf4e902dde92593b9117eb688e5b54a29b2a41ab5ffc5af",
       "source": "core/skills/review-pr/SKILL.md"
     },
     ".agents/skills/run-dev-loop/SKILL.md": {
-      "sha256": "0b4f1fbfd3f34673d78d94a2355ed2917ec0f9b7010ad726840accf70e906dc1",
+      "sha256": "c74fb7c4e64782712f738b3efdc2420b5f8eb308d91970a52765fe4d0096b2c1",
       "source": "core/skills/run-dev-loop/SKILL.md"
     },
     ".agents/skills/run-epic-loop/SKILL.md": {
-      "sha256": "1843bc75b5c18abd29875fb2928a5147ac44c34e88761695b3c5f622febabbca",
+      "sha256": "159ad98719f52b29296c93474c9ca3e0ac55bae336bddf44deeaf934c4c9fc0b",
       "source": "core/skills/run-epic-loop/SKILL.md"
     },
     ".agents/skills/run-project-loop/SKILL.md": {
-      "sha256": "a319f263fcd494dd176a0b467f48258d9422b7ed5e550e02641aa20c9144d011",
+      "sha256": "adb7bb4d4a868e658781a2ba934c6e37208e7e41df9536ab712573eeb2490f97",
       "source": "core/skills/run-project-loop/SKILL.md"
     },
     ".agents/skills/sync-specs/SKILL.md": {
@@ -142,15 +146,15 @@
       "source": "core/rules/cldd_git_rules.md"
     },
     ".agents/rules/cldd_issue_pr_rules.md": {
-      "sha256": "9bc88b4c158224a5ba260538b966328813383a09343065838c1ad7ae63e7b85d",
+      "sha256": "d9dc7c048c7aa479c6b41e577eddf817bb4f74879ba8bcff83eeadb09afaff8b",
       "source": "core/rules/cldd_issue_pr_rules.md"
     },
     ".agents/rules/cldd_loop_rules.md": {
-      "sha256": "02bd5f4d6bfd8ca2f1873c9dc9977edb24b3c62ed19df55ca0dd0229ad89fc32",
+      "sha256": "868ada57c42071932de28ceb00068dfd67384988a832cf888318fb5f197f6ff7",
       "source": "core/rules/cldd_loop_rules.md"
     },
     ".agents/rules/cldd_rules.md": {
-      "sha256": "2cf5fd43dda5e03dc7c0d2fad94f7896aacd0fa1dc32e9e7bea4a1b41b59b81d",
+      "sha256": "6b956c878d647043319b941a6bc3305c8dd7f31800ba401344de8a07c9d13dcb",
       "source": "core/rules/cldd_rules.md"
     },
     ".agents/rules/cldd_ui_spec_rules.md": {
