@@ -57,6 +57,8 @@ gates:
       command: "uv run ruff check ."
       working_dir: "."
       timeout_sec: 120
+      env:
+        PYTHONUTF8: "1"
       when_changed: ["src/**", "tests/**", "scripts/**", "pyproject.toml"]
       skip_in_fast: false
       required: true
@@ -65,6 +67,8 @@ gates:
       command: "uv run ruff format --check ."
       working_dir: "."
       timeout_sec: 120
+      env:
+        PYTHONUTF8: "1"
       when_changed: ["src/**", "tests/**", "scripts/**", "pyproject.toml"]
       skip_in_fast: false
       required: true
@@ -73,6 +77,8 @@ gates:
       command: "uv run mypy src tests scripts"
       working_dir: "."
       timeout_sec: 180
+      env:
+        PYTHONUTF8: "1"
       when_changed: ["src/**", "tests/**", "scripts/**", "pyproject.toml"]
       skip_in_fast: false
       required: true
@@ -82,6 +88,10 @@ gates:
       working_dir: "."
       timeout_sec: 300
       filter_arg: "-k {filter}"
+      env:
+        QT_QPA_PLATFORM: "offscreen"
+        QT_MEDIA_BACKEND: "windows"
+        PYTHONUTF8: "1"
       when_changed: ["src/**", "tests/**", "scripts/**", "pyproject.toml"]
       skip_in_fast: false
       required: true
@@ -90,6 +100,8 @@ gates:
       command: "uv run python scripts/check_licenses.py"
       working_dir: "."
       timeout_sec: 120
+      env:
+        PYTHONUTF8: "1"
       when_changed: ["pyproject.toml", "uv.lock", "scripts/check_licenses.py"]
       skip_in_fast: true
       required: true
