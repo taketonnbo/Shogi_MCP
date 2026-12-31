@@ -1,0 +1,43 @@
+name: PR Body Check
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+      - "epic/**"
+      - "release/**"
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-closes-issue:
+    name: "Require Closes #<Issue>"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: "Verify Closes #<Issue> in PR body"
+        env:
+          PYTHONUTF8: '1'
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python .cldd/tools/check_pr_closes.py --env PR_BODY
