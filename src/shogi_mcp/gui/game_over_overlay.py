@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from shogi_mcp.application import (
     DEFAULT_STRENGTH_LEVEL,
+    PERSONA_ID_CUSTOM,
     RESULT_OUTCOME_AGENT_WIN,
     RESULT_OUTCOME_DRAW,
     RESULT_OUTCOME_HUMAN_WIN,
@@ -39,6 +40,7 @@ from shogi_mcp.application import (
     get_default_persona,
 )
 from shogi_mcp.domain import DEFAULT_GAME_MODE, GameMode, GameResult, Turn
+from shogi_mcp.gui.icons import apply_button_icon, load_emblem_pixmap
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.theme import token_color
 
@@ -96,10 +98,10 @@ def next_bot_strength_level(current: StrengthLevel) -> StrengthLevel:
 def format_next_level_button_text(current: StrengthLevel) -> str:
     """コーチング終局オーバーレイの次レベル BOT 挑戦ボタン文言を返す."""
     if current is StrengthLevel.MATSU:
-        return f"もう一度「{StrengthLevel.MATSU.short_ja} BOT（上級）」に挑戦 →"
+        return f"もう一度「{StrengthLevel.MATSU.short_ja} BOT（上級）」に挑戦"
     nxt = next_bot_strength_level(current)
     tier = "中級" if nxt is StrengthLevel.TAKE else "上級"
-    return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦 →"
+    return f"次は「{nxt.short_ja} BOT（{tier}）」に挑戦"
 
 
 def format_next_level_button_tooltip(current: StrengthLevel) -> str:
@@ -176,6 +178,25 @@ def _draw_overlay_fallback_portrait(persona: AgentPersona, size: QSize) -> QPixm
     painter.setBrush(token_color("cutin-band-bg", alpha=160))
     painter.setPen(QPen(token_color("cutin-gold"), 1.6))
     painter.drawEllipse(circle_rect)
+
+    if persona.is_default or persona.persona_id == PERSONA_ID_CUSTOM:
+        emblem_sz = max(36, int(round(diameter * 0.76)))
+        emblem_pm = load_emblem_pixmap(
+            "emblem_default_ai" if persona.is_default else "emblem_custom",
+            primary_token="cutin-gold-bright",
+            accent_token="cutin-gold",
+            bg_token="cutin-band-bg",
+            size_px=emblem_sz,
+            dpr=dpr,
+        )
+        if not emblem_pm.isNull():
+            painter.drawPixmap(
+                int(round(cx - emblem_sz * 0.5)),
+                int(round(cy - emblem_sz * 0.5)),
+                emblem_pm,
+            )
+            painter.end()
+            return out
 
     glyph = "☖" if persona.is_default else (persona.display_name.strip()[:1] or "☖")
     font = QFont("Yu Gothic UI")
@@ -466,8 +487,11 @@ class GameOverOverlay(QWidget):
         normal_review_row.setSpacing(10)
 
         self.review_game_button = QPushButton(
-            "📜 この対局を振り返る",
+            "この対局を振り返る",
             self.normal_actions_container,
+        )
+        apply_button_icon(
+            self.review_game_button, "history", color_token="text-primary", size_px=15
         )
         self.review_game_button.setProperty("btnRole", "secondary")
         self.review_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -477,8 +501,11 @@ class GameOverOverlay(QWidget):
         normal_review_row.addWidget(self.review_game_button, 1)
 
         self.export_kif_button = QPushButton(
-            "📤 .kif 書き出し",
+            ".kif 書き出し",
             self.normal_actions_container,
+        )
+        apply_button_icon(
+            self.export_kif_button, "export_kif", color_token="text-primary", size_px=15
         )
         self.export_kif_button.setProperty("btnRole", "secondary")
         self.export_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -536,6 +563,12 @@ class GameOverOverlay(QWidget):
             format_next_level_button_text(DEFAULT_STRENGTH_LEVEL),
             self.coaching_actions_container,
         )
+        apply_button_icon(
+            self.rematch_next_level_button,
+            "arrow_right",
+            color_token="text-on-accent",
+            size_px=14,
+        )
         self.rematch_next_level_button.setProperty("btnRole", "primary")
         self.rematch_next_level_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rematch_next_level_button.setMinimumHeight(38)
@@ -551,8 +584,11 @@ class GameOverOverlay(QWidget):
         coaching_review_row.setSpacing(8)
 
         self.coaching_review_game_button = QPushButton(
-            "📜 この対局を振り返る",
+            "この対局を振り返る",
             self.coaching_actions_container,
+        )
+        apply_button_icon(
+            self.coaching_review_game_button, "history", color_token="text-primary", size_px=15
         )
         self.coaching_review_game_button.setProperty("btnRole", "secondary")
         self.coaching_review_game_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -562,8 +598,11 @@ class GameOverOverlay(QWidget):
         coaching_review_row.addWidget(self.coaching_review_game_button, 1)
 
         self.coaching_export_kif_button = QPushButton(
-            "📤 .kif 書き出し",
+            ".kif 書き出し",
             self.coaching_actions_container,
+        )
+        apply_button_icon(
+            self.coaching_export_kif_button, "export_kif", color_token="text-primary", size_px=15
         )
         self.coaching_export_kif_button.setProperty("btnRole", "secondary")
         self.coaching_export_kif_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -577,8 +616,11 @@ class GameOverOverlay(QWidget):
         nav_row.setSpacing(8)
 
         self.coaching_dismiss_button = QPushButton(
-            "← 対局画面に戻る",
+            "対局画面に戻る",
             self.coaching_actions_container,
+        )
+        apply_button_icon(
+            self.coaching_dismiss_button, "arrow_left", color_token="text-primary", size_px=14
         )
         self.coaching_dismiss_button.setProperty("btnRole", "secondary")
         self.coaching_dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -588,9 +630,10 @@ class GameOverOverlay(QWidget):
         nav_row.addWidget(self.coaching_dismiss_button, 1)
 
         self.coaching_home_button = QPushButton(
-            "🏠 ホームに戻る",
+            "ホームに戻る",
             self.coaching_actions_container,
         )
+        apply_button_icon(self.coaching_home_button, "home", color_token="text-primary", size_px=14)
         self.coaching_home_button.setProperty("btnRole", "secondary")
         self.coaching_home_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.coaching_home_button.setMinimumHeight(34)

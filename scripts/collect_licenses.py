@@ -63,6 +63,42 @@ REQUIRED_SE_FILENAMES: tuple[str, ...] = (
     "se_chat_receive.wav",
     "se_game_over.wav",
 )
+REQUIRED_BRANDING_FILENAMES: tuple[str, ...] = (
+    "app_icon.svg",
+    "app_icon.png",
+    "Shogi_MCP.ico",
+    "brand_logo.svg",
+    "brand_logo.png",
+    "installer_wizard.bmp",
+    "installer_wizard_small.bmp",
+)
+REQUIRED_ICON_FILENAMES: tuple[str, ...] = (
+    "history.svg",
+    "volume_on.svg",
+    "volume_off.svg",
+    "match_normal.svg",
+    "coaching.svg",
+    "hint.svg",
+    "clipboard.svg",
+    "import_kif.svg",
+    "export_kif.svg",
+    "warning.svg",
+    "sparkle.svg",
+    "home.svg",
+    "pin.svg",
+    "settings_note.svg",
+    "undo.svg",
+    "play.svg",
+    "pause.svg",
+    "flip.svg",
+    "check.svg",
+    "close.svg",
+    "arrow_left.svg",
+    "arrow_right.svg",
+    "send.svg",
+    "emblem_default_ai.svg",
+    "emblem_custom.svg",
+)
 REQUIRED_TTS_MODEL_FILENAMES: tuple[str, ...] = (
     "kokoro-v1.0.int8.onnx",
     "voices-v1.0.bin",
@@ -419,6 +455,14 @@ def verify_distribution_dir(
         for exe_name in ("Shogi_MCP.exe", "shogi-mcp-bridge.exe", "shogi-mcp-engine.exe"):
             if not (dist_dir / exe_name).is_file():
                 errors.append(f"必須実行ファイルが不足しています: {exe_name}")
+        branding_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "branding"
+        for fname in REQUIRED_BRANDING_FILENAMES:
+            if not (branding_dir / fname).is_file():
+                errors.append(f"必須ブランドアセットが不足しています: {fname}")
+        icons_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "icons"
+        for fname in REQUIRED_ICON_FILENAMES:
+            if not (icons_dir / fname).is_file():
+                errors.append(f"必須 UI アイコンアセットが不足しています: {fname}")
 
     if require_audio_assets:
         bgm_dir = dist_dir / "_internal" / "shogi_mcp" / "assets" / "audio" / "bgm"

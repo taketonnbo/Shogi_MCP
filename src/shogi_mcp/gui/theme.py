@@ -646,13 +646,9 @@ def build_app_stylesheet() -> str:
     }}
 
     QLabel[labelRole="appIcon"] {{
-        background-color: {t["accent-primary-soft"]};
-        color: {t["status-connected-text"]};
-        border: 1px solid {t["status-connected-border"]};
-        border-radius: 8px;
-        font-weight: bold;
-        font-size: 16px;
-        padding: 2px 8px;
+        background-color: transparent;
+        border: none;
+        padding: 0px;
     }}
 
     QLabel[labelRole="cardCaption"] {{

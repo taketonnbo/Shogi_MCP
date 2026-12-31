@@ -417,7 +417,7 @@ def test_three_return_paths_and_state_preservation(
         # --- 経路 1: ホーム画面 → 直前を振り返る → ← ホームへ戻る ---
         qtbot.mouseClick(window.home_view.review_latest_button, Qt.MouseButton.LeftButton)
         assert window.is_review_view_active
-        assert window.review_view.back_button.text() == "← ホームへ戻る"
+        assert window.review_view.back_button.text() == "ホームへ戻る"
         assert str(window.review_view.return_target) == ReviewReturnTarget.HOME.value
         assert service.is_review_mode_active()
         qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
@@ -438,7 +438,7 @@ def test_three_return_paths_and_state_preservation(
         row = window.history_view.row_widgets[0]
         qtbot.mouseClick(row.review_button, Qt.MouseButton.LeftButton)
         assert window.is_review_view_active
-        assert window.review_view.back_button.text() == "← 対局履歴へ戻る"
+        assert window.review_view.back_button.text() == "対局履歴へ戻る"
         assert str(window.review_view.return_target) == ReviewReturnTarget.HISTORY.value
         qtbot.mouseClick(window.review_view.back_button, Qt.MouseButton.LeftButton)
         assert window.is_history_view_active
@@ -464,7 +464,7 @@ def test_three_return_paths_and_state_preservation(
 
         qtbot.mouseClick(window.game_over_overlay.review_game_button, Qt.MouseButton.LeftButton)
         assert window.is_review_view_active
-        assert window.review_view.back_button.text() == "← 終局画面へ戻る"
+        assert window.review_view.back_button.text() == "終局画面へ戻る"
         assert str(window.review_view.return_target) == ReviewReturnTarget.GAME_OVER.value
         assert len(setup_prompts) == 3
         assert not window.game_over_overlay.isVisible()
@@ -1253,7 +1253,7 @@ def test_review_plan_a_persona_and_scrollable_chips_over_12(
 
         # 12 件上限撤廃で全 16 件表示される
         assert len(view.verdict_chip_buttons) == 16
-        assert "すべて (16)" in view.verdict_filter_buttons["all"].text()
+        assert "すべて（16）" in view.verdict_filter_buttons["all"].text()
 
         # 種別ミニフィルタ（?? / ? / !）
         qtbot.mouseClick(view.verdict_filter_buttons["blunder"], Qt.MouseButton.LeftButton)

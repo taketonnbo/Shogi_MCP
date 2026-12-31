@@ -32,6 +32,7 @@ from shogi_mcp.application import (
     SupportFrequency,
 )
 from shogi_mcp.domain import Participant, Turn
+from shogi_mcp.gui.icons import apply_button_icon, load_svg_icon_pixmap
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 
 _FREQ_CARD_CAPTIONS: dict[SupportFrequency, str] = {
@@ -166,11 +167,11 @@ class BotOpponentBar(QFrame):
         layout.setContentsMargins(10, 5, 10, 5)
         layout.setSpacing(8)
 
-        self.bot_title_label = QLabel("相手：竹 BOT（エンジン単体）", self)
+        self.bot_title_label = QLabel("相手: 竹 BOT（エンジン単体）", self)
         self.bot_title_label.setProperty("labelRole", "botStatusTitle")
         layout.addWidget(self.bot_title_label, 1)
 
-        self.thinking_indicator_label = QLabel("思考中...", self)
+        self.thinking_indicator_label = QLabel("思考中…", self)
         self.thinking_indicator_label.setProperty("labelRole", "botThinkingBadge")
         self.thinking_indicator_label.setVisible(False)
         layout.addWidget(self.thinking_indicator_label, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -185,20 +186,20 @@ class BotOpponentBar(QFrame):
     ) -> None:
         """BOT 強さ・手番・思考中インジケータを最新状態へ同期する."""
         self.bot_title_label.setText(
-            f"相手：{strength_level.short_ja} BOT（エンジン単体・{bot_turn.display_ja}）"
+            f"相手: {strength_level.short_ja} BOT（エンジン単体・{bot_turn.display_ja}）"
         )
         if bot_thinking:
-            self.thinking_indicator_label.setText("BOT 思考中...")
+            self.thinking_indicator_label.setText("BOT 思考中…")
             self.thinking_indicator_label.setVisible(True)
         elif analyzing_move:
-            self.thinking_indicator_label.setText("局面確認中...")
+            self.thinking_indicator_label.setText("局面確認中…")
             self.thinking_indicator_label.setVisible(True)
         else:
             self.thinking_indicator_label.setVisible(False)
 
 
 class BlunderBannerWidget(QFrame):
-    """大悪手保留時に表示する非ブロッキング「⚠️ ちょっと待った！」バナー (CN-COACH-005).
+    """大悪手保留時に表示する非ブロッキング「ちょっと待った！」バナー (CN-COACH-005).
 
     `CN-COACH-INV-005` 遵守のため、固定の原因ラベル文字列は一切表示せず、
     検証済みの要約文と「やり直す」「そのまま指す」操作ボタンのみを提示する。
@@ -219,9 +220,20 @@ class BlunderBannerWidget(QFrame):
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(2)
 
-        self.title_label = QLabel("⚠️ ちょっと待った！", self)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        self.icon_label = QLabel(self)
+        self.icon_label.setFixedSize(16, 16)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        warn_pm = load_svg_icon_pixmap("warning", color_token="banner-blunder-text", size_px=15)
+        if not warn_pm.isNull():
+            self.icon_label.setPixmap(warn_pm)
+        title_row.addWidget(self.icon_label)
+        self.title_label = QLabel("ちょっと待った！", self)
         self.title_label.setProperty("labelRole", "blunderTitle")
-        text_col.addWidget(self.title_label)
+        title_row.addWidget(self.title_label, 1)
+        text_col.addLayout(title_row)
 
         self.detail_label = QLabel("評価が大きく下がる手です。", self)
         self.detail_label.setProperty("labelRole", "blunderDetail")
@@ -229,9 +241,10 @@ class BlunderBannerWidget(QFrame):
         text_col.addWidget(self.detail_label)
         layout.addLayout(text_col, 1)
 
-        self.undo_button = QPushButton("↩ やり直す", self)
+        self.undo_button = QPushButton("やり直す", self)
         self.undo_button.setProperty("btnRole", "primary")
         self.undo_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_button_icon(self.undo_button, "undo", color_token="text-on-accent", size_px=14)
         self.undo_button.clicked.connect(self.undo_requested.emit)
         layout.addWidget(self.undo_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -255,7 +268,7 @@ class BlunderBannerWidget(QFrame):
 
 
 class ChanceBannerWidget(QFrame):
-    """好機検知時に表示する非ブロッキング「✨ チャンス到来！」バナー (CN-COACH-006)."""
+    """好機検知時に表示する非ブロッキング「チャンス到来！」バナー (CN-COACH-006)."""
 
     dismissed = Signal()
 
@@ -267,7 +280,15 @@ class ChanceBannerWidget(QFrame):
         layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(8)
 
-        self.title_label = QLabel("✨ チャンス到来！", self)
+        self.icon_label = QLabel(self)
+        self.icon_label.setFixedSize(16, 16)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        spark_pm = load_svg_icon_pixmap("sparkle", color_token="banner-chance-text", size_px=15)
+        if not spark_pm.isNull():
+            self.icon_label.setPixmap(spark_pm)
+        layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.title_label = QLabel("チャンス到来！", self)
         self.title_label.setProperty("labelRole", "chanceTitle")
         layout.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -276,10 +297,14 @@ class ChanceBannerWidget(QFrame):
         self.detail_label.setWordWrap(True)
         layout.addWidget(self.detail_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        self.dismiss_button = QPushButton("×", self)
+        self.dismiss_button = QPushButton("", self)
         self.dismiss_button.setProperty("btnRole", "ghost")
         self.dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_button.setToolTip("バナーを閉じる")
+        self.dismiss_button.setAccessibleName("バナーを閉じる")
+        apply_button_icon(
+            self.dismiss_button, "close", color_token="banner-chance-text", size_px=13
+        )
         self.dismiss_button.setFixedWidth(26)
         self.dismiss_button.clicked.connect(self._on_dismiss_clicked)
         layout.addWidget(self.dismiss_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -307,9 +332,9 @@ class ChanceBannerWidget(QFrame):
 class CoachingActionBar(QFrame):
     """コーチングモード時のみ盤面下へ表示する操作アクションバー＋段階ヒント要約.
 
-    - 段階ヒントボタン: `💡 ヒント ○○○` → `💡 方針 ●○○` → `💡 駒 ●●○` → `💡 矢印 ●●●`
+    - 段階ヒントボタン: `ヒント ○○○` → `方針 ●○○` → `駒 ●●○` → `矢印 ●●●`（`hint.svg` アイコン付き）
       （レベル表記は一切使用しない: CN-COACH-004）
-    - `↩ 待った`、`？ 相手の狙いは`、`✨ 1手おまかせ`、サポート頻度セグメント
+    - `待った`、`？ 相手の狙いは`、`1手おまかせ`、サポート頻度セグメント
     - ヒント要約バー（`STRATEGY` / `PIECE` 段階はマスク済みテキストのみ表示: CN-COACH-INV-004）
     """
 
@@ -340,6 +365,14 @@ class CoachingActionBar(QFrame):
         summary_layout.setContentsMargins(10, 5, 10, 5)
         summary_layout.setSpacing(6)
 
+        self.hint_summary_icon_label = QLabel(self.hint_summary_frame)
+        self.hint_summary_icon_label.setFixedSize(15, 15)
+        self.hint_summary_icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint_sum_pm = load_svg_icon_pixmap("hint", color_token="coaching-hint-text", size_px=14)
+        if not hint_sum_pm.isNull():
+            self.hint_summary_icon_label.setPixmap(hint_sum_pm)
+        summary_layout.addWidget(self.hint_summary_icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.hint_summary_label = QLabel("", self.hint_summary_frame)
         self.hint_summary_label.setProperty("labelRole", "coachingHintText")
         self.hint_summary_label.setWordWrap(True)
@@ -352,18 +385,20 @@ class CoachingActionBar(QFrame):
         controls_row.setContentsMargins(0, 0, 0, 0)
         controls_row.setSpacing(6)
 
-        self.hint_button = QPushButton(f"💡 {HintStage.OFF.button_label_ja}", self)
+        self.hint_button = QPushButton(HintStage.OFF.button_label_ja, self)
         self.hint_button.setProperty("btnRole", "coachingAction")
         self.hint_button.setProperty("selected", "false")
         self.hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hint_button.setToolTip("押すたびに 方針 → 駒 → 矢印 → 非表示 で段階的にヒントを表示")
+        apply_button_icon(self.hint_button, "hint", color_token="text-primary", size_px=14)
         self.hint_button.clicked.connect(self.hint_clicked.emit)
         controls_row.addWidget(self.hint_button)
 
-        self.undo_button = QPushButton("↩ 待った", self)
+        self.undo_button = QPushButton("待った", self)
         self.undo_button.setProperty("btnRole", "coachingAction")
         self.undo_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.undo_button.setToolTip("あなたの直前の手番まで局面を戻す")
+        apply_button_icon(self.undo_button, "undo", color_token="text-primary", size_px=14)
         self.undo_button.clicked.connect(self.undo_clicked.emit)
         controls_row.addWidget(self.undo_button)
 
@@ -374,10 +409,13 @@ class CoachingActionBar(QFrame):
         self.intent_button.clicked.connect(self.ask_intent_clicked.emit)
         controls_row.addWidget(self.intent_button)
 
-        self.proxy_move_button = QPushButton("✨ 1手おまかせ", self)
+        self.proxy_move_button = QPushButton("1手おまかせ", self)
         self.proxy_move_button.setProperty("btnRole", "coachingAction")
         self.proxy_move_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.proxy_move_button.setToolTip("推奨手を代わりに 1 手指してもらう")
+        self.proxy_move_button.setToolTip("推奨手を代わりに 1手指してもらう")
+        apply_button_icon(
+            self.proxy_move_button, "sparkle", color_token="accent-primary", size_px=14
+        )
         self.proxy_move_button.clicked.connect(self.proxy_move_clicked.emit)
         controls_row.addWidget(self.proxy_move_button)
 
@@ -413,7 +451,15 @@ class CoachingActionBar(QFrame):
             return
 
         self._hint_stage = cs.hint_stage
-        self.hint_button.setText(f"💡 {cs.hint_stage.button_label_ja}")
+        self.hint_button.setText(cs.hint_stage.button_label_ja)
+        apply_button_icon(
+            self.hint_button,
+            "hint",
+            color_token=(
+                "status-connected-text" if cs.hint_stage is not HintStage.OFF else "text-primary"
+            ),
+            size_px=14,
+        )
         self.hint_button.setProperty(
             "selected",
             "true" if cs.hint_stage is not HintStage.OFF else "false",
@@ -452,13 +498,13 @@ class CoachingActionBar(QFrame):
             and cs.staged_hint is not None
             and cs.staged_hint.summary_ja.strip()
         ):
-            summary_text = f"💡 {cs.hint_stage.label_ja}: {cs.staged_hint.summary_ja.strip()}"
+            summary_text = f"{cs.hint_stage.label_ja}: {cs.staged_hint.summary_ja.strip()}"
         elif (
             cs.proactive_strategy_hint is not None
             and cs.proactive_strategy_hint.stage is HintStage.STRATEGY
             and cs.proactive_strategy_hint.summary_ja.strip()
         ):
-            summary_text = f"💡 方針ヒント: {cs.proactive_strategy_hint.summary_ja.strip()}"
+            summary_text = f"方針ヒント: {cs.proactive_strategy_hint.summary_ja.strip()}"
 
         if summary_text and (not snapshot.is_finished) and (not cs.has_pending_blunder):
             self.hint_summary_label.setText(summary_text)
@@ -486,9 +532,20 @@ class PreviewReturnBar(QFrame):
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(2)
 
-        self.title_label = QLabel("📌 振り返りプレビュー中（読み取り専用）", self)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        self.icon_label = QLabel(self)
+        self.icon_label.setFixedSize(15, 15)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pin_pm = load_svg_icon_pixmap("pin", color_token="status-connected-text", size_px=14)
+        if not pin_pm.isNull():
+            self.icon_label.setPixmap(pin_pm)
+        title_row.addWidget(self.icon_label)
+        self.title_label = QLabel("振り返りプレビュー中（読み取り専用）", self)
         self.title_label.setProperty("labelRole", "previewReturnTitle")
-        text_col.addWidget(self.title_label)
+        title_row.addWidget(self.title_label, 1)
+        text_col.addLayout(title_row)
 
         self.detail_label = QLabel("", self)
         self.detail_label.setProperty("labelRole", "previewReturnDetail")

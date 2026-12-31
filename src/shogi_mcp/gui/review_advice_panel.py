@@ -1,6 +1,6 @@
 """棋譜振り返り画面のアドバイス・解析メモ・質問応答パネル.
 
-`review_view.py` の右カラム「💡 アドバイス」タブの内容を責務分割したモジュール。
+`review_view.py` の右カラム「アドバイス」タブの内容を責務分割したモジュール。
 診断ヘッダー、実戦手／おすすめ手比較カード、システム「解析メモ」枠、
 キャラアバター＆表情連動吹き出し、文字サイズ切替、質問チップ、自由質問欄を提供する。
 
@@ -34,6 +34,7 @@ from shogi_mcp.application import (
 )
 from shogi_mcp.domain import PersonaExpression, Turn
 from shogi_mcp.gui.chat_panel import ChatFontSize
+from shogi_mcp.gui.icons import load_svg_icon_pixmap
 from shogi_mcp.gui.mcp_status_widget import refresh_widget_style
 from shogi_mcp.gui.persona_assets import PersonaAssetLoader
 from shogi_mcp.gui.review_summary_dialog import (
@@ -87,7 +88,7 @@ def format_offline_free_question_response(
 
 
 class ReviewAdvicePanel(QScrollArea):
-    """振り返り画面の右カラム「💡 アドバイス」タブ本体パネル."""
+    """振り返り画面の右カラム「アドバイス」タブ本体パネル."""
 
     persona_icon_clicked = Signal(object)
     font_size_changed = Signal(str)
@@ -188,7 +189,14 @@ class ReviewAdvicePanel(QScrollArea):
         note_header = QHBoxLayout()
         note_header.setContentsMargins(0, 0, 0, 0)
         note_header.setSpacing(6)
-        self.analysis_note_caption_label = QLabel("⚙ 解析メモ", self.pv_frame)
+        note_icon = QLabel(self.pv_frame)
+        note_icon.setFixedSize(14, 14)
+        note_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        note_pm = load_svg_icon_pixmap("settings_note", color_token="text-secondary", size_px=13)
+        if not note_pm.isNull():
+            note_icon.setPixmap(note_pm)
+        note_header.addWidget(note_icon)
+        self.analysis_note_caption_label = QLabel("解析メモ", self.pv_frame)
         self.analysis_note_caption_label.setProperty("labelRole", "cardCaption")
         note_header.addWidget(self.analysis_note_caption_label, 1)
 
@@ -529,7 +537,7 @@ class ReviewAdvicePanel(QScrollArea):
         self.actual_move_label.setText("—")
         self.recommended_move_label.setText("—")
         self.set_analysis_note(
-            caption="⚙ 解析メモ",
+            caption="解析メモ",
             badge_text="",
             note_text=(
                 "見直したい手チップ（? / ?? / !）を選ぶと、実戦手とおすすめ手を比較できます。"
@@ -557,7 +565,7 @@ class ReviewAdvicePanel(QScrollArea):
         self.actual_move_label.setText(move_text)
         self.recommended_move_label.setText("—")
         self.set_analysis_note(
-            caption="⚙ 解析メモ",
+            caption="解析メモ",
             badge_text="参考",
             note_text=(
                 f"現在の視点は「{target_turn.display_ja}」です。"
@@ -601,7 +609,7 @@ class ReviewAdvicePanel(QScrollArea):
         if not item.analysis_available:
             note_text = item.offline_commentary_ja or "解析データを取得できませんでした。"
         self.set_analysis_note(
-            caption="⚙ 解析メモ",
+            caption="解析メモ",
             badge_text=note_badge,
             note_text=note_text,
             pv_text=pv_text,
@@ -616,7 +624,7 @@ class ReviewAdvicePanel(QScrollArea):
 
     def show_question_waiting(self, question_text: str) -> None:
         """MCP 回答待機中の吹き出し表示に切り替える."""
-        self.commentary_caption_label.setText(f"コーチへ質問中：{question_text}")
+        self.commentary_caption_label.setText(f"コーチへ質問中: {question_text}")
         self.commentary_label.setText("コーチの回答を待っています…")
         self.set_bubble_state("waiting")
 
@@ -641,17 +649,17 @@ class ReviewAdvicePanel(QScrollArea):
         """オフライン検証済み事実フォールバック回答を解析メモ枠へ表示する."""
         if item is None:
             self.set_analysis_note(
-                caption="⚙ 解析メモ（オフライン回答）",
+                caption="解析メモ（オフライン回答）",
                 badge_text="",
                 note_text=format_offline_free_question_response(None, question_text),
             )
             return
         if question_kind is not None:
             answer = build_review_question_response(item, question_kind)
-            caption = f"⚙ 解析メモ（{question_kind.label_ja}）"
+            caption = f"解析メモ（{question_kind.label_ja}）"
         else:
             answer = format_offline_free_question_response(item, question_text)
-            caption = f"⚙ 解析メモ（{question_text[:18]}）"
+            caption = f"解析メモ（{question_text[:18]}）"
         self.set_analysis_note(caption=caption, badge_text="オフライン", note_text=answer)
         if self.is_bubble_waiting:
             self.set_advisor_bubble_placeholder()

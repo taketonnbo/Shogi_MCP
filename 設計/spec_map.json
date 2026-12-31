@@ -133,6 +133,8 @@
       "code_patterns": [
         "scripts/collect_licenses.py",
         "scripts/build_installer.py",
+        "scripts/generate_branding_assets.py",
+        "scripts/generate_ui_icons.py",
         "packaging/**",
         "src/shogi_mcp/assets/**"
       ],
