@@ -68,6 +68,8 @@ Issue 本文には、意図・変更範囲・仕様書影響を後から正確�
 - 親Issue: #1
 ```
 
+> **補足（バグ報告フォーム）**: GitHub Issue Forms を採用するリポジトリ（CLDD リポジトリ自身の `.github/ISSUE_TEMPLATE/bug_report.yml` を参考）では、上記 5 セクション構成・4 段階重要度基準（Section 2.4）・`spec.*` パス中立表記へ準拠したフォームを利用してください。
+
 ### 1.3 ラベル（タグ）運用ルール
 
 Issue 作成時は、**`cldd.yml` の `github.labels` 定義** および **`gh label list` による実在確認** に基づき、適切なラベルを組み合わせて付与します。リポジトリに存在しないラベル名は指定しないでください。
@@ -105,9 +107,12 @@ Issue 作成時は、**`cldd.yml` の `github.labels` 定義** および **`gh l
 
 ### 2.2 Pull Request 本文の必須項目
 
-1. **関連 Issue の紐付け**:
-   - 本文の先頭に `Closes #<Issue番号>` を記載します。
-   - ※ Epic 子 Issue PR を統合ブランチへマージする際、GitHub の自動クローズはデフォルトブランチ向けマージ時にのみ発火する点に留意しつつ、追跡性のため `Closes #<子Issue番号>` を明記します。Epic 統合 PR（`epic/<Epic番号>-*` → `<default_branch>`）には全子 Issue/PR サマリと対象 Epic 参照を記載します。
+1. **関連 Issue の紐付け（`check_pr_closes.py` 機械検証対象）**:
+   - 本文の先頭に **1 行 1 件** で `Closes #<Issue番号>` を記載します（`Resolves` / `Fixes` の代替キーワードは避け、`Closes` へ統一してください）。
+   - コードブロック・HTML コメント・インデントコード内の `Closes #<Issue番号>` は無効扱いとなります。
+   - Issue をクローズしない例外 PR（緊急復旧・運用調整等）に限り、`No-Issue: <具体的な理由>` を記載して明示免除できます（空欄や `<理由>` 等のプレースホルダーは不可）。
+   - PR 作成前に `python .cldd/tools/check_pr_closes.py --file <UTF-8一時ファイル>` で事前検証できます（GitHub Actions 連携時は `--env PR_BODY` を使用）。
+   - ※ Epic 子 Issue PR を統合ブランチへマージする際、GitHub の自動クローズはデフォルトブランチ向けマージ時にのみ発火する点に留意しつつ、追跡性のため `Closes #<子Issue番号>` を明記します。Epic 統合 PR（`epic/<Epic番号>-*` → `<default_branch>`）でも `check_pr_closes.py` の対象となるため、全子 Issue/PR サマリと併せて `Closes #<Epic番号>` または `No-Issue: <理由>` を記載してください。
 2. **概要 (Overview)**: この PR で何を行ったかの全体像。
 3. **対応内容 (Changes Made)**: 実際に変更・追加した内容の箇条書き。
 4. **確認事項 (Checklist)／検証結果**:
@@ -125,7 +130,7 @@ PR 作成前に必ず以下を検証します（詳細なチェック手順・�
    python .cldd/tools/verify_loop.py --full --base "<BaseBranch>" --prefer-origin-base
    git log "origin/<BaseBranch>..HEAD" --stat
    ```
-   - コアゲート（`canon_guard`, `spec_sync`, `commit_messages`）および `cldd.yml` の `gates.custom`（必須ゲートすべて）が終了コード `0` で合格していること。
+   - コアゲート（`canon_guard`, `spec_sync`, `commit_messages`）および `cldd.yml` の `gates.custom`（必須ゲートすべて）が終了コード `0` で合格していること（原典改定 Issue であっても未承認段階は `spec.canon_draft_dir` の RFC のみに限定し、`check_canon_guard.py --allow-canon-edit` の自己判断使用で `verify_loop.py --full` を代替しないこと）。
 2. **Git・コミット粒度**: 複数レイヤー・複数責務を 1 コミットへ集約せず（目安 500 行超の巨大単一コミット禁止）、意味のある単位で分割コミットしていること。不要ファイル・ビルド成果物・一時ファイルが混入していないこと。
 3. **アーキテクチャ・ライフサイクル・境界設計**: `.agents/rules/project_rules.md` のレイヤー境界・依存方向・リソース解放・エラーハンドリング方針への準拠。
 4. **コーディング規約・静的解析・テスト品質**: 警告 0、Null/型安全、エッジケース・境界値の回帰テスト網羅。

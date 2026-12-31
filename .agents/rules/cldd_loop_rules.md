@@ -26,6 +26,7 @@ description: AI エージェントによる自律開発ループ（ループエ�
     - **プロジェクト固有カスタムゲート (`gates.custom`)**:
       - `cldd.yml` の `gates.custom` に定義された全必須ゲート（ビルド・Lint・型チェック・単体テスト・結合テスト・固有静的検証等）。
   - 最終ゲート（`--full`）でのコアゲート無効化、必須カスタムゲートのスキップ、`--filter` によるテスト絞り込み、および原典保護チェックの無効化は禁止します。
+  - **原典改定 Issue であっても `verify_loop.py --full` の実行は省略不可**: 具体文案に対する人間の明示的承認がない段階では、`spec.canon_dir` を直接編集せず `spec.canon_draft_dir` への RFC 作成のみに限定し、`verify_loop.py --full` の厳格実行（JSON レポートの `canon_guard_evidence.strict_mode == true` / `passed == true`）を通過させます。**AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit` を単独実行して `verify_loop.py --full` を代替することは厳禁**です。
 
 ---
 
@@ -38,7 +39,8 @@ description: AI エージェントによる自律開発ループ（ループエ�
   - テストを通す目的で、仕様に反する形へプロダクションコードや既存テストの期待値を書き換えてはなりません（プロジェクト固有のテスト基準は `.agents/rules/project_rules.md` 準拠）。
 - **検証ハーネス・設定の改ざん禁止**:
   - タスクのスコープ外で `.cldd/tools/verify_loop.py`、`.cldd/tools/check_*.py`、および `cldd.yml` のゲート定義（`gates.core` / `gates.custom` の `required`・`enabled`・`timeout_sec` 等）の判定基準を緩和・無効化してはなりません。
-  - `--full` 検証時に `--allow-canon-edit` 等を無断で有効化して原典保護を回避してはなりません。
+  - **ラチェット方式ベースラインの無断水増し禁止**: `gates.custom` の静的検証ゲートが既存違反を管理するベースラインファイル（ラチェット方式 JSON 等）を採用している場合、人間の明示的な合意なくベースラインの違反上限件数を増加（水増し）・新規エントリ追加・対象除外してはなりません（許可される更新は改善による件数縮小のみ。設計パターンは CLDD 本体リポジトリの `docs/cldd_yml_spec.md` Section 4.5 を参照）。
+  - **AI エージェントによる `--allow-canon-edit` の自己判断使用・バイパス禁止**: `check_canon_guard.py --allow-canon-edit`（人間専用オプション）を自己判断で使用して `verify_loop.py --full` を代替・回避すること、および `cldd.yml` の `gates.core.canon_guard` を無効化（`enabled: false`）したり、`options` へ未許可オプション（`--validate` 以外の `--allow-canon-edit`, `--base`, `--config`, `--repo-root`, `--canon-dir`, `--files`, `--committed-only` 等）を設定して原典保護を回避することを一切禁止します。
 - **静的解析・コンパイラ／リンタ警告の安易な抑制禁止**:
   - 根本原因を解消せず、リンタ無視コメントや警告抑制ディレクティブで警告を握りつぶしてはなりません（設計上やむを得ない場合は根拠を明記してレビュー対象とします）。
 

@@ -29,12 +29,14 @@ description: Issue の内容を読み取り、実装・統合検証（.cldd/tool
 ### 3. 実装・異本同期・統合検証
 
 1. 策定した計画と `.agents/rules/project_rules.md` に沿ってプロダクションコードとテストを実装します。
+   - **原典追加・改定 Issue への着手・PR 作成時の厳守事項**: 原典の追加・改定を求める Issue に対して「着手して PR を作成する」指示を受けた場合であっても、**具体文案に対する人間の明示的承認がない限り、確定済み原典（`spec.canon_dir`）を直接編集してはなりません**。未承認段階では必ず [distill-canon](../distill-canon/SKILL.md) に従い **`spec.canon_draft_dir` へ差分 RFC のみを作成して** 下記 `verify_loop.py --full` を通過させ、人間査読用の RFC PR を作成してください。
 2. **異本仕様書の確認と同期（必須ゲート）**:
    - `python .cldd/tools/check_spec_sync.py --base "<BaseBranch>"` を実行し、変更コードに紐づく異本仕様書（Primary / Related）を確認します。
    - [cldd_rules.md](../../rules/cldd_rules.md) に従い、仕様・I/F・UI・永続化・アーキテクチャ境界に変更が生じる場合は該当する **異本仕様書（As-Is）** の本文・表・図を直接更新します（末尾への変更履歴メモ追記のみは禁止。**確定済み原典 `spec.canon_dir` は直接編集禁止**であり、原典改定が必要な場合は [distill-canon](../distill-canon/SKILL.md) によるドラフト／RFC 提案とする）。
    - 完全に新しい独立機能カテゴリ・画面を新設した場合のみ、`spec.spec_map`・`<spec.root>/index.md` を更新し、`python .cldd/tools/check_spec_sync.py --validate` でリンク切れ 0 件を検証します。
 3. **統合検証ハーネス（全ゲート PASS 必須）**:
-   - [cldd_loop_rules.md](../../rules/cldd_loop_rules.md) Section 1 に従い、`--full` モードで全コアゲート（`canon_guard`, `spec_sync`, `commit_messages`）および `cldd.yml` の全必須カスタムゲートが終了コード `0` で合格することを確認します。
+   - [cldd_loop_rules.md](../../rules/cldd_loop_rules.md) Section 1 に従い、`--full` モードで全コアゲート（`canon_guard`, `spec_sync`, `commit_messages`）および `cldd.yml` の全必須カスタムゲートが終了コード `0` で合格することを確認します（JSON レポートの `canon_guard_evidence.strict_mode == true` / `passed == true` であること）。
+   - **検証の省略・バイパス厳禁**: 原典改定 Issue であっても `verify_loop.py --full` の実行を省略してはなりません。また、**AI エージェントが自己判断で `check_canon_guard.py --allow-canon-edit` を単独実行して検証通過とみなし `verify_loop.py --full` を代替することは厳禁**です。
    ```bash
    python .cldd/tools/verify_loop.py --full --base "<BaseBranch>" --prefer-origin-base --json-out ".agent_logs/verify_issue_<Issue番号>.json"
    ```
@@ -64,7 +66,7 @@ description: Issue の内容を読み取り、実装・統合検証（.cldd/tool
 - 作業ブランチをリモートへ Push します（`git push -u origin <ブランチ名>`）。
 - GitHub CLI（`gh pr create --base "<BaseBranch>" ...`）で PR を作成します（通常 Issue は `--base "<default_branch>"`、Epic 子 Issue は `--base "epic/<Epic番号>-<説明>"`）。
 - **PR タイトル**: 半角角括弧 `[]` の種別プレフィックスを先頭に付与します（例: `[機能追加] 検索フィルタ機能を追加する (#43)`）。
-- **PR 本文**: [cldd_issue_pr_rules.md](../../rules/cldd_issue_pr_rules.md) Section 2.2・Section 3 に従い、先頭に `Closes #<Issue番号>`、概要、対応内容、統合検証結果、仕様書同期結果、プロジェクト固有確認事項、スコープ差分を UTF-8 一時ファイルへ書き出して `--body-file` 経由で作成し、一時ファイルを確実に削除します。
+- **PR 本文**: [cldd_issue_pr_rules.md](../../rules/cldd_issue_pr_rules.md) Section 2.2・Section 3 に従い、先頭に `Closes #<Issue番号>`（1 行 1 件。Issue をクローズしない例外 PR は `No-Issue: <理由>`）、概要、対応内容、統合検証結果、仕様書同期結果、プロジェクト固有確認事項、スコープ差分を UTF-8 一時ファイルへ書き出し、`python .cldd/tools/check_pr_closes.py --file <UTF-8一時ファイル>` で PASS を確認したうえで `--body-file` 経由で作成し、一時ファイルを確実に削除します。
 
 ---
 

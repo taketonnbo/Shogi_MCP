@@ -5,7 +5,9 @@
 Enforces Canon (To-Be / Read-Only) immutability and structural integrity in CLDD:
   1. Unauthorized edit detection (default):
      - Checks committed (base..HEAD) and working-tree changes for edits under
-       `spec.canon_dir` (from cldd.yml), exiting 1 unless `--allow-canon-edit` is set.
+       `spec.canon_dir` (from cldd.yml), exiting 1 unless `--allow-canon-edit`
+       is explicitly paired with human-only confirmation (`CLDD_HUMAN_CANON_APPROVAL=1`
+       and non-empty `--approval-reason`).
      - Edits under `spec.canon_draft_dir` or variant directories are not blocked.
   2. Structural & requirement ID integrity validation (`--validate`):
      - Requirement ID format (`spec.requirement_id_pattern`) and cross-file uniqueness
@@ -21,12 +23,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 if sys.platform == "win32":
     try:
@@ -53,6 +56,16 @@ _LINK_TITLE_RE = re.compile(r'\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\))\s*$')
 _PLACEHOLDER_RE = re.compile(r"<[^<>]+>")
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
 _ID_PREFIX_EXTRACT_RE = re.compile(r"^\^?([A-Za-z][A-Za-z0-9]*)-")
+
+HUMAN_CANON_APPROVAL_ENV = "CLDD_HUMAN_CANON_APPROVAL"
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes"})
+
+
+def is_human_approval_env_set(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Return True iff the human-only Canon approval environment variable is explicitly set."""
+    source = os.environ if env is None else env
+    raw = source.get(HUMAN_CANON_APPROVAL_ENV, "")
+    return raw.strip().lower() in _TRUTHY_ENV_VALUES
 
 
 def normalize_path(path_str: str) -> str:
@@ -554,6 +567,9 @@ def _build_report(
     resolved_base_ref: str = "",
     resolved_base_commit: str = "",
     allow_canon_edit: bool = False,
+    canon_edit_approved: bool = False,
+    approval_reason: str = "",
+    strict_guard_enforced: bool = False,
     committed_only: bool = False,
     diff_executed: bool = False,
     validate_executed: bool = False,
@@ -582,6 +598,9 @@ def _build_report(
         "resolved_base_ref": resolved_base_ref,
         "resolved_base_commit": resolved_base_commit,
         "allow_canon_edit": allow_canon_edit,
+        "canon_edit_approved": canon_edit_approved,
+        "approval_reason": approval_reason,
+        "strict_guard_enforced": strict_guard_enforced,
         "committed_only": committed_only,
         "diff_executed": diff_executed,
         "validate_executed": validate_executed,
@@ -608,6 +627,8 @@ def run_check(
     prefer_origin_base: bool = False,
     committed_only: bool = False,
     allow_canon_edit: bool = False,
+    approval_reason: Optional[str] = None,
+    human_approval_confirmed: Optional[bool] = None,
     run_diff_check: bool = True,
     run_validate: bool = False,
     explicit_files: Optional[Sequence[str]] = None,
@@ -624,6 +645,8 @@ def run_check(
     else:
         mode = "diff"
 
+    normalized_reason = (approval_reason or "").strip()
+
     try:
         cfg = load_cldd_config(repo_root, config_path=config_path)
     except ClddConfigError as exc:
@@ -632,9 +655,10 @@ def run_check(
             mode=mode,
             error_message=str(exc),
             allow_canon_edit=allow_canon_edit,
+            approval_reason="",
             committed_only=committed_only,
-            diff_executed=run_diff_check,
-            validate_executed=run_validate,
+            diff_executed=False,
+            validate_executed=False,
             summary=f"cldd.yml の読み込みに失敗しました: {exc}",
         )
 
@@ -655,10 +679,48 @@ def run_check(
     default_branch = cfg["project"]["default_branch"]
 
     canon_edit_guidance = (
-        f"原典（{canon_prefix}）は人間のみ編集可。"
-        f"変更が必要な場合は {canon_draft_dir}/ または Issue で RFC 提案すること"
-        "（人間による意図的な編集・確定作業時のみ --allow-canon-edit を使用）。"
+        f"原典（{canon_prefix}）は人間のみ編集可（AI エージェントによる直接編集および "
+        "--allow-canon-edit の自己判断使用は禁止）。"
+        f"改定提案は {canon_draft_dir}/ へ差分 RFC として出力し、人間の査読・承認を得ること。"
     )
+
+    canon_edit_approved = False
+    if allow_canon_edit:
+        env_confirmed = (
+            is_human_approval_env_set()
+            if human_approval_confirmed is None
+            else bool(human_approval_confirmed)
+        )
+        missing_reqs: List[str] = []
+        if not env_confirmed:
+            missing_reqs.append(f"環境変数 {HUMAN_CANON_APPROVAL_ENV}=1")
+        if not normalized_reason:
+            missing_reqs.append('--approval-reason "<人間承認証跡>"')
+        if missing_reqs:
+            err_msg = (
+                "[人間専用オプション / AI エージェント使用禁止] "
+                "--allow-canon-edit の単独使用はブロックされました。"
+                f"不足要件: {', '.join(missing_reqs)}。"
+                "AI エージェントが自己判断で --allow-canon-edit を使用して "
+                "verify_loop.py --full を代替・回避することは禁止されています。"
+                f"未承認の原典改定は '{canon_draft_dir}/' へ差分 RFC として出力してください。"
+            )
+            return _build_report(
+                passed=False,
+                mode=mode,
+                canon_dir=canon_dir,
+                error_message=err_msg,
+                allow_canon_edit=True,
+                canon_edit_approved=False,
+                approval_reason=normalized_reason,
+                strict_guard_enforced=False,
+                committed_only=committed_only,
+                diff_executed=False,
+                validate_executed=False,
+                guidance=canon_edit_guidance,
+                summary="--allow-canon-edit の人間承認要件を満たしていないため、原典保護検証に失敗しました。",
+            )
+        canon_edit_approved = True
 
     resolved_base_ref = ""
     resolved_base_commit = ""
@@ -692,9 +754,11 @@ def run_check(
                     canon_dir=canon_dir,
                     error_message=err_msg,
                     allow_canon_edit=allow_canon_edit,
+                    canon_edit_approved=canon_edit_approved,
+                    approval_reason=normalized_reason if canon_edit_approved else "",
                     committed_only=committed_only,
-                    diff_executed=run_diff_check,
-                    validate_executed=run_validate,
+                    diff_executed=False,
+                    validate_executed=False,
                     summary=f"原典保護検証の前提解決に失敗しました: {err_msg}",
                 )
             resolved_base_ref = res_ref
@@ -715,9 +779,11 @@ def run_check(
                     resolved_base_ref=resolved_base_ref,
                     resolved_base_commit=resolved_base_commit,
                     allow_canon_edit=allow_canon_edit,
+                    canon_edit_approved=canon_edit_approved,
+                    approval_reason=normalized_reason if canon_edit_approved else "",
                     committed_only=committed_only,
-                    diff_executed=run_diff_check,
-                    validate_executed=run_validate,
+                    diff_executed=False,
+                    validate_executed=False,
                     summary=f"原典保護検証の差分取得に失敗しました: {err_msg}",
                 )
             changed_entries = entries
@@ -726,10 +792,11 @@ def run_check(
             e for e in changed_entries if is_canon_path(e["path"], canon_dir)
         ]
         if changed_canon_files:
-            if allow_canon_edit:
+            if allow_canon_edit and canon_edit_approved:
                 warnings.append(
-                    f"--allow-canon-edit 指定により {canon_prefix} 配下の変更 "
-                    f"{len(changed_canon_files)} 件を明示許可しました。"
+                    f"[HUMAN-ONLY] --allow-canon-edit により {canon_prefix} 配下の変更 "
+                    f"{len(changed_canon_files)} 件を明示許可しました "
+                    f"(承認証跡: {normalized_reason})。"
                 )
             else:
                 unauthorized_canon_edit = True
@@ -772,6 +839,16 @@ def run_check(
     prefix = "原典保護・整合検証合格" if passed else "原典保護・整合検証に失敗しました"
     summary = f"{prefix} ({' / '.join(summary_parts)})。"
 
+    strict_guard_enforced = bool(
+        run_diff_check
+        and not allow_canon_edit
+        and not committed_only
+        and explicit_files is None
+        and canon_dir_override is None
+        and canon_subdirs_override is None
+        and id_pattern_override is None
+    )
+
     return _build_report(
         passed=passed,
         mode=mode,
@@ -779,6 +856,9 @@ def run_check(
         resolved_base_ref=resolved_base_ref,
         resolved_base_commit=resolved_base_commit,
         allow_canon_edit=allow_canon_edit,
+        canon_edit_approved=canon_edit_approved,
+        approval_reason=normalized_reason if canon_edit_approved else "",
+        strict_guard_enforced=strict_guard_enforced,
         committed_only=committed_only,
         diff_executed=run_diff_check,
         validate_executed=run_validate,
@@ -804,6 +884,8 @@ def print_text_report(report: Dict[str, Any]) -> None:
 
     if report["error_message"]:
         print(f"[ERROR] {report['error_message']}")
+        if report.get("guidance"):
+            print(f"[GUIDE] {report['guidance']}")
         return
 
     if report["diff_executed"]:
@@ -825,7 +907,15 @@ def print_text_report(report: Dict[str, Any]) -> None:
             print(f"[GUIDE] {report['guidance']}")
         elif report["changed_canon_files"] and report["allow_canon_edit"]:
             print()
-            print("[WARN] --allow-canon-edit 指定により以下の原典変更を明示許可しました:")
+            reason_suffix = (
+                f" (承認証跡: {report['approval_reason']})"
+                if report.get("approval_reason")
+                else ""
+            )
+            print(
+                "[WARN] [HUMAN-ONLY] --allow-canon-edit 指定により以下の原典変更を明示許可しました"
+                f"{reason_suffix}:"
+            )
             for item in report["changed_canon_files"]:
                 print(f"  - [{item['status']}] {item['path']}")
         else:
@@ -858,7 +948,11 @@ def print_text_report(report: Dict[str, Any]) -> None:
 def build_arg_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="確定済み原典（Canon）の無断改変検知およびフォーマット・ID・構造整合検証を行います。"
+        description=(
+            "確定済み原典（Canon）の無断改変検知およびフォーマット・ID・構造整合検証を行います。"
+            "（--allow-canon-edit は人間専用であり AI エージェントの自己判断使用は禁止）"
+        ),
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--base",
@@ -878,7 +972,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-canon-edit",
         action="store_true",
-        help="人間による意図的な原典編集・確定作業のため、原典ディレクトリの変更を明示オプトインで許可する",
+        help=(
+            "[人間専用 / AI エージェント使用禁止] 人間の開発オーナーが確定済み原典を意図的に編集・確定する作業専用。"
+            f"単独指定は無効であり、環境変数 {HUMAN_CANON_APPROVAL_ENV}=1 および --approval-reason の両方が必要。"
+            "AI エージェントが自己判断で使用して verify_loop.py --full を代替・回避することは禁止"
+        ),
+    )
+    parser.add_argument(
+        "--approval-reason",
+        default=None,
+        help="[人間専用] --allow-canon-edit 指定時に必須となる人間承認の証跡（承認者・対象 RFC/Issue・承認根拠等）",
     )
     parser.add_argument(
         "--validate",
@@ -947,6 +1050,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prefer_origin_base=args.prefer_origin_base,
         committed_only=args.committed_only,
         allow_canon_edit=args.allow_canon_edit,
+        approval_reason=args.approval_reason,
         run_diff_check=run_diff_check,
         run_validate=run_validate,
         explicit_files=args.files,
